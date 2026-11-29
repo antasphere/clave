@@ -7,7 +7,6 @@ import {
   relaunchRequest,
   runningLabel,
   shownWork,
-  statusFromPage,
   type TerminalStatus
 } from '../../../../plugins/chat-view/src/terminal-status'
 
@@ -730,28 +729,94 @@ it('counts the agents and the commands apart, each by its own word', () => {
   expect(runningLabel([])).toBe('')
 })
 
-// PRDCT-5397: the page a view reads again after its connection came back
-// carries the results it missed. A subagent the turn waited on that ended
-// meanwhile leaves its card; nothing of the page adds work, and an older turn's
-// interruption or end never ends the work of the turn now.
-it('a page read whole ends the card of a call it says answered, and nothing more', () => {
+// PRDCT-5397: the calls the turn waits on, told whole when a view subscribes.
+// A view whose connection dropped while a subagent ended, however long the
+// turn ran since, or that opens while one runs, draws the work as it is.
+const told = (
+  calls: {
+    id: string
+    name?: string
+    input?: unknown
+    startedAt?: number
+    lastActiveAt?: number
+    toolCount?: number
+    contextUsed?: number | null
+    model?: string | null
+  }[]
+): SessionEvent => ({
+  type: 'open_calls',
+  calls: calls.map((call) => ({
+    name: 'Agent',
+    input: { subagent_type: 'Explore', description: `the work of ${call.id}` },
+    startedAt: 100,
+    lastActiveAt: 100,
+    toolCount: 0,
+    contextUsed: null,
+    model: null,
+    ...call
+  }))
+})
+
+it('a card of a call the host no longer holds has ended, and goes', () => {
   const working = run([
     call('agent-1', 'Agent', { subagent_type: 'Explore', description: 'Find the reducer' }),
-    call('agent-2', 'Agent', { subagent_type: 'Explore', description: 'Read the tests' }),
-    { type: 'state_change', state: 'working' }
+    call('agent-2', 'Agent', { subagent_type: 'Explore', description: 'Read the tests' })
   ])
-  const page = [
-    { event: { type: 'turn_interrupted' } as SessionEvent },
-    { event: { type: 'state_change', state: 'done' } as SessionEvent },
-    { event: call('agent-1', 'Agent', { subagent_type: 'Explore' }) },
-    { event: { type: 'tool_result', id: 'agent-1', output: 'found it' } as SessionEvent },
-    { event: call('agent-3', 'Agent', { subagent_type: 'Explore' }) },
-    { event: { type: 'context_usage', used: 9_000, window: null } as SessionEvent }
-  ]
-  const after = run(statusFromPage(page, true), working)
+  const after = run([told([{ id: 'agent-2' }])], working)
   expect(after.agents.map((agent) => agent.id)).toEqual(['agent-2'])
-  expect(after.contextUsed).toBe(9_000)
-  // An older page, prepended above what is shown, ends nothing: only the
-  // context it measured last is taken, as before.
-  expect(statusFromPage(page, false)).toEqual([page[5].event])
+  // The card that stays is the one the view had, its start and steps kept.
+  expect(after.agents[0]).toBe(working.agents[1])
+  expect(run([told([])], working).agents).toEqual([])
+})
+
+it('a call the host holds with no card yet gets one, from the host’s own figures', () => {
+  const after = run([
+    told([
+      {
+        id: 'agent-9',
+        input: { subagent_type: 'Explore', description: 'Started while away', model: 'haiku' },
+        startedAt: 40,
+        lastActiveAt: 900,
+        toolCount: 12,
+        contextUsed: 30_000,
+        model: 'claude-haiku-5-5'
+      }
+    ])
+  ])
+  expect(after.agents).toHaveLength(1)
+  expect(after.agents[0]).toMatchObject({
+    id: 'agent-9',
+    kind: 'agent',
+    type: 'Explore',
+    description: 'Started while away',
+    startedAt: 40,
+    lastActiveAt: 900,
+    toolCount: 12,
+    contextUsed: 30_000,
+    model: 'claude-haiku-5-5'
+  })
+})
+
+it('background work and a command asked for the background stay: their lists say when they end', () => {
+  const start = run([
+    call('agent-1', 'Agent', {
+      subagent_type: 'Explore',
+      description: 'In the background',
+      run_in_background: true
+    }),
+    call('bash-1', 'Bash', { command: 'npm run dev', run_in_background: true })
+  ])
+  const after = run([told([])], start)
+  expect(after.agents.map((agent) => agent.id)).toEqual(['agent-1', 'bash-1'])
+  expect(after).toBe(start)
+})
+
+it('a poll of a running command, and a call that is no work, get no card', () => {
+  const after = run([
+    told([
+      { id: 'poll', name: 'commandExecution', input: { source: 'unifiedExecInteraction' } },
+      { id: 'read', name: 'Read', input: { file_path: '/repo/a.ts' } }
+    ])
+  ])
+  expect(shownWork(after.agents)).toEqual([])
 })

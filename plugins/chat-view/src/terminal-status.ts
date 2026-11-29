@@ -254,6 +254,49 @@ export function reduceStatus(
         ]
       }
     }
+    case 'open_calls': {
+      // The calls the turn waits on, as the host holds them, told whole when
+      // this view subscribed (PRDCT-5397): a card of a call the turn waited
+      // on that the host no longer holds has ended, while this view was away
+      // or before it opened; a call it holds with no card yet started then.
+      // Background work stays the background list's, and a command asked for
+      // the background waits for that list or the turn's end, as it does live.
+      const open = new Map(event.calls.map((call) => [call.id, call]))
+      let next: TerminalStatus = {
+        ...status,
+        agents: status.agents.filter(
+          (agent) => agent.background || agent.requestedBackground || open.has(agent.id)
+        )
+      }
+      for (const call of event.calls) {
+        if (next.agents.some((agent) => agent.id === call.id)) continue
+        const added = reduceStatus(
+          next,
+          { type: 'tool_call', id: call.id, name: call.name, input: call.input },
+          call.startedAt
+        )
+        next = {
+          ...added,
+          agents: added.agents.map((agent) =>
+            agent.id === call.id
+              ? {
+                  ...agent,
+                  lastActiveAt: Math.max(agent.lastActiveAt, call.lastActiveAt),
+                  toolCount: Math.max(agent.toolCount, call.toolCount),
+                  // The host's word, newer than the call: the model its
+                  // first answer named wins over the alias the call asked.
+                  contextUsed: call.contextUsed ?? agent.contextUsed,
+                  model: call.model ?? agent.model
+                }
+              : agent
+          )
+        }
+      }
+      return next.agents.length === status.agents.length &&
+        next.agents.every((agent, i) => agent === status.agents[i])
+        ? status
+        : next
+    }
     case 'context_usage':
       if (event.parent)
         return noteActivity(status, event.parent, { contextUsed: event.used, lastActiveAt: now })
@@ -275,25 +318,6 @@ export function reduceStatus(
     default:
       return status
   }
-}
-
-/** What the status line takes from a page of the past: the context the page
- *  last measured; and from a page read whole (at a mount, and again after the
- *  connection to the tab's server came back), the results of its calls, each
- *  ending the card its call opened when the turn waited on it. A page read
- *  again carries the results the window missed while it was away (PRDCT-5397:
- *  a subagent that ended mid-turn stayed « quiet » until the turn's end);
- *  nothing else of it is replayed onto the work, since a page read under a
- *  running turn holds the turns before it, and their interruption or end
- *  would end the work of the turn now. What runs in the background is the
- *  host's word, told beside the page. */
-export function statusFromPage(
-  items: readonly { event: SessionEvent }[],
-  whole: boolean
-): SessionEvent[] {
-  const results = whole ? items.filter((item) => item.event.type === 'tool_result') : []
-  const usage = items.findLast((item) => item.event.type === 'context_usage')
-  return [...results, ...(usage ? [usage] : [])].map((item) => item.event)
 }
 
 /** The work the status line shows: every subagent, and a command only as

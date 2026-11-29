@@ -153,15 +153,29 @@ const cachedStates = new Map<string, Session['agentState']>()
 
 /**
  * When each server tab's last turn came to rest, as the last snapshot of its
- * server said it (`turnEndedAt`, PRDCT-5397). The stamp moving between two
- * snapshots is a turn that ended in between, which the states alone cannot
- * show when the whole turn ran while this window was away: it never saw the
- * tab at work. Compared only with the same server's earlier stamp, never
- * with this Mac's clock. A cached snapshot sets it too, so a turn that ended
- * while the app was quit counts at the first live one; a tab seen for the
- * first time has no stamp to compare, and its last turn is not news.
+ * server said it (`turnEndedAt`, PRDCT-5397). The stamp moving across a gap
+ * is a turn that ended in it, which the states alone cannot show when the
+ * whole turn ran while this window was away: it never saw the tab at work.
+ * Compared only with the same server's earlier stamp, never with this Mac's
+ * clock, and only by the first snapshot after the connection opened
+ * (`catchingUp`): while connected, the live state says when a turn ends, and
+ * a snapshot that lands after the turn was watched to its end in view must
+ * not call it news once the tab is left. A cached snapshot sets the stamp
+ * too, when it holds one, so a turn that ended while the app was quit counts
+ * at the first live snapshot; a tab seen for the first time has no stamp to
+ * compare, and its last turn is not news.
  */
 const turnEnds = new Map<string, number | undefined>()
+/** The servers whose connection opened since their last live snapshot: the
+ *  next one catches up on what happened while the window was away. */
+const catchingUp = new Set<string>()
+/** A server's connection changed (`startDesktopFleet`): one that opens, after
+ *  boot or after a drop, makes its next snapshot the catch-up. Read before
+ *  the store takes the new status. */
+export function noteFleetConnection(status: ServerConnectionStatus): void {
+  const was = useFleetStore.getState().statuses[status.serverId]?.state
+  if (status.state === 'connected' && was !== 'connected') catchingUp.add(status.serverId)
+}
 
 /**
  * The tabs of a server whose close is under way (PRDCT-5315): their rows left
@@ -204,6 +218,7 @@ export function applyFleetSnapshot(
       /* unavailable browser storage does not block live discovery */
     }
   const serverId = snapshot.serverId
+  const catchUp = !cached && catchingUp.delete(serverId)
   const stateById = new Map(snapshot.sessions.map((s) => [s.id, s]))
   const records = new Map(snapshot.records.map((r) => [r.id, r]))
   // A toolbar button's terminal is its button's, never a tab of this window
@@ -226,8 +241,11 @@ export function applyFleetSnapshot(
       const agentState = cached || wire?.state === 'ended' ? undefined : wire?.state
       const before = old?.agentState ?? remembered.get(id)
       const ended = wire?.turnEndedAt
-      const turnRan = turnEnds.has(id) && ended !== undefined && ended !== turnEnds.get(id)
-      turnEnds.set(id, ended)
+      const turnRan =
+        catchUp && turnEnds.has(id) && ended !== undefined && ended !== turnEnds.get(id)
+      // A cached snapshot from before the stamp existed knows none: it sets
+      // no base, or every turn its server ever ended would read as news.
+      if (!cached || ended !== undefined) turnEnds.set(id, ended)
       const unread =
         !cached &&
         old !== undefined &&
@@ -282,10 +300,14 @@ export function applyFleetSnapshot(
         // The writing style its agent was given, as its server's record keeps
         // it (PRDCT-5166), so this window's clave_list says it.
         writingStyle: record?.writingStyle,
-        // Whether its process last went off its connection, as its server's
-        // record keeps it (PRDCT-4540): read from every snapshot, so a window
-        // that was away when the process went off it, or came back on it,
-        // says so from its next connection on (PRDCT-5397).
+        // The stored connection a Pi or OpenCode tab runs on (PRDCT-4427), and
+        // whether its process last went off it (PRDCT-4540), as its server's
+        // record keeps them: read from every snapshot, so the tab names its
+        // connection here as on its server, and a window that was away when
+        // the process went off it, or came back on it, says so from its next
+        // connection on (PRDCT-5397). The label is the server's store's.
+        connectionId: record?.connectionId,
+        connectionLabel: record?.connectionLabel,
         connectionLeftFor: record?.connectionLeftFor,
         userRenamed: record?.userRenamed ?? false,
         planFilePath: old?.planFilePath ?? null,
@@ -308,6 +330,8 @@ export function applyFleetSnapshot(
     const removed = new Set<string>(
       state.sessions.filter((s) => ownerOf(s.id) === serverId && !ids.has(s.id)).map((s) => s.id)
     )
+    // A tab gone from its server's list is a first sight if it comes back
+    // (`old` is undefined then); its stamp goes with it, for memory's sake.
     for (const id of removed) turnEnds.delete(id)
     return {
       sessions: all,
@@ -339,6 +363,7 @@ export function startDesktopFleet(): void {
     useFleetStore.setState((s) => ({ requests: { ...s.requests, [serverId]: pending } }))
   )
   api.onFleetStatus((status) => {
+    noteFleetConnection(status)
     useFleetStore.setState((s) => ({
       statuses: { ...s.statuses, [status.serverId]: status },
       ...(status.state !== 'connected'

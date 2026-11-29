@@ -9,10 +9,13 @@
  *
  * Fails if any state the window held before the cut is still shown after the
  * reconnect: a background agent's card, the card of a subagent the turn
- * waited on, a message waiting for the agent, a question the agent stopped
- * waiting on; the turns said meanwhile missing; a tab's state, or the unread
- * mark of a turn that ended meanwhile, whether the window saw it start or not;
- * a tab renamed, closed or opened on the server; the screen of a terminal.
+ * waited on (answered hundreds of events before the reconnect, in the Chat
+ * and the Terminal view alike), a message waiting for the agent, a question
+ * the agent stopped waiting on; or if what happened meanwhile is missing: the
+ * card of a call started then, a message the agent handed back unsent (it
+ * comes back to the composer), the turns said, the unread mark of a turn that
+ * ended, whether the window saw it start or not; a tab renamed, closed or
+ * opened on the server; the screen of a terminal.
  */
 import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -132,7 +135,10 @@ export async function run(t) {
       },
       {
         type: 'waiting_messages',
-        messages: [{ id: 'w-1', text: 'a message that waits for the agent' }],
+        messages: [
+          { id: 'w-1', text: 'a message that waits for the agent' },
+          { id: 'w-2', text: 'a second thought, handed back unsent' }
+        ],
         takes: 'turn'
       },
       {
@@ -152,10 +158,25 @@ export async function run(t) {
     // the chat view on screen.
     const background = chat.locator('.work-card', { hasText: 'a verifier' })
     const subagent = chat.locator('.work-card', { hasText: 'a reviewer' })
+    // The tab's Terminal view, mounted hidden beside its Chat view, keeps
+    // its own cards from the same stream.
+    const terminalView = win.locator(
+      `[data-session-id="${key(shown.id)}"] [data-testid="terminal-view"]`
+    )
+    const subagentThere = terminalView.locator('.work-card', { hasText: 'a reviewer' })
+    const startedAway = chat.locator('.work-card', { hasText: 'a tester' })
+    const startedAwayThere = terminalView.locator('.work-card', { hasText: 'a tester' })
     const waiting = chat.locator('[data-waiting-message="w-1"]')
+    const handedBack = chat.locator('[data-waiting-message="w-2"]')
+    const composer = chat.getByRole('textbox', { name: 'Message' })
     const question = chat.locator('.chat-prompt', { hasText: '$ ls' })
     await eventually(async () => (await background.count()) === 1, 'the background card shows')
     await eventually(async () => (await subagent.count()) === 1, 'the subagent card shows')
+    await eventually(
+      async () => (await subagentThere.count()) === 1,
+      'the subagent card shows in the Terminal view'
+    )
+    await eventually(async () => (await handedBack.count()) === 1, 'the second message waits')
     await eventually(async () => (await waiting.count()) === 1, 'the waiting message shows')
     await eventually(async () => (await question.count()) === 1, 'the question shows')
     await eventually(async () => (await status(busy.id)) === 'working', 'the busy tab works')
@@ -173,8 +194,32 @@ export async function run(t) {
       await inject(server, shown.id, [
         { type: 'background_tasks', tasks: [] },
         { type: 'tool_result', id: 'fg-1', output: 'reviewed' },
-        { type: 'waiting_messages', messages: [], takes: 'turn' },
+        // The turn goes on long after: more than a page of its timeline.
+        ...Array.from({ length: 150 }, (_, i) => [
+          { type: 'tool_call', id: `read-${i}`, name: 'Read', input: { file_path: `/f${i}` } },
+          { type: 'tool_result', id: `read-${i}`, output: 'ok' }
+        ]).flat(),
+        {
+          type: 'tool_call',
+          id: 'fg-3',
+          name: 'Agent',
+          input: { subagent_type: 'Explore', description: 'a tester' }
+        },
+        {
+          type: 'waiting_messages',
+          messages: [{ id: 'w-2', text: 'a second thought, handed back unsent' }],
+          takes: 'turn'
+        },
         { type: 'user_message', text: 'a message that waits for the agent' },
+        {
+          type: 'waiting_messages',
+          messages: [],
+          takes: 'turn',
+          returned: {
+            why: 'refused',
+            messages: [{ id: 'w-2', text: 'a second thought, handed back unsent' }]
+          }
+        },
         { type: 'permission_withdrawn', id: 'q-1' },
         { type: 'assistant_text', delta: 'answered while the window was away', final: true }
       ])
@@ -197,12 +242,31 @@ export async function run(t) {
       await settles(async () => (await background.count()) === 0)
     )
     t.check(
-      'a subagent the turn waited on that ended meanwhile leaves its card, the turn still running',
+      'a subagent the turn waited on that ended 300 events before the reconnect leaves its card, the turn still running',
       await settles(async () => (await subagent.count()) === 0)
+    )
+    t.check(
+      'and it leaves the Terminal view’s cards too',
+      await settles(async () => (await subagentThere.count()) === 0)
+    )
+    t.check(
+      'a subagent started while the window was away has its card, in both views',
+      await settles(
+        async () => (await startedAway.count()) === 1 && (await startedAwayThere.count()) === 1
+      )
     )
     t.check(
       'a message the agent took meanwhile leaves the waiting stack',
       await settles(async () => (await waiting.count()) === 0)
+    )
+    t.check(
+      'a message the agent handed back unsent meanwhile leaves the stack and comes back to the composer',
+      await settles(
+        async () =>
+          (await handedBack.count()) === 0 &&
+          (await composer.inputValue()).includes('a second thought, handed back unsent')
+      ),
+      await composer.inputValue()
     )
     t.check(
       'a question the agent stopped waiting on meanwhile leaves the dock',

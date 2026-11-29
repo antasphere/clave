@@ -149,6 +149,23 @@ const rejectedInputs: unknown[] = [
   { type: 'nope' }
 ]
 const events: unknown[] = [
+  // PRDCT-5397: the calls the turn waits on, told at a subscribe.
+  {
+    type: 'open_calls',
+    calls: [
+      {
+        id: 'call-1',
+        name: 'Agent',
+        input: { subagent_type: 'Explore', description: 'Read the tests' },
+        startedAt: 1,
+        lastActiveAt: 2,
+        toolCount: 3,
+        contextUsed: null,
+        model: null
+      }
+    ]
+  },
+  { type: 'open_calls', calls: [] },
   { type: 'user_message', text: 'once', clientMessageId: 'phone-7f3a9c2e' },
   { type: 'assistant_text', delta: 'hi', final: false },
   { type: 'tool_call', id: 't', name: 'Read', input: { path: 'x' }, parent: 'p' },
@@ -296,7 +313,8 @@ describe('the ported session model agrees with the zod one', () => {
       'permission_mode',
       'background_tasks',
       'provider_event',
-      'waiting_messages'
+      'waiting_messages',
+      'open_calls'
     ]
     const literals = (union: { members: readonly unknown[] }): string[] =>
       union.members.map(

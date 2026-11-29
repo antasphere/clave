@@ -452,6 +452,26 @@ export const SessionEventSchema = z.discriminatedUnion('type', [
         messages: z.array(WaitingMessageSchema)
       })
       .optional()
+  }),
+  /* The calls the conversation's own turn is still waiting on, as the host
+     holds them (`src/shared/open-calls.ts`, PRDCT-5397): told whole to a view
+     that subscribes, never part of the transcript, so a view whose connection
+     dropped, or that opens while a subagent runs, draws the work the turn
+     waits on as it is. Mirrors `packages/contract/src/sessions.ts`. */
+  z.object({
+    type: z.literal('open_calls'),
+    calls: z.array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        input: z.unknown(),
+        startedAt: z.number(),
+        lastActiveAt: z.number(),
+        toolCount: z.number(),
+        contextUsed: z.number().nullable(),
+        model: z.string().nullable()
+      })
+    )
   })
 ])
 export type SessionEvent = z.infer<typeof SessionEventSchema>

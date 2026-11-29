@@ -38,6 +38,20 @@ const overlay = (frame: Frame): boolean => !frame.position
 export const HANDOFF_MAX_ITEMS = 2000
 export const HANDOFF_MAX_BYTES = 1024 * 1024
 
+/** The calls a subscribe said the turn waits on (`open_calls`, PRDCT-5397),
+ *  less those the snapshot read after it holds the result of: a call can be
+ *  answered between the subscribe and the snapshot, and its card must not be
+ *  drawn again after the page that ended it. */
+function unanswered(frame: Frame, items: TimelinePage['items']): Frame {
+  const event = frame.event
+  if (event.type !== 'open_calls') return frame
+  const answered = new Set(
+    items.flatMap((item) => (item.event.type === 'tool_result' ? [item.event.id] : []))
+  )
+  const calls = event.calls.filter((call) => !answered.has(call.id))
+  return calls.length === event.calls.length ? frame : { ...frame, event: { ...event, calls } }
+}
+
 export function conversationReader(
   ports: {
     timeline(before?: number, limit?: number): Promise<TimelinePage | null>
@@ -210,21 +224,23 @@ export function conversationReader(
         cursor = timeline?.cursor ?? null
         truncated = timeline?.truncated ?? false
         const overlays = timeline
-          ? buffered.filter((frame) => {
-              if (!overlay(frame)) return false
-              // A request handed over at subscribe can settle before the HTTP
-              // snapshot is taken. Do not resurrect it outside the retained page.
-              const event = frame.event
-              return !(
-                'id' in event &&
-                timeline.items.some(
-                  (item) =>
-                    (item.event.type === 'permission_withdrawn' ||
-                      (item.event.type === 'permission_updated' && item.event.sent)) &&
-                    item.event.id === event.id
+          ? buffered
+              .filter((frame) => {
+                if (!overlay(frame)) return false
+                // A request handed over at subscribe can settle before the HTTP
+                // snapshot is taken. Do not resurrect it outside the retained page.
+                const event = frame.event
+                return !(
+                  'id' in event &&
+                  timeline.items.some(
+                    (item) =>
+                      (item.event.type === 'permission_withdrawn' ||
+                        (item.event.type === 'permission_updated' && item.event.sent)) &&
+                      item.event.id === event.id
+                  )
                 )
-              )
-            })
+              })
+              .map((frame) => unanswered(frame, timeline.items))
           : []
         const forms = new Map<string, number>()
         for (const frame of overlays)
@@ -255,6 +271,21 @@ export function conversationReader(
             )
               newerFills.set(frame.position.sequence, frame)
         }
+        // What the agent handed back unsent while this view was away (a stop,
+        // an end, a refusal): the page holds it after the last frame the view
+        // applied, and the composer takes it once, as it would have live
+        // (PRDCT-5397). Replayed before the subscribe's word on what waits
+        // now, which then replaces the list it carried.
+        const since = applied
+        const missed =
+          timeline && since?.generation === timeline.cursor.generation
+            ? timeline.items.filter(
+                (item) =>
+                  item.event.type === 'waiting_messages' &&
+                  item.event.returned !== undefined &&
+                  item.position.sequence > since.sequence
+              )
+            : []
         clear()
         reading = false
         // Commit in this same continuation. Deferring the buffer copy to a
@@ -262,6 +293,7 @@ export function conversationReader(
         handlers.page(page, timeline !== null || hasPage, truncated, preserve)
         applied = timeline?.cursor ?? null
         hasPage = true
+        for (const item of missed) handlers.event({ event: item.event as HistoryItem['event'] })
         for (const frame of overlays) take(frame)
         // A write after the subscription's draft may already be covered by
         // this snapshot. Keep it once, without moving the snapshot cursor back.

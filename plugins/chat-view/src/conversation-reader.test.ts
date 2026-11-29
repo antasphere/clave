@@ -1289,3 +1289,91 @@ describe('the positioned snapshot/live handoff', () => {
     await expect(earlier).rejects.toThrow('changed')
   })
 })
+
+// PRDCT-5397: what a view missed while its connection to the server was down.
+describe('a reconnect brings back what the agent did while the view was away', () => {
+  const item = (sequence: number, event: SessionEvent): TimelinePage['items'][number] => ({
+    event,
+    position: position(sequence)
+  })
+  const at = (items: TimelinePage['items'], sequence: number): TimelinePage => ({
+    items,
+    before: null,
+    cursor: position(sequence),
+    truncated: false
+  })
+  const said: SessionEvent = { type: 'user_message', text: 'same' }
+  const handBack: SessionEvent = {
+    type: 'waiting_messages',
+    messages: [],
+    takes: 'turn',
+    returned: { why: 'stopped', messages: [{ id: 'w-1', text: 'typed while it worked' }] }
+  }
+  const nothingWaits: SessionStream = {
+    kind: 'event',
+    event: { type: 'waiting_messages', messages: [], takes: 'turn' }
+  }
+
+  it('hands back once what the agent handed back meanwhile, then says what waits now', async () => {
+    const timeline = vi
+      .fn<() => Promise<TimelinePage | null>>()
+      .mockResolvedValueOnce(at([item(1, said)], 1))
+      .mockResolvedValue(at([item(1, said), item(2, handBack), item(3, said)], 3))
+    const h = setup(timeline)
+    h.reader.start()
+    await settle()
+    h.reader.reconnect()
+    h.reader.stream(nothingWaits)
+    await settle()
+    const returned = h.event.mock.calls.filter(
+      ([taken]) => taken.event.type === 'waiting_messages' && taken.event.returned
+    )
+    expect(returned).toHaveLength(1)
+    expect(h.state().returned).toEqual(handBack.type === 'waiting_messages' && handBack.returned)
+    expect(h.state().waiting).toEqual([])
+  })
+
+  it('never hands back what the view heard live before the drop, nor an old one at a first read', async () => {
+    const h = setup(vi.fn(async () => at([item(1, said), item(2, handBack)], 2)))
+    h.reader.start()
+    await settle()
+    expect(h.state().returned).toBeNull()
+    h.reader.reconnect()
+    await settle()
+    expect(h.state().returned).toBeNull()
+  })
+
+  it('draws no card again for a call the snapshot says was answered after the subscribe', async () => {
+    const timeline = vi
+      .fn<() => Promise<TimelinePage | null>>()
+      .mockResolvedValueOnce(at([item(1, said)], 1))
+      .mockResolvedValue(
+        at([item(1, said), item(2, { type: 'tool_result', id: 'agent-1', output: 'done' })], 2)
+      )
+    const h = setup(timeline)
+    h.reader.start()
+    await settle()
+    h.reader.reconnect()
+    const call = (id: string): Extract<SessionEvent, { type: 'open_calls' }>['calls'][number] => ({
+      id,
+      name: 'Agent',
+      input: {},
+      startedAt: 1,
+      lastActiveAt: 1,
+      toolCount: 0,
+      contextUsed: null,
+      model: null
+    })
+    h.reader.stream({
+      kind: 'event',
+      event: { type: 'open_calls', calls: [call('agent-1'), call('agent-2')] }
+    })
+    await settle()
+    const told = h.event.mock.calls
+      .map(([taken]) => taken.event)
+      .filter((event) => event.type === 'open_calls')
+    expect(told).toEqual([{ type: 'open_calls', calls: [call('agent-2')] }])
+    // The told calls are the work cards', never the transcript's.
+    expect(JSON.stringify(h.entries())).not.toContain('agent-2')
+  })
+})

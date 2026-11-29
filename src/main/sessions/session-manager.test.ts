@@ -410,6 +410,33 @@ describe('SessionManager', () => {
     }
   })
 
+  it('tells a subscriber the calls the turn waits on, and lets them go with the turn (PRDCT-5397)', async () => {
+    const { manager, adapter } = fixture()
+    await manager.create(session('a'))
+    const openOf = (): unknown => manager.current('a').find((event) => event.type === 'open_calls')
+    expect(openOf()).toEqual({ type: 'open_calls', calls: [] })
+    manager.setState('a', 'working')
+    adapter.inject('a', {
+      kind: 'event',
+      event: { type: 'tool_call', id: 'agent-1', name: 'Agent', input: { description: 'Read' } }
+    })
+    expect(openOf()).toMatchObject({
+      type: 'open_calls',
+      calls: [{ id: 'agent-1', name: 'Agent', input: { description: 'Read' }, toolCount: 0 }]
+    })
+    // Codex rests on idle: nothing the turn waited on outlives it either way.
+    manager.setState('a', 'idle')
+    expect(openOf()).toEqual({ type: 'open_calls', calls: [] })
+    manager.setState('a', 'working')
+    adapter.inject('a', {
+      kind: 'event',
+      event: { type: 'tool_call', id: 'agent-2', name: 'Agent', input: {} }
+    })
+    await manager.attach('a')
+    expect(openOf()).toEqual({ type: 'open_calls', calls: [] })
+    expect(manager.current('absent')).toEqual([])
+  })
+
   it('isolates throwing consumers during stream and exit delivery', async () => {
     const { manager } = fixture()
     await manager.create(session('a'))

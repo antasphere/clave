@@ -489,6 +489,26 @@ export const SessionEvent = Schema.Union(
         messages: Schema.Array(WaitingMessage)
       })
     )
+  }),
+  /** The calls the conversation's own turn is still waiting on, as the host
+   *  holds them (PRDCT-5397): told whole to a view that subscribes, never
+   *  part of the transcript, so a view whose connection dropped, or that
+   *  opens while a subagent runs, draws the work the turn waits on as it is.
+   *  Mirrors `session-model.ts`. */
+  Schema.Struct({
+    type: Schema.Literal('open_calls'),
+    calls: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        input: Schema.Unknown,
+        startedAt: Schema.Number,
+        lastActiveAt: Schema.Number,
+        toolCount: Schema.Number,
+        contextUsed: Schema.NullOr(Schema.Number),
+        model: Schema.NullOr(Schema.String)
+      })
+    )
   })
 )
 export type SessionEvent = typeof SessionEvent.Type

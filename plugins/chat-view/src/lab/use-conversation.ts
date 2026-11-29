@@ -3,7 +3,7 @@ import type { HistoryItem, SessionEvent } from '../../../../src/shared/session-m
 import { bindConversation } from '../bind-conversation'
 import type { ConversationReader, HistorySource } from '../conversation-reader'
 import { emptyConversation, reduceConversation, type Action, type Conversation } from '../reducer'
-import { emptyStatus, reduceStatus, statusFromPage, type TerminalStatus } from '../terminal-status'
+import { emptyStatus, reduceStatus, type TerminalStatus } from '../terminal-status'
 import { foldSubagents, noSubagents, reduceSubagents, type SubagentLogs } from '../subagents'
 import { pastStep, type PastState } from '../past'
 import { NO_TURN, trackTurn, type TurnTrack } from './turn-end'
@@ -71,7 +71,8 @@ export function useConversation(
         dispatchSubagents(replace ? { sync: page.items } : { items: page.items })
         setBefore(page.before)
         setTruncated(incomplete)
-        for (const event of statusFromPage(page.items, replace)) dispatchStatus(event)
+        const usage = page.items.findLast((item) => item.event.type === 'context_usage')
+        if (usage) dispatchStatus(usage.event)
         setPast('read')
       },
       event: ({ event, at, current }) => {

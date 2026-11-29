@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resourceKey } from '@clave/contract/fleet'
 import type { FleetSnapshot } from '../../../preload/fleet-types'
 import type { Session } from './session-types'
+import { sessionConnection, sessionConnectionLeft } from '../lib/session-connection'
 let store: typeof import('./session-store')
 let fleet: typeof import('./fleet-store')
 const spawn = vi.fn()
@@ -434,8 +435,8 @@ describe('a snapshot catches up on what happened while the desktop was away (PRD
 
   // PRDCT-5397: a whole turn ran while the window was away, so no snapshot
   // ever showed the tab at work; only its server's stamp of the turn's end
-  // moved between the snapshot before the drop and the one after it.
-  describe('a turn that ran whole between two snapshots', () => {
+  // moved between the snapshot before the drop and the catch-up after it.
+  describe('a turn that ran whole while the window was away', () => {
     const ending = (owner: string, state: WireState, turnEndedAt?: number): FleetSnapshot => {
       const base = at(owner, state)
       return {
@@ -443,32 +444,51 @@ describe('a snapshot catches up on what happened while the desktop was away (PRD
         sessions: [{ ...base.sessions[0], ...(turnEndedAt !== undefined ? { turnEndedAt } : {}) }]
       }
     }
-    it('marks the tab unread out of view, from the stamp alone', () => {
+    const reconnected = (owner: string): void =>
+      fleet.noteFleetConnection({ serverId: owner, state: 'connected' })
+    it('marks the tab unread out of view at the catch-up, from the stamp alone', () => {
       const owner = `whole-${serial}`
       fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
       expect(tab(owner).hasUnseenActivity).toBe(false)
+      reconnected(owner)
       fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
       expect(tab(owner)).toMatchObject({ agentState: 'idle', hasUnseenActivity: true })
     })
     it('marks a tab whose first turn since its server started ran meanwhile', () => {
       const owner = `whole-first-${serial}`
       fleet.applyFleetSnapshot(ending(owner, 'idle'))
+      reconnected(owner)
       fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
       expect(tab(owner).hasUnseenActivity).toBe(true)
+    })
+    it('while connected the stamp is no news: a turn watched to its end in view stays read once left', () => {
+      // The verifier's race of round 1: the turn ended in view, the tab was
+      // left, and the snapshot the turn's end asked for landed after.
+      const owner = `whole-live-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+      // Only the first snapshot after the connection opened catches up.
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 300))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
     })
     it('does not mark the tab in view', () => {
       const owner = `whole-view-${serial}`
       fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
       store.useSessionStore.setState({ selectedSessionIds: [tab(owner).id] })
+      reconnected(owner)
       fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
       expect(tab(owner).hasUnseenActivity).toBe(false)
     })
-    it('a stamp seen once, the same again, or gone (its server restarted) is no news', () => {
+    it('a stamp the same again, or gone because its server restarted, is no news', () => {
       const owner = `whole-same-${serial}`
       fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
-      expect(tab(owner).hasUnseenActivity).toBe(false)
+      reconnected(owner)
       fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
       expect(tab(owner).hasUnseenActivity).toBe(false)
+      reconnected(owner)
       fleet.applyFleetSnapshot(ending(owner, 'idle'))
       expect(tab(owner).hasUnseenActivity).toBe(false)
     })
@@ -476,14 +496,23 @@ describe('a snapshot catches up on what happened while the desktop was away (PRD
       const owner = `whole-quit-${serial}`
       fleet.applyFleetSnapshot(ending(owner, 'idle', 100), { cached: true })
       expect(tab(owner).hasUnseenActivity).toBe(false)
+      reconnected(owner)
       fleet.applyFleetSnapshot(ending(owner, 'idle', 300))
       expect(tab(owner).hasUnseenActivity).toBe(true)
     })
-    it('a tab that left and came back is seen anew, its stamp no news', () => {
+    it('a cached snapshot with no stamp, written before stamps existed, sets no base', () => {
+      const owner = `whole-old-cache-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle'), { cached: true })
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 300))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+    })
+    it('a tab that left its server’s list and came back is a first sight, its stamp no news', () => {
       const owner = `whole-back-${serial}`
       const gone: FleetSnapshot = { ...ending(owner, 'idle', 100), sessions: [], records: [] }
       fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
       fleet.applyFleetSnapshot(gone)
+      reconnected(owner)
       fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
       expect(tab(owner).hasUnseenActivity).toBe(false)
     })
@@ -535,19 +564,25 @@ describe('who opened a server tab, named as this window names it (PRDCT-4193)', 
     fleet.applyFleetSnapshot(plain)
     expect(tabOf(plain)?.writingStyle).toBeUndefined()
   })
-  // PRDCT-5397: the record is the server's word on whether the tab's process
-  // went off its connection (PRDCT-4540); a window that was away when it
-  // went off, or came back on, learns it from its next snapshot.
-  it('takes from each snapshot whether the process is off its connection, and back on it', () => {
+  // PRDCT-5397: the record is the server's word on the connection a Pi or
+  // OpenCode tab runs on and on whether its process went off it (PRDCT-4540);
+  // a window that was away when it went off, or came back on, learns it from
+  // its next snapshot, and says it in the words a person reads.
+  it('takes from each snapshot the tab’s connection, and whether its process left it', () => {
     const owner = `s-${serial}`
     const tabOf = (snap: FleetSnapshot): Session | undefined =>
       store.useSessionStore.getState().sessions.find((s) => s.id === snap.sessions[0].id)
-    const off = withRecord(owner, { connectionLeftFor: 'anthropic' })
+    const onIt = { piMode: true, connectionId: 'conn-1', connectionLabel: 'Kimi at work' }
+    const off = withRecord(owner, { ...onIt, connectionLeftFor: 'anthropic' })
     fleet.applyFleetSnapshot(off)
-    expect(tabOf(off)?.connectionLeftFor).toBe('anthropic')
-    const back = withRecord(owner, {})
+    expect(sessionConnectionLeft(tabOf(off))).toBe(
+      "Pi runs on anthropic now, not on this tab's connection."
+    )
+    expect(sessionConnection(tabOf(off), {})).toBeNull()
+    const back = withRecord(owner, onIt)
     fleet.applyFleetSnapshot(back)
-    expect(tabOf(back)?.connectionLeftFor).toBeUndefined()
+    expect(sessionConnectionLeft(tabOf(back))).toBeNull()
+    expect(sessionConnection(tabOf(back), {})).toEqual({ id: 'conn-1', label: 'Kimi at work' })
   })
   it('leaves both undefined when the record names nobody', () => {
     const a = withRecord(`s-${serial}`, {})

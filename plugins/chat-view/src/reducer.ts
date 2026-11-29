@@ -532,6 +532,9 @@ export function reduceConversation(state: Conversation, action: Action): Convers
     }
   }
   const { event } = action
+  // The calls the turn waits on, told at a subscribe, are the work cards'
+  // (`terminal-status.ts`), never the transcript's (PRDCT-5397).
+  if (event.type === 'open_calls') return state
   const at = action.at ?? Date.now()
   if (event.type === 'state_change') {
     // A frame of an older run is the old process's word (its `ended` after
