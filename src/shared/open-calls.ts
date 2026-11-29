@@ -85,8 +85,9 @@ export function reduceOpenCalls(
     case 'subagent_model':
       return touch(calls, event.parent, (call) => ({ ...call, model: event.model }))
     case 'state_change':
-      // Nothing the turn waited on outlives it.
-      return (event.state === 'done' || event.state === 'ended') && calls.length ? [] : calls
+      // Nothing the turn waited on outlives it, on whichever word it rests
+      // (Claude's done, Codex's idle), nor the process.
+      return event.state !== 'working' && event.state !== 'blocked' && calls.length ? [] : calls
     case 'turn_interrupted':
       return calls.length ? [] : calls
     default:

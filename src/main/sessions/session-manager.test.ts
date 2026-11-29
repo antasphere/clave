@@ -414,7 +414,7 @@ describe('SessionManager', () => {
     const { manager, adapter } = fixture()
     await manager.create(session('a'))
     const openOf = (): unknown => manager.current('a').find((event) => event.type === 'open_calls')
-    expect(openOf()).toEqual({ type: 'open_calls', calls: [] })
+    expect(openOf()).toEqual({ type: 'open_calls', now: expect.any(Number), calls: [] })
     manager.setState('a', 'working')
     adapter.inject('a', {
       kind: 'event',
@@ -426,14 +426,14 @@ describe('SessionManager', () => {
     })
     // Codex rests on idle: nothing the turn waited on outlives it either way.
     manager.setState('a', 'idle')
-    expect(openOf()).toEqual({ type: 'open_calls', calls: [] })
+    expect(openOf()).toEqual({ type: 'open_calls', now: expect.any(Number), calls: [] })
     manager.setState('a', 'working')
     adapter.inject('a', {
       kind: 'event',
       event: { type: 'tool_call', id: 'agent-2', name: 'Agent', input: {} }
     })
     await manager.attach('a')
-    expect(openOf()).toEqual({ type: 'open_calls', calls: [] })
+    expect(openOf()).toEqual({ type: 'open_calls', now: expect.any(Number), calls: [] })
     expect(manager.current('absent')).toEqual([])
   })
 

@@ -194,11 +194,14 @@ export async function run(t) {
       await inject(server, shown.id, [
         { type: 'background_tasks', tasks: [] },
         { type: 'tool_result', id: 'fg-1', output: 'reviewed' },
-        // The turn goes on long after: more than a page of its timeline.
-        ...Array.from({ length: 150 }, (_, i) => [
-          { type: 'tool_call', id: `read-${i}`, name: 'Read', input: { file_path: `/f${i}` } },
-          { type: 'tool_result', id: `read-${i}`, output: 'ok' }
-        ]).flat(),
+        // The turn goes on long after: more than a page of its timeline, in
+        // words rather than calls, so no bound on the calls a host holds
+        // could end the card in its stead.
+        ...Array.from({ length: 300 }, (_, i) => ({
+          type: 'assistant_text',
+          delta: `a note on the way, number ${i}`,
+          final: true
+        })),
         {
           type: 'tool_call',
           id: 'fg-3',

@@ -460,6 +460,9 @@ export const SessionEventSchema = z.discriminatedUnion('type', [
      waits on as it is. Mirrors `packages/contract/src/sessions.ts`. */
   z.object({
     type: z.literal('open_calls'),
+    /** The host's clock when it told them: a view reads the calls' times as
+     *  ages at that moment, never against its own clock. */
+    now: z.number(),
     calls: z.array(
       z.object({
         id: z.string(),

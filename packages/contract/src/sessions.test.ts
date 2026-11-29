@@ -152,6 +152,7 @@ const events: unknown[] = [
   // PRDCT-5397: the calls the turn waits on, told at a subscribe.
   {
     type: 'open_calls',
+    now: 5,
     calls: [
       {
         id: 'call-1',
@@ -165,7 +166,7 @@ const events: unknown[] = [
       }
     ]
   },
-  { type: 'open_calls', calls: [] },
+  { type: 'open_calls', now: 5, calls: [] },
   { type: 'user_message', text: 'once', clientMessageId: 'phone-7f3a9c2e' },
   { type: 'assistant_text', delta: 'hi', final: false },
   { type: 'tool_call', id: 't', name: 'Read', input: { path: 'x' }, parent: 'p' },

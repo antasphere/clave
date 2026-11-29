@@ -52,6 +52,9 @@ describe('the calls a turn waits on (PRDCT-5397)', () => {
 
   it('lets go of everything when the turn ends or is interrupted', () => {
     expect(run([call('a'), { type: 'state_change', state: 'done' }])).toEqual([])
+    // Codex rests on idle.
+    expect(run([call('a'), { type: 'state_change', state: 'idle' }])).toEqual([])
+    expect(run([call('a'), { type: 'state_change', state: 'working' }]).length).toBe(1)
     expect(run([call('a'), { type: 'state_change', state: 'ended' }])).toEqual([])
     expect(run([call('a'), { type: 'turn_interrupted' }])).toEqual([])
     expect(run([call('a'), { type: 'state_change', state: 'blocked' }]).length).toBe(1)

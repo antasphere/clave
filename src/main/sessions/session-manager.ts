@@ -385,11 +385,9 @@ export class SessionManager {
     // A turn come to rest is stamped on the session, by the rule the sidebar
     // marks a tab unread by: a client that was away while the whole turn ran
     // sees the stamp move in the list it reads at its reconnect (PRDCT-5397).
-    const rests = finishesTurn(entry.session.state, state)
-    if (rests) entry.session.turnEndedAt = Date.now()
-    // Nothing the turn waited on outlives it, on whichever word it rests
-    // (Claude's done, Codex's idle), nor the process.
-    if (rests || state === 'ended') entry.calls = []
+    if (finishesTurn(entry.session.state, state)) entry.session.turnEndedAt = Date.now()
+    // The calls the turn waited on go with it (`shared/open-calls.ts`).
+    entry.calls = reduceOpenCalls(entry.calls, { type: 'state_change', state }, Date.now())
     entry.session.state = state
     this.publish(entry, { kind: 'event', event: this.stateFrame(entry) })
   }
@@ -548,7 +546,7 @@ export class SessionManager {
         // adapter that never said one would have to say: after the turn.
         takes: waiting?.takes ?? entry.takes ?? 'turn'
       },
-      { type: 'open_calls', calls: entry.calls.map((call) => ({ ...call })) }
+      { type: 'open_calls', now: Date.now(), calls: entry.calls.map((call) => ({ ...call })) }
     ]
   }
 

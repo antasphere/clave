@@ -497,6 +497,9 @@ export const SessionEvent = Schema.Union(
    *  Mirrors `session-model.ts`. */
   Schema.Struct({
     type: Schema.Literal('open_calls'),
+    /** The host's clock when it told them: a view reads the calls' times as
+     *  ages at that moment, never against its own clock. */
+    now: Schema.Number,
     calls: Schema.Array(
       Schema.Struct({
         id: Schema.String,
