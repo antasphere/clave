@@ -18,6 +18,7 @@ import {
 } from '../../shared/session-model'
 import type { SessionEvent as ContractSessionEvent } from '@clave/contract/sessions'
 import { historyPageOf, pageHistory } from './history'
+import { finishesTurn } from '../../shared/turn-state'
 import type { SessionAdapter, SessionHandle, SpawnSpec, Unsubscribe } from './adapter'
 
 type Listener<T> = { callback: (value: T) => void; windowKey?: string }
@@ -44,8 +45,12 @@ interface Entry {
    *  them (PRDCT-4566), without what it handed back: held the way
    *  `background` is, so a view that opens while one waits shows it. */
   waiting: WaitingSnapshot | null
+  /** When the adapter last said it takes a waiting message, kept once its
+   *  list empties: the empty list a subscriber is told says it too. */
+  takes: WaitingSnapshot['takes'] | null
 }
 type WaitingSnapshot = Omit<Extract<SessionEvent, { type: 'waiting_messages' }>, 'returned'>
+type CurrentFrame = Extract<SessionStream, { kind: 'event' }>['event']
 
 /** What an adoption knows beyond the record. */
 export interface AdoptMeta {
@@ -161,7 +166,8 @@ export class SessionManager {
       background: [],
       timeline: this.timelineOf(parsed, () => adapter.history?.(handle) ?? []),
       meta: null,
-      waiting: null
+      waiting: null,
+      takes: null
     }
     this.entries.set(parsed.id, entry)
     try {
@@ -186,7 +192,8 @@ export class SessionManager {
             entry.background = stream.event.tasks
           if (stream.kind === 'event' && stream.event.type === 'session_meta')
             entry.meta = stream.event
-          if (stream.kind === 'event' && stream.event.type === 'waiting_messages')
+          if (stream.kind === 'event' && stream.event.type === 'waiting_messages') {
+            entry.takes = stream.event.takes
             entry.waiting = stream.event.messages.length
               ? {
                   type: 'waiting_messages',
@@ -194,6 +201,7 @@ export class SessionManager {
                   takes: stream.event.takes
                 }
               : null
+          }
           this.publish(entry, stream)
         }
       })
@@ -363,6 +371,10 @@ export class SessionManager {
   setState(id: string, state: AgentState): void {
     const entry = this.entries.get(id)
     if (!entry || entry.session.state === state || (entry.exited && state !== 'ended')) return
+    // A turn come to rest is stamped on the session, by the rule the sidebar
+    // marks a tab unread by: a client that was away while the whole turn ran
+    // sees the stamp move in the list it reads at its reconnect (PRDCT-5397).
+    if (finishesTurn(entry.session.state, state)) entry.session.turnEndedAt = Date.now()
     entry.session.state = state
     this.publish(entry, { kind: 'event', event: this.stateFrame(entry) })
   }
@@ -490,6 +502,38 @@ export class SessionManager {
   waiting(id: string): WaitingSnapshot | null {
     const waiting = this.entries.get(id)?.waiting
     return waiting ? { ...waiting, messages: [...waiting.messages] } : null
+  }
+
+  /**
+   * What the session holds now, as the frames a view that subscribes is told
+   * before any of the session's own: what still runs in the background, the
+   * model once the provider has said one, and the messages still waiting for
+   * the agent. A view keeps each as a snapshot that replaces the last, so
+   * each is told whole and the empty ones too: a view subscribing again after
+   * its connection dropped must learn that what it last saw has ended, and
+   * an empty list told is the only word that says so (PRDCT-5396, a
+   * background agent's card « quiet » for an hour; PRDCT-5397, a message the
+   * agent took still shown as waiting). The model alone is told only once
+   * said: until then the view has none to replace. The session's state is
+   * the server-owned host's word at the same moment (`server-owned-host.ts`),
+   * the questions still open the request-aware host's. Empty for a session
+   * this manager does not hold.
+   */
+  current(id: string): CurrentFrame[] {
+    const entry = this.entries.get(id)
+    if (!entry) return []
+    const waiting = entry.waiting
+    return [
+      { type: 'background_tasks', tasks: [...entry.background] },
+      ...(entry.meta ? [{ ...entry.meta }] : []),
+      {
+        type: 'waiting_messages',
+        messages: waiting ? [...waiting.messages] : [],
+        // A list never made is told empty all the same, on the word an
+        // adapter that never said one would have to say: after the turn.
+        takes: waiting?.takes ?? entry.takes ?? 'turn'
+      }
+    ]
   }
 
   private clearBackground(entry: Entry): void {

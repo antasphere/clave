@@ -44,7 +44,13 @@ export const Session = Schema.Struct({
    *  a pane that hears an `ended` of run 1 after the `idle` of run 2 knows it
    *  for the old process's word (PRDCT-4191). Absent on a host before this
    *  field and on a stopped record, which runs nothing. */
-  run: Schema.optional(Schema.Number)
+  run: Schema.optional(Schema.Number),
+  /** When a turn last came to rest under this id, on the host's clock
+   *  (`finishesTurn`, PRDCT-5397): a client compares it with the value it last
+   *  read from the same host, never with its own clock, and marks the tab
+   *  unread when it changed, a whole turn having run while it was away.
+   *  Absent until a turn has ended since the host started. */
+  turnEndedAt: Schema.optional(Schema.Number)
 })
 export type Session = typeof Session.Type
 

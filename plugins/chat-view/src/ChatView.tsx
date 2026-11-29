@@ -84,6 +84,7 @@ import { ContextMeter } from './TerminalStatus'
 import {
   emptyStatus,
   reduceStatus,
+  statusFromPage,
   relaunchRequest,
   shownWork,
   type TerminalStatus
@@ -560,8 +561,7 @@ export function ChatView({
         dispatchSubagents(replace ? { sync: page.items } : { items: page.items })
         setBefore(page.before)
         setTruncated(incomplete)
-        const usage = page.items.findLast((item) => item.event.type === 'context_usage')
-        if (usage) dispatchStatus(usage.event)
+        for (const event of statusFromPage(page.items, replace)) dispatchStatus(event)
         setPast('read')
       },
       event: ({ event, at, current }) => {

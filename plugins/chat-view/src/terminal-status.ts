@@ -277,6 +277,25 @@ export function reduceStatus(
   }
 }
 
+/** What the status line takes from a page of the past: the context the page
+ *  last measured; and from a page read whole (at a mount, and again after the
+ *  connection to the tab's server came back), the results of its calls, each
+ *  ending the card its call opened when the turn waited on it. A page read
+ *  again carries the results the window missed while it was away (PRDCT-5397:
+ *  a subagent that ended mid-turn stayed « quiet » until the turn's end);
+ *  nothing else of it is replayed onto the work, since a page read under a
+ *  running turn holds the turns before it, and their interruption or end
+ *  would end the work of the turn now. What runs in the background is the
+ *  host's word, told beside the page. */
+export function statusFromPage(
+  items: readonly { event: SessionEvent }[],
+  whole: boolean
+): SessionEvent[] {
+  const results = whole ? items.filter((item) => item.event.type === 'tool_result') : []
+  const usage = items.findLast((item) => item.event.type === 'context_usage')
+  return [...results, ...(usage ? [usage] : [])].map((item) => item.event)
+}
+
 /** The work the status line shows: every subagent, and a command only as
  *  background work (asked for the background, or listed by the provider once
  *  it outlived its call). A command the turn waits on is still followed, so a

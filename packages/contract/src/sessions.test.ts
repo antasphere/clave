@@ -232,6 +232,13 @@ describe('the ported session model agrees with the zod one', () => {
     expect(Either.isRight(decode(Session, { ...session, id: '' }))).toBe(false)
     expect(ZodSession.safeParse({ ...session, id: '' }).success).toBe(false)
   })
+  // PRDCT-5397: a field one copy does not name is dropped there in silence,
+  // the zod one at every `SessionSchema.parse` of the manager.
+  it('both keep when a turn last ended', () => {
+    const ended = { ...session, turnEndedAt: 1_764_400_000_000 }
+    expect(ZodSession.parse(ended).turnEndedAt).toBe(1_764_400_000_000)
+    expect(decode(Session, ended)).toEqual(Either.right(ended))
+  })
   it.each(inputs.map((input) => [JSON.stringify(input), input]))('accepts input %s', (_, input) => {
     expect(ZodSessionInput.safeParse(input).success).toBe(true)
     expect(decode(SessionInput, input)).toEqual(Either.right(input))

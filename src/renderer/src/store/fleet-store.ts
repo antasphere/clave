@@ -152,6 +152,18 @@ function pipeline(serverId: string): SavePipeline<LayoutSnapshot> {
 const cachedStates = new Map<string, Session['agentState']>()
 
 /**
+ * When each server tab's last turn came to rest, as the last snapshot of its
+ * server said it (`turnEndedAt`, PRDCT-5397). The stamp moving between two
+ * snapshots is a turn that ended in between, which the states alone cannot
+ * show when the whole turn ran while this window was away: it never saw the
+ * tab at work. Compared only with the same server's earlier stamp, never
+ * with this Mac's clock. A cached snapshot sets it too, so a turn that ended
+ * while the app was quit counts at the first live one; a tab seen for the
+ * first time has no stamp to compare, and its last turn is not news.
+ */
+const turnEnds = new Map<string, number | undefined>()
+
+/**
  * The tabs of a server whose close is under way (PRDCT-5315): their rows left
  * the sidebar the moment the person confirmed, and the server still lists
  * them until its stop returns. A snapshot landing in between leaves them out,
@@ -213,10 +225,13 @@ export function applyFleetSnapshot(
       const cwd = record?.cwd ?? wire?.cwd ?? old?.cwd ?? '/'
       const agentState = cached || wire?.state === 'ended' ? undefined : wire?.state
       const before = old?.agentState ?? remembered.get(id)
+      const ended = wire?.turnEndedAt
+      const turnRan = turnEnds.has(id) && ended !== undefined && ended !== turnEnds.get(id)
+      turnEnds.set(id, ended)
       const unread =
         !cached &&
         old !== undefined &&
-        finishesTurn(before, agentState) &&
+        (finishesTurn(before, agentState) || turnRan) &&
         !state.selectedSessionIds.includes(id)
       return {
         ...old,
@@ -267,6 +282,11 @@ export function applyFleetSnapshot(
         // The writing style its agent was given, as its server's record keeps
         // it (PRDCT-5166), so this window's clave_list says it.
         writingStyle: record?.writingStyle,
+        // Whether its process last went off its connection, as its server's
+        // record keeps it (PRDCT-4540): read from every snapshot, so a window
+        // that was away when the process went off it, or came back on it,
+        // says so from its next connection on (PRDCT-5397).
+        connectionLeftFor: record?.connectionLeftFor,
         userRenamed: record?.userRenamed ?? false,
         planFilePath: old?.planFilePath ?? null,
         // A remote localhost page cannot be interpreted as a Mac-local preview.
@@ -285,9 +305,10 @@ export function applyFleetSnapshot(
       }
     })
     const all = [...state.sessions.filter((s) => ownerOf(s.id) !== serverId), ...sessions]
-    const removed = new Set(
+    const removed = new Set<string>(
       state.sessions.filter((s) => ownerOf(s.id) === serverId && !ids.has(s.id)).map((s) => s.id)
     )
+    for (const id of removed) turnEnds.delete(id)
     return {
       sessions: all,
       selectedSessionIds: state.selectedSessionIds.filter((id) => !removed.has(id)),

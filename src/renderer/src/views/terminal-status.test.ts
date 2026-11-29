@@ -7,6 +7,7 @@ import {
   relaunchRequest,
   runningLabel,
   shownWork,
+  statusFromPage,
   type TerminalStatus
 } from '../../../../plugins/chat-view/src/terminal-status'
 
@@ -727,4 +728,30 @@ it('counts the agents and the commands apart, each by its own word', () => {
   expect(runningLabel(shownWork(work).slice(2))).toBe('1 command')
   expect(runningLabel(shownWork(work), ', ')).toBe('2 agents, 1 command')
   expect(runningLabel([])).toBe('')
+})
+
+// PRDCT-5397: the page a view reads again after its connection came back
+// carries the results it missed. A subagent the turn waited on that ended
+// meanwhile leaves its card; nothing of the page adds work, and an older turn's
+// interruption or end never ends the work of the turn now.
+it('a page read whole ends the card of a call it says answered, and nothing more', () => {
+  const working = run([
+    call('agent-1', 'Agent', { subagent_type: 'Explore', description: 'Find the reducer' }),
+    call('agent-2', 'Agent', { subagent_type: 'Explore', description: 'Read the tests' }),
+    { type: 'state_change', state: 'working' }
+  ])
+  const page = [
+    { event: { type: 'turn_interrupted' } as SessionEvent },
+    { event: { type: 'state_change', state: 'done' } as SessionEvent },
+    { event: call('agent-1', 'Agent', { subagent_type: 'Explore' }) },
+    { event: { type: 'tool_result', id: 'agent-1', output: 'found it' } as SessionEvent },
+    { event: call('agent-3', 'Agent', { subagent_type: 'Explore' }) },
+    { event: { type: 'context_usage', used: 9_000, window: null } as SessionEvent }
+  ]
+  const after = run(statusFromPage(page, true), working)
+  expect(after.agents.map((agent) => agent.id)).toEqual(['agent-2'])
+  expect(after.contextUsed).toBe(9_000)
+  // An older page, prepended above what is shown, ends nothing: only the
+  // context it measured last is taken, as before.
+  expect(statusFromPage(page, false)).toEqual([page[5].event])
 })

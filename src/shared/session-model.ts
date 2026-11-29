@@ -28,7 +28,13 @@ export const SessionSchema = z.object({
   /** Which process under this id this is (1 at the first spawn, one more at
    *  every spawn under the same id since the host started); a `state_change`
    *  carries the run it belongs to (PRDCT-4191). Absent on a stopped record. */
-  run: z.number().optional()
+  run: z.number().optional(),
+  /** When a turn last came to rest under this id, on the host's clock
+   *  (`finishesTurn`, PRDCT-5397): a window that was away while a whole turn
+   *  ran sees it changed since its last read of the host's list, and marks
+   *  the tab unread. Absent until a turn has ended since the host started.
+   *  The contract's `Session` carries the same field. */
+  turnEndedAt: z.number().optional()
 })
 export type Session = z.infer<typeof SessionSchema>
 

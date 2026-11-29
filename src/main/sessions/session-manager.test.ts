@@ -376,6 +376,40 @@ describe('SessionManager', () => {
     expect(manager.currentState('absent')).toBeUndefined()
   })
 
+  it('stamps the moment a turn comes to rest, and only then (PRDCT-5397)', async () => {
+    // A window that was away while a whole turn ran learns it from this stamp
+    // moving in the list it reads at its reconnect: set when a turn that was
+    // running, or waiting on the reader, comes to rest, never by the first
+    // state of a session nor by a move between two states of the same turn.
+    vi.useFakeTimers({ now: 1_000 })
+    try {
+      const { manager } = fixture()
+      await manager.create(session('a'))
+      manager.setState('a', 'done')
+      expect(manager.get('a')?.turnEndedAt).toBeUndefined()
+      manager.setState('a', 'working')
+      vi.setSystemTime(2_000)
+      manager.setState('a', 'blocked')
+      expect(manager.get('a')?.turnEndedAt).toBeUndefined()
+      vi.setSystemTime(3_000)
+      manager.setState('a', 'done')
+      expect(manager.get('a')?.turnEndedAt).toBe(3_000)
+      expect(manager.list()[0].turnEndedAt).toBe(3_000)
+      vi.setSystemTime(4_000)
+      manager.setState('a', 'idle')
+      expect(manager.get('a')?.turnEndedAt).toBe(3_000)
+      // The record's other updates keep it: the zod schema names the field.
+      manager.update('a', { title: 'Renamed' })
+      expect(manager.get('a')?.turnEndedAt).toBe(3_000)
+      manager.setState('a', 'working')
+      vi.setSystemTime(5_000)
+      manager.setState('a', 'idle')
+      expect(manager.get('a')?.turnEndedAt).toBe(5_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('isolates throwing consumers during stream and exit delivery', async () => {
     const { manager } = fixture()
     await manager.create(session('a'))

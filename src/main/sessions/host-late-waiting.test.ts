@@ -8,7 +8,10 @@ import { SessionManager } from './session-manager'
  * A view that opens while a message waits for the agent shows it (PRDCT-4566):
  * the OpenCode and Pi adapters list what waits each time the list changes,
  * and a pane mounted after that (another skin of the same tab, a window
- * reloaded) would otherwise show nothing waiting until the next change.
+ * reloaded) would otherwise show nothing waiting until the next change. And a
+ * view that subscribes again after its connection dropped is told the list
+ * whole, empty included (PRDCT-5397): one that missed the agent taking its
+ * message would otherwise show it waiting until the tab was reopened.
  */
 vi.mock('electron', () => {
   throw new Error('the host imported electron')
@@ -105,19 +108,60 @@ describe('the host shows a late view what waits for the agent (PRDCT-4566)', () 
     ])
   })
 
-  it('nothing is told once the list is empty, nor after the process ended', () => {
+  it('a view that subscribes again after the agent took every message is told that nothing waits', () => {
     const { manager, emitter } = setup()
     const sessions = host(manager)
     sessions.subscribe('a', vi.fn())
     emitter.emit('stream', listed([{ id: 'w1', text: 'one' }]))
+    // The view's connection drops; the agent takes the message meanwhile.
     emitter.emit('stream', listed([]))
-    const afterTaken = vi.fn()
-    sessions.subscribe('a', afterTaken)
-    expect(waitingOf(afterTaken.mock.calls)).toEqual([])
+    const again = vi.fn()
+    sessions.subscribe('a', again)
+    expect(waitingOf(again.mock.calls)).toEqual([
+      { type: 'waiting_messages', messages: [], takes: 'turn' }
+    ])
+    expect(manager.waiting('a')).toBeNull()
+  })
+
+  it('after the process ended, a view is told that nothing waits', () => {
+    const { manager, emitter } = setup()
+    const sessions = host(manager)
+    sessions.subscribe('a', vi.fn())
     emitter.emit('stream', listed([{ id: 'w2', text: 'two' }]))
     expect(manager.waiting('a')?.messages).toEqual([{ id: 'w2', text: 'two' }])
     emitter.emit('exit', 0)
     expect(manager.waiting('a')).toBeNull()
+    const after = vi.fn()
+    sessions.subscribe('a', after)
+    expect(waitingOf(after.mock.calls)).toEqual([
+      { type: 'waiting_messages', messages: [], takes: 'turn' }
+    ])
     expect(manager.waiting('absent')).toBeNull()
+  })
+
+  it("an empty list keeps the adapter's last word on when it takes a message", () => {
+    const { manager, emitter } = setup()
+    const sessions = host(manager)
+    sessions.subscribe('a', vi.fn())
+    const step = (messages: { id: string; text: string }[]): SessionStream => ({
+      kind: 'event',
+      event: { type: 'waiting_messages', messages, takes: 'step' }
+    })
+    emitter.emit('stream', step([{ id: 'w1', text: 'one' }]))
+    emitter.emit('stream', step([]))
+    const again = vi.fn()
+    sessions.subscribe('a', again)
+    expect(waitingOf(again.mock.calls)).toEqual([
+      { type: 'waiting_messages', messages: [], takes: 'step' }
+    ])
+  })
+
+  it('a session whose agent never listed one is told an empty list, taken after the turn', () => {
+    const { manager } = setup()
+    const view = vi.fn()
+    host(manager).subscribe('a', view)
+    expect(waitingOf(view.mock.calls)).toEqual([
+      { type: 'waiting_messages', messages: [], takes: 'turn' }
+    ])
   })
 })
