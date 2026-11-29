@@ -66,11 +66,16 @@ function freshen(frame: Frame, heard: readonly Frame[]): Frame {
 }
 
 /** What the agent handed back unsent while the view was away, as ONE hand-back
- *  the composer takes once (PRDCT-5397): the messages of every hand-back in
- *  the order they came back, why the last one came back. Null for none. */
+ *  the composer takes once (PRDCT-5397): the messages of every stop, end and
+ *  refusal in the order they came back, why the last one came back (the
+ *  composer takes the three alike). A withdrawal is a person's own act at a
+ *  window that took the message back then: it stays there, and merged with
+ *  the others it would change how the composer takes them. Null for none. */
 function handBacks(items: readonly HistoryItem[]): Waiting | null {
   const backs = items.flatMap(({ event }) =>
-    event.type === 'waiting_messages' && event.returned ? [event] : []
+    event.type === 'waiting_messages' && event.returned && event.returned.why !== 'withdrawn'
+      ? [event]
+      : []
   )
   const last = backs.at(-1)
   if (!last?.returned) return null
@@ -311,23 +316,22 @@ export function conversationReader(
         }
         // What the agent handed back unsent while this view was away (a stop,
         // an end, a refusal): the page holds it after the last frame the view
-        // applied, or anywhere in a run the view never saw (the tab's process
-        // restarted meanwhile), and the composer takes it once, as it would
-        // have live, several as one (PRDCT-5397). Replayed before the
-        // subscribe's word on what waits now, which then replaces the list it
-        // carried. A view reading its first page took nothing before, and
-        // takes no old hand-back; one followed by more than a page of events
-        // stays with the windows that were there when it came back.
+        // applied, and the composer takes it once, as it would have live,
+        // several as one (PRDCT-5397). Replayed before the subscribe's word
+        // on what waits now, which then replaces the list it carried. Within
+        // the run the view last read only: the same run read again from its
+        // file after its server restarted comes under another generation, as
+        // a new run does, and the two cannot be told apart, so a hand-back
+        // the view already took would come back. A view reading its first
+        // page took nothing before, and takes no old hand-back; one followed
+        // by more than a page of events, or made in a run the view never
+        // saw, stays with the windows that were there when it came back.
         const since = applied
         const missed =
-          timeline && since
+          timeline && since?.generation === timeline.cursor.generation
             ? handBacks(
                 timeline.items
-                  .filter(
-                    (item) =>
-                      since.generation !== timeline.cursor.generation ||
-                      item.position.sequence > since.sequence
-                  )
+                  .filter((item) => item.position.sequence > since.sequence)
                   .map((item) => ({ event: item.event as HistoryItem['event'] }))
               )
             : null

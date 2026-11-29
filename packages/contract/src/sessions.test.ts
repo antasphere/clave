@@ -252,6 +252,13 @@ describe('the ported session model agrees with the zod one', () => {
   })
   // PRDCT-5397: a field one copy does not name is dropped there in silence,
   // the zod one at every `SessionSchema.parse` of the manager.
+  it('both keep every field of the calls a turn waits on', () => {
+    const told = events.find(
+      (event) => (event as { type: string; calls?: unknown[] }).type === 'open_calls'
+    )
+    expect(ZodSessionEvent.parse(told)).toEqual(told)
+    expect(decode(SessionEvent, told)).toEqual(Either.right(told))
+  })
   it('both keep when a turn last ended', () => {
     const ended = { ...session, turnEndedAt: 1_764_400_000_000 }
     expect(ZodSession.parse(ended).turnEndedAt).toBe(1_764_400_000_000)

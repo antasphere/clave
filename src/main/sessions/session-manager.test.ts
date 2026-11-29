@@ -437,6 +437,21 @@ describe('SessionManager', () => {
     expect(manager.current('absent')).toEqual([])
   })
 
+  it('tells the calls with the host’s clock, which a view reads their times against (PRDCT-5397)', async () => {
+    vi.useFakeTimers({ now: 42_000 })
+    try {
+      const { manager } = fixture()
+      await manager.create(session('a'))
+      expect(manager.current('a').find((event) => event.type === 'open_calls')).toEqual({
+        type: 'open_calls',
+        now: 42_000,
+        calls: []
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('isolates throwing consumers during stream and exit delivery', async () => {
     const { manager } = fixture()
     await manager.create(session('a'))
