@@ -20,7 +20,8 @@ import { until } from './harness.mjs'
    - a message that arrives while the agent works ends nothing: the work
      before it stays as it is until the turn is over, then folds apart;
    - the preference: off in Settings → Appearance, every line is back; the
-     toolbar button turns it on again, and the choice is kept.
+     same switch turns it on again, and the choice is kept. The toolbar has
+     no switch of its own (PRDCT-5371).
    Under the harness no model runs: the digest's reply comes from
    CLAVE_E2E_WORK_DIGEST_REPLY, read as a real one would be. */
 
@@ -471,7 +472,8 @@ export async function run(t) {
         after
       )
 
-      // 6. The preference: off in Settings, on from the toolbar, kept.
+      // 6. The preference: off in Settings, on again from the same switch, kept;
+      //    Settings is the one place it is made (PRDCT-5371).
       await win.evaluate(() =>
         document.querySelector('.sidebar-footer-btn[aria-label="Settings"]')?.click()
       )
@@ -498,18 +500,35 @@ export async function run(t) {
           ),
         off
       )
-      const button = win.locator('[data-testid="fold-notes-toggle"]')
-      assert.equal(await button.getAttribute('aria-pressed'), 'false')
-      await button.click()
+      const toolbarSwitches = await win
+        .locator('[data-toolbar-row] button[aria-label="Fold working notes"]')
+        .count()
+      await win.evaluate(() =>
+        document.querySelector('.sidebar-footer-btn[aria-label="Settings"]')?.click()
+      )
+      await win.waitForTimeout(600)
+      await win.evaluate(() =>
+        [...document.querySelectorAll('button')]
+          .find((e) => e.textContent.trim() === 'Appearance')
+          ?.click()
+      )
+      await toggle.waitFor()
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+      await toggle.click()
+      const checked = await until(async () =>
+        (await toggle.getAttribute('aria-checked')) === 'true' ? 'true' : null
+      )
+      await win.getByRole('button', { name: 'Back to sessions', exact: true }).click()
       await until(async () => ((await cards.count()) >= 2 ? true : null))
       const on = {
         cards: await cards.count(),
-        pressed: await button.getAttribute('aria-pressed'),
-        kept: await win.evaluate(() => localStorage.getItem('clave-fold-work-notes'))
+        checked,
+        kept: await win.evaluate(() => localStorage.getItem('clave-fold-work-notes')),
+        toolbarSwitches
       }
       t.check(
-        `${mode}: the toolbar button folds them again and the choice is kept`,
-        on.cards >= 2 && on.pressed === 'true' && on.kept === 'on',
+        `${mode}: on again from Settings, they fold, the choice is kept, and the toolbar has no switch`,
+        on.cards >= 2 && on.checked === 'true' && on.kept === 'on' && on.toolbarSwitches === 0,
         on
       )
     } finally {

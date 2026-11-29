@@ -214,7 +214,7 @@ export async function run(t) {
     // before any update: the chip must move none of them when it arrives.
     const clusterLefts = () =>
       win.evaluate(() =>
-        [...document.querySelector('[data-testid="fold-notes-toggle"]').parentElement.children]
+        [...document.querySelector('[data-toolbar-row] [data-toolbar-cluster="right"]').children]
           .filter((el) => !el.classList.contains('update-chip-anchor'))
           .map((el) => Math.round(el.getBoundingClientRect().left * 2) / 2)
       )
