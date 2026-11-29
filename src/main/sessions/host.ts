@@ -138,10 +138,15 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
         if (!isRawWireFrame(value)) listener(value)
       })
       // A pane that subscribes after the list last changed would otherwise
-      // show nothing running until the next change.
-      const background = manager.background(id)
-      if (background.length)
-        listener({ kind: 'event', event: { type: 'background_tasks', tasks: background } })
+      // show nothing running until the next change; and a pane subscribing
+      // again after its connection dropped would keep showing what ended
+      // meanwhile, an agent's card « quiet » for hours (PRDCT-5396). So the
+      // list is told whole at every subscribe, empty included: a snapshot
+      // replaces the last.
+      listener({
+        kind: 'event',
+        event: { type: 'background_tasks', tasks: manager.background(id) }
+      })
       // Nor would it name the model: OpenCode and Pi say it once, at the
       // handshake, to the first pane alone.
       const meta = manager.meta(id)
