@@ -3720,3 +3720,67 @@ body.reorder-dragging * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── The limit pill (PRDCT-4302, PRDCT-5393) ──
+   What a pane's header says when the tab's account is out
+   (`components/terminal/AccountProposal.tsx`): the cap and its time in the
+   waiting colour, then each way on as its glyph and its target, then the
+   cross. The joining words ("back in", "Switch to") are screen-reader text
+   and tooltips, never drawn. The pill keeps its size and the title gives way;
+   a header too narrow for the targets keeps the glyphs alone, and the lead's
+   clip (`.pane-header-lead`) is the floor under both: never under a button. */
+.limit-proposal {
+  flex-shrink: 0;
+  /* A badge's 4px, and a little more: two glyphs alone must read as two. */
+  gap: calc(var(--spacing) * 1.5);
+  background-color: var(--surface-100);
+  white-space: nowrap;
+}
+.limit-proposal-why {
+  color: var(--color-status-waiting);
+  font-variant-numeric: tabular-nums;
+}
+.limit-proposal-rung,
+.limit-proposal-dismiss {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+}
+.limit-proposal-rung {
+  color: var(--text-primary);
+}
+.limit-proposal-rung:hover .limit-proposal-label {
+  text-decoration: underline;
+}
+.limit-proposal-dismiss {
+  color: var(--text-tertiary);
+}
+.limit-proposal-dismiss:hover {
+  color: var(--text-primary);
+}
+/* An account is named by its label, which a person may have made an email
+   address: cut long rather than let one rung take the header. */
+.limit-proposal-label {
+  max-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Under 30rem of lead (a chat pane about 620px wide, its buttons on the right),
+   the targets go and the glyphs stay, each target still in its button's
+   name and tooltip: the screen-reader cut, not `display: none`, which would
+   take the name out of the button with it. */
+@container pane-header-lead (max-width: 30rem) {
+  .limit-proposal-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border-width: 0;
+  }
+}

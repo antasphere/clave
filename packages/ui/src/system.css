@@ -218,7 +218,9 @@ html:has([data-holds-window-drag]) .window-drag {
 .git-tree-row:focus-visible,
 .git-sync-badge:focus-visible,
 .panel-path:focus-visible,
-.chat-jump-end:focus-visible {
+.chat-jump-end:focus-visible,
+.limit-proposal-rung:focus-visible,
+.limit-proposal-dismiss:focus-visible {
   outline: 1.5px solid var(--color-accent);
   outline-offset: -1.5px;
 }
@@ -3589,6 +3591,14 @@ button.extension-card:hover {
   gap: calc(var(--spacing) * 2);
   flex: 1;
   min-width: 0;
+  /* What the lead holds never paints under the pane's buttons: a badge that
+     cannot shrink is cut at the lead's edge (PRDCT-5393, the limit pill ran
+     under the copy, search and terminal buttons of a narrow chat pane). Clip,
+     not hidden, so nothing is clipped vertically. */
+  overflow-x: clip;
+  /* The room the lead's badges have, which they read to spell themselves out
+     or keep their glyphs alone (`.limit-proposal` in the app). */
+  container: pane-header-lead / inline-size;
 }
 .pane-header-title {
   font-size: var(--text-xs);
