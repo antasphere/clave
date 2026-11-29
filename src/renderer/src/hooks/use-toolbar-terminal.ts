@@ -5,6 +5,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { useSessionStore } from '../store/session-store'
 import { getXtermTheme } from '../lib/terminal-theme'
 import { writeUserInput } from '../lib/user-input'
+import { endToolbarSession } from '../lib/toolbar-terminal-registry'
 import '@xterm/xterm/css/xterm.css'
 
 export type ToolbarTerminalStatus = 'running' | 'exited'
@@ -119,7 +120,7 @@ export function useToolbarTerminal({ sessionId, persistent }: UseToolbarTerminal
 
       // Kill PTY unless persistent
       if (!persistent) {
-        window.electronAPI.killSession(sessionId)
+        endToolbarSession(sessionId)
       }
     }
   }, [sessionId, persistent])

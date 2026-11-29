@@ -53,7 +53,14 @@ import { GitJourneyPanel } from '../git/GitJourneyPanel'
 import { Bars3BottomLeftIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
 import { cn } from '@clave/ui/components'
 import { usePinnedStore, initClaveFileWatchers } from '../../store/pinned-store'
-import { allWorkspaces, findWorkspace, useWorkspaceStore } from '../../store/workspace-store'
+import {
+  allWorkspaces,
+  findWorkspace,
+  useWorkspaceStore,
+  workspaceServer
+} from '../../store/workspace-store'
+import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
+import { canOpenRemotePage } from '../../lib/fleet-identity'
 import {
   bootWorkspaces,
   refreshActiveWorkspacePins,
@@ -74,7 +81,7 @@ import { dropEndedTab, keepRestingLaunch, startOngoingFollow } from '../../lib/o
 import { useOngoingStore, startOngoingSync } from '../../store/ongoing-store'
 import { OngoingPage } from '../ongoing/OngoingPage'
 import { savedLayoutSessionIds } from '../../../../shared/adoption-scope'
-import { parkToolbarSurvivor } from '../../lib/toolbar-terminal-registry'
+import { parkToolbarSurvivor, serverToolbarKey } from '../../lib/toolbar-terminal-registry'
 import { initSecretStore } from '../../store/secret-store'
 import { initCopyOfferStore } from '../../store/copy-offer-store'
 // ── ADR 0004: the routines in the toolbar ──
@@ -1287,21 +1294,37 @@ function ToolbarQuickActions(): React.JSX.Element | null {
             const key = `${pg.id}-${i}`
             const IconComp = getTerminalIconComponent(t.icon)
             const colorHex = darken(resolveColorHex(t.color))
+            // The button runs on the server of the workspace it comes from
+            // (PRDCT-5370). A page that server serves on its own loopback is
+            // no page of this Mac (a server group's view says so too): there
+            // the button is its terminal alone, the server kept running.
+            const serverId = workspaceServer(pg.workspaceId) ?? LOCAL_SERVER_ID
+            const serverUrl =
+              t.serverUrl && (serverId === LOCAL_SERVER_ID || canOpenRemotePage(t.serverUrl))
+                ? t.serverUrl
+                : undefined
+            // What finds the button's terminal again: a pin of this Mac by its
+            // id, a server's by its place in the server's file.
+            const registryKey =
+              serverId === LOCAL_SERVER_ID || !pg.filePath
+                ? `${pg.id}:${i}`
+                : serverToolbarKey(pg.filePath, pg.groupIndex ?? 0, i)
             return (
               <ToolbarTerminalPopover
                 key={key}
+                serverId={serverId}
                 cwd={t.cwd || pg.cwd || '.'}
-                registryKey={`${pg.id}:${i}`}
+                registryKey={registryKey}
                 command={t.command}
                 // A declared serverUrl implies persistent: closing the popover
                 // must never kill the server the click just asked to exist.
                 persistent={t.persistent || !!t.serverUrl}
-                serverUrl={t.serverUrl}
+                serverUrl={serverUrl}
                 open={openId === key}
                 onOpenChange={(open) => setOpenId(open ? key : null)}
                 header={<IconComp className="w-3.5 h-3.5 shrink-0" style={{ color: colorHex }} />}
               >
-                {t.serverUrl ? (
+                {serverUrl ? (
                   (api) => (
                     <button
                       onClick={(e) => {

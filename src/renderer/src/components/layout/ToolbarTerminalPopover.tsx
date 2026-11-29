@@ -3,15 +3,23 @@ import { Popover, PopoverTrigger, PopoverAnchor, PopoverContent } from '@clave/u
 import { XMarkIcon, ArrowTopRightOnSquareIcon } from '@heroicons/react/24/outline'
 import { useToolbarTerminal, type ToolbarTerminalStatus } from '../../hooks/use-toolbar-terminal'
 import { useServerButton, type ServerButtonApi } from '../../hooks/use-server-button'
+import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
 import {
   adoptPersistentToolbarSession,
+  endToolbarSession,
   getPersistentToolbarSession,
-  takeToolbarSurvivor
+  openToolbarTerminal,
+  settleUnshownToolbarTerminal
 } from '../../lib/toolbar-terminal-registry'
 import { cn } from '@clave/ui/components'
 import { safePort } from '../../lib/utils'
 
 interface ToolbarTerminalPopoverProps {
+  /** The server the button's workspace lives on, `LOCAL_SERVER_ID` for a
+   *  workspace of this Mac: the shell starts there (PRDCT-5370), as that
+   *  workspace's group terminals do, since the button and its folder come
+   *  from that server's own file. */
+  serverId: string
   cwd: string
   command: string
   persistent?: boolean
@@ -50,6 +58,7 @@ function TerminalBody({
 }
 
 export function ToolbarTerminalPopover({
+  serverId,
   cwd,
   command,
   persistent,
@@ -77,8 +86,12 @@ export function ToolbarTerminalPopover({
   useEffect(() => {
     if (!open) return
 
-    // Reattach to the registry's live session, if any
-    const existing = persistent ? getPersistentToolbarSession(registryKey) : null
+    // Reattach to the registry's live session, if any. This Mac's registry
+    // holds a persistent terminal for the window's life; a server's may have
+    // died with its server, which no exit tells this window of, so there the
+    // server itself is asked at every open (PRDCT-5370).
+    const existing =
+      persistent && serverId === LOCAL_SERVER_ID ? getPersistentToolbarSession(registryKey) : null
     if (existing) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- the session comes from a module-level registry outside React, read when the popover opens
       setStatus('running')
@@ -90,46 +103,32 @@ export function ToolbarTerminalPopover({
     let spawnedId: string | null = null
     let exitCleanup: (() => void) | null = null
 
-    // A survivor of the last run reattaches instead of spawning a second
-    // server on the same port (PRDCT-1756): the boot restore parks its record
-    // here rather than adopting it as a sidebar tab. Reattaching keeps the id,
-    // so the record stays one record.
-    const survivor = takeToolbarSurvivor(registryKey)
-    window.electronAPI
-      .spawnSession(survivor?.cwd ?? cwd, {
-        claudeMode: false,
-        // Reattaching runs nothing: the command is already running in there.
-        initialCommand: survivor ? undefined : command || undefined,
-        autoExecute: !survivor,
-        ...(survivor
-          ? {
-              tmuxMode: true,
-              adoptTmuxName: survivor.tmuxName,
-              adoptSessionId: survivor.id,
-              workspaceId: survivor.workspaceId
-            }
-          : {}),
-        link: { kind: 'toolbar', key: registryKey }
-      })
-      .then((info) => {
+    openToolbarTerminal({
+      serverId,
+      key: registryKey,
+      cwd,
+      command,
+      persistent: !!persistent
+    })
+      .then((id) => {
         if (cancelled) {
-          window.electronAPI.killSession(info.id)
+          settleUnshownToolbarTerminal(registryKey, id, !!persistent)
           return
         }
-        spawnedId = info.id
+        spawnedId = id
 
         // Listen for exit immediately so we don't miss fast-exiting commands.
         // Persistent sessions register their lifetime listener in the registry;
         // the component-scoped one below only drives the visible status dot.
         if (persistent) {
-          adoptPersistentToolbarSession(registryKey, info.id)
+          adoptPersistentToolbarSession(registryKey, id)
         }
-        exitCleanup = window.electronAPI.onSessionExit(info.id, () => {
+        exitCleanup = window.electronAPI.onSessionExit(id, () => {
           setStatus('exited')
         })
 
         setStatus('running')
-        setSessionId(info.id)
+        setSessionId(id)
       })
       .catch((err) => {
         console.error('[toolbar-popover] spawn failed:', err)
@@ -139,10 +138,10 @@ export function ToolbarTerminalPopover({
       cancelled = true
       exitCleanup?.()
       if (spawnedId && !persistent) {
-        window.electronAPI.killSession(spawnedId)
+        endToolbarSession(spawnedId)
       }
     }
-  }, [open, cwd, command, persistent, registryKey, respawnNonce])
+  }, [open, serverId, cwd, command, persistent, registryKey, respawnNonce])
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {

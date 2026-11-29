@@ -169,8 +169,9 @@ When a group has `"toolbar": true`, its terminals appear as quick-action buttons
 - Toolbar groups typically have an empty `sessions` array (they're just button collections)
 - If multiple groups have `toolbar: true`, they're separated by subtle vertical dividers
 - Toolbar buttons show the terminal's icon in its color, with a tooltip showing the command on hover
+- A toolbar button runs on the machine of the workspace it comes from: in a window showing a **server's** workspace, its shell starts on that server, the way that workspace's sidebar terminals do. A command that opens a browser and waits for it on `localhost` (an OAuth login) cannot finish there, so write its no-browser form, which works on every machine: `firebase login --no-localhost`, `gcloud auth login --no-launch-browser` (open the link it prints, paste the code back)
 
-**Example — Auth toolbar group:**
+**Example — Auth toolbar group** (the no-browser forms, so it works on a server's workspace too):
 ```json
 {
   "name": "Auth",
@@ -179,8 +180,8 @@ When a group has `"toolbar": true`, its terminals appear as quick-action buttons
   "toolbar": true,
   "sessions": [],
   "terminals": [
-    { "command": "firebase login --reauth", "commandMode": "prefill", "color": "yellow", "icon": "fire" },
-    { "command": "gcloud auth login", "commandMode": "prefill", "color": "blue", "icon": "shield" }
+    { "command": "firebase login --reauth --no-localhost", "commandMode": "prefill", "color": "yellow", "icon": "fire" },
+    { "command": "gcloud auth login --no-launch-browser", "commandMode": "prefill", "color": "blue", "icon": "shield" }
   ]
 }
 ```
@@ -235,6 +236,7 @@ Add `serverUrl` to a toolbar terminal and it stops being a "run this command" bu
 - `serverUrl` supersedes `autoLaunchLocalhost` for toolbar buttons (that flag is only honored in sidebar groups); don't combine them.
 - Session liveness is **not** server liveness: Ctrl-C'ing the server inside the popover leaves the shell alive. The probe is what decides — the next click sees the dead server and restarts it in the same shell, keeping the scrollback.
 - Known residual: if an unrelated process answers on the declared port, the probe can't tell — the button will open it.
+- On a **server's** workspace the command runs on that server, and its `localhost` is not this Mac's: a `serverUrl` on the server's loopback makes a plain button there (the click opens the terminal, the server keeps running when it closes), as a server group's view shows no server-local page. A `serverUrl` on an address this Mac reaches keeps the probe and the browser.
 
 ## Group views
 

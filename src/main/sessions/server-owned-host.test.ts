@@ -11,7 +11,12 @@ import type {
 } from '@clave/contract/sessions'
 import type { HistoryItem, SessionStream } from '../../shared/session-model'
 import { standaloneSidebar } from '../server/standalone-sidebar'
-import { OBSERVE_EVERY_MS, serverOwnedSessionHost, stoppedSession } from './server-owned-host'
+import {
+  OBSERVE_EVERY_MS,
+  drawnOnSidebar,
+  serverOwnedSessionHost,
+  stoppedSession
+} from './server-owned-host'
 import { JournalTimeline } from './journal-timeline'
 import type { Timeline } from './timeline'
 import { readTimelineFile, removeTimelineFile, writeTimelineFile } from './timeline-store'
@@ -73,6 +78,8 @@ function fixture(
     currentState?: (id: string) => WireStateFrame | undefined
     conversations?: ServerConversations
     timelines?: { stopped(id: string): Timeline | undefined; forget(id: string): void }
+    /** The stopped record the server holds, in place of the default one. */
+    stopped?: SessionRecord
   } = {}
 ): {
   host: SessionHostService
@@ -85,13 +92,16 @@ function fixture(
   sidebar: ReturnType<typeof standaloneSidebar>
   ready: ReturnType<typeof vi.fn>
   emit: (id: string, value: SessionStream) => void
+  /** The backend's records, to add one once the server is up. */
+  records: Map<string, SessionRecord>
 } {
   const live = new Map<string, Session>()
+  const stopped = extra.stopped ?? record
   const records = new Map([
     [
-      record.id,
+      stopped.id,
       structuredClone({
-        ...record,
+        ...stopped,
         initialCommand: 'never-replay-command',
         autoExecute: true,
         initialPrompt: 'never-replay-prompt'
@@ -99,9 +109,17 @@ function fixture(
     ]
   ])
   let stream: ((id: string, value: SessionStream) => void) | undefined
+  // What the backend answers for a session it runs when asked by its id: its
+  // record, link and all (records-by-id.ts); its own listing leaves it out.
+  const hosted = new Map<string, SessionRecord>()
   const start = vi.fn(async (input: StartInput) => {
     const id = input.options?.adoptSessionId ?? 'fresh-session'
     live.set(id, { ...session, id, windowKey: input.windowKey ?? '' })
+    hosted.set(id, {
+      ...record,
+      id,
+      ...(input.options?.link ? { link: input.options.link } : {})
+    })
     return {
       id,
       cwd: input.cwd,
@@ -114,12 +132,25 @@ function fixture(
   const stop = vi.fn(async (id: string) => {
     live.delete(id)
     records.delete(id)
+    hosted.delete(id)
   })
   const base: SessionHostService = {
     ...SessionHost.none,
     list: () => [...live.values()],
     get: (id) => live.get(id),
-    listAdoptableRecords: () => [...records.values()],
+    listAdoptableRecords: (ids) =>
+      ids === undefined
+        ? [...records.values()]
+        : [
+            ...[...records.values()].filter((r) => ids.includes(r.id)),
+            ...ids
+              .filter((id) => !records.has(id) && hosted.has(id))
+              .map((id) => ({
+                ...hosted.get(id)!,
+                running: true,
+                live: live.get(id)?.state !== 'ended'
+              }))
+          ],
     start,
     stop,
     subscribe: vi.fn(() => () => {}),
@@ -156,7 +187,8 @@ function fixture(
     stop,
     sidebar,
     ready,
-    emit: (id: string, value: SessionStream) => stream?.(id, value)
+    emit: (id: string, value: SessionStream) => stream?.(id, value),
+    records
   }
 }
 
@@ -261,6 +293,136 @@ describe('server-owned stopped recovery', () => {
     expect(input.options?.initialPrompt).toBeUndefined()
     expect(input.options?.adoptTmuxName).toBeUndefined()
     f.close()
+  })
+
+  it('draws a toolbar button’s terminal on no sidebar, started or resumed (PRDCT-5370)', async () => {
+    const link = { kind: 'toolbar', key: 'pin-1:0' } as const
+    const started = fixture()
+    const result = await started.host.start({ cwd: '/repo', windowKey: 'mac-a', options: { link } })
+    expect(started.host.get(result.id)).toBeDefined()
+    expect(started.sidebar.get('mac-a').displayOrder).not.toContain(result.id)
+    started.close()
+
+    // Added once the server is up: one found at its boot is dropped (below).
+    const resumed = fixture()
+    resumed.records.set(record.id, { ...record, link })
+    await resumed.host.restart(record.id, {}, true)
+    expect(resumed.start).toHaveBeenCalledTimes(1)
+    expect(resumed.sidebar.get('mac-a').displayOrder).not.toContain(record.id)
+    resumed.close()
+  })
+
+  it('lists a toolbar button’s live terminal by its record, for the button to find (PRDCT-5370)', async () => {
+    const f = fixture()
+    const link = { kind: 'toolbar', key: 'pin-1:0' } as const
+    const result = await f.host.start({ cwd: '/repo', windowKey: 'mac-a', options: { link } })
+    expect(f.host.listAdoptableRecords().find((r) => r.id === result.id)).toMatchObject({
+      link,
+      running: true,
+      live: true
+    })
+    expect(f.host.listAdoptableRecords([result.id]).map((r) => r.id)).toEqual([result.id])
+    await f.host.stop(result.id)
+    expect(f.host.listAdoptableRecords().some((r) => r.id === result.id)).toBe(false)
+    f.close()
+  })
+
+  it('lists an exited toolbar terminal as not live, then ends it itself (PRDCT-5370)', async () => {
+    const f = fixture()
+    const link = { kind: 'toolbar', key: 'pin-1:0' } as const
+    const result = await f.host.start({ cwd: '/repo', windowKey: 'mac-a', options: { link } })
+    // Exited, not yet let go: still the button's, so no window draws it as a
+    // tab, and not live, so no button attaches to it.
+    f.live.set(result.id, { ...f.live.get(result.id)!, state: 'ended' })
+    expect(f.host.listAdoptableRecords().find((r) => r.id === result.id)).toMatchObject({
+      link,
+      live: false
+    })
+    const exit = f.base.subscribeExit as unknown as { mock: { calls: [string, () => void][] } }
+    const [, exited] = exit.mock.calls.find(([id]) => id === result.id)!
+    exited()
+    await vi.waitFor(() => expect(f.stop).toHaveBeenCalledWith(result.id))
+    expect(f.host.listAdoptableRecords().some((r) => r.id === result.id)).toBe(false)
+    f.close()
+  })
+
+  it('leaves a toolbar terminal the person is ending to that stop alone', async () => {
+    const f = fixture()
+    const link = { kind: 'toolbar', key: 'pin-1:0' } as const
+    const result = await f.host.start({ cwd: '/repo', windowKey: 'mac-a', options: { link } })
+    const exit = f.base.subscribeExit as unknown as { mock: { calls: [string, () => void][] } }
+    const [, exited] = exit.mock.calls.find(([id]) => id === result.id)!
+    f.stop.mockImplementationOnce(async (id: string) => {
+      exited() // the process ends while the stop runs
+      f.live.delete(id)
+    })
+    await f.host.stop(result.id)
+    expect(f.stop).toHaveBeenCalledTimes(1)
+    f.close()
+  })
+
+  it('stops a toolbar terminal once when its exit arrives after the stop is over', async () => {
+    const f = fixture()
+    const link = { kind: 'toolbar', key: 'pin-1:0' } as const
+    const result = await f.host.start({ cwd: '/repo', windowKey: 'mac-a', options: { link } })
+    const exit = f.base.subscribeExit as unknown as { mock: { calls: [string, () => void][] } }
+    const [, exited] = exit.mock.calls.find(([id]) => id === result.id)!
+    await f.host.stop(result.id)
+    exited() // the process's end, heard once the stop has finished
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(f.stop).toHaveBeenCalledTimes(1)
+    f.close()
+  })
+
+  it('drops at its boot the record of a toolbar terminal that died with it, and its screen', () => {
+    const dataDir = directory()
+    legacyCheckpoint(dataDir, record.id, [])
+    const f = fixture(dataDir, {
+      stopped: { ...record, link: { kind: 'toolbar', key: 'pin-1:0' } }
+    })
+    expect(f.base.discardRecord).toHaveBeenCalledWith(record.id)
+    expect(existsSync(join(dataDir, 'server-history', `${record.id}.json`))).toBe(false)
+    expect(f.host.listAdoptableRecords().some((r) => r.id === record.id)).toBe(false)
+    f.close()
+  })
+
+  it('keeps at its boot every other record, a stopped tab included', () => {
+    const f = fixture()
+    expect(f.base.discardRecord).not.toHaveBeenCalled()
+    expect(f.host.listAdoptableRecords().map((r) => r.id)).toEqual([record.id])
+    f.close()
+  })
+
+  it('asks the backend for no record by id while it runs no toolbar terminal', async () => {
+    const f = fixture()
+    const read = vi.spyOn(f.base, 'listAdoptableRecords')
+    await f.host.start({
+      cwd: '/repo',
+      windowKey: 'mac-a',
+      options: { link: { kind: 'group-terminal', groupId: 'g', terminalId: 't' } }
+    })
+    f.host.listAdoptableRecords()
+    expect(read.mock.calls.some(([ids]) => ids !== undefined)).toBe(false)
+    f.close()
+  })
+
+  it('lists no other live hidden half: a group terminal comes back by its group', async () => {
+    const f = fixture()
+    const result = await f.host.start({
+      cwd: '/repo',
+      windowKey: 'mac-a',
+      options: { link: { kind: 'group-terminal', groupId: 'g', terminalId: 't' } }
+    })
+    expect(f.host.listAdoptableRecords().some((r) => r.id === result.id)).toBe(false)
+    f.close()
+  })
+
+  it('draws every session but a routine’s run and a toolbar terminal (PRDCT-5370)', () => {
+    expect(drawnOnSidebar(undefined)).toBe(true)
+    expect(drawnOnSidebar({ kind: 'group-terminal', groupId: 'g', terminalId: 't' })).toBe(true)
+    expect(drawnOnSidebar({ kind: 'session-view', ownerId: 'o' })).toBe(true)
+    expect(drawnOnSidebar({ kind: 'toolbar', key: 'pin-1:0' })).toBe(false)
+    expect(drawnOnSidebar({ kind: 'routine', routineKey: 'r', runId: 'run' })).toBe(false)
   })
 
   it('keeps sessions alive through client release/unsubscribe and closes placement everywhere', async () => {

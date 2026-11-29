@@ -100,6 +100,32 @@ describe('desktop fleet adoption and shared-layout boundaries', () => {
     expect(store.inActiveWorkspace({ workspaceId: serverWorkspace }, 'mac-workspace')).toBe(false)
     expect(store.inActiveWorkspace({ workspaceId: serverWorkspace }, serverWorkspace)).toBe(true)
   })
+  it('keeps a server’s toolbar terminal out of the tabs, the tab beside it in (PRDCT-5370)', () => {
+    const a = snapshot(`a-${serial}`)
+    const shell = resourceKey('session', a.serverId, 'toolbar-shell')
+    fleet.applyFleetSnapshot({
+      ...a,
+      sessions: [
+        ...a.sessions,
+        { ...a.sessions[0], id: shell, provider: 'terminal', transport: 'pty', adapterId: 'pty' }
+      ],
+      records: [
+        {
+          id: shell,
+          cwd: '/server/repo',
+          folderName: 'repo',
+          claudeMode: false,
+          antigravityMode: false,
+          codexMode: false,
+          running: true,
+          link: { kind: 'toolbar', key: 'pin-1:0' }
+        } as FleetSnapshot['records'][number]
+      ]
+    })
+    const ids = store.useSessionStore.getState().sessions.map((s) => s.id)
+    expect(ids).toContain(a.sessions[0].id)
+    expect(ids).not.toContain(shell)
+  })
   it('preserves client collapse and selection when another client renames the shared group', () => {
     const a = snapshot(`a-${serial}`)
     fleet.applyFleetSnapshot(a)

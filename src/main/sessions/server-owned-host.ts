@@ -62,6 +62,15 @@ export function stoppedSession(record: SessionRecord): Session {
   }
 }
 
+/** Whether the daemon's shared sidebar draws a session, by its link: never a
+ *  routine's run (ADR 0004: the scheduler starts, watches and stops it) nor a
+ *  toolbar button's terminal (PRDCT-5370: the button owns it, in the window
+ *  that clicked it, as it owns one on a Mac). Every other session is a row,
+ *  a group terminal under its group. */
+export function drawnOnSidebar(link: SessionRecord['link']): boolean {
+  return link?.kind !== 'routine' && link?.kind !== 'toolbar'
+}
+
 /** How often a turn's end may re-read a tab's record for the History, at
  *  most, per tab (PRDCT-4321). */
 export const OBSERVE_EVERY_MS = 5_000
@@ -180,6 +189,34 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
   const pending = new Map<string, Promise<RestartedSession>>()
   const closing = new Set<string>()
   const records = (): readonly SessionRecord[] => base.listAdoptableRecords()
+  // The toolbar terminals this server holds (PRDCT-5370). The backend's
+  // listing leaves out a hidden half it runs, which its owner brings back by
+  // a road of its own (a group's terminal by its group); a toolbar button's
+  // road is its record here: the window that clicked forgets the terminal at
+  // a reload, and the button finds it again by its key in the listing. Each
+  // one is listed until the server lets it go, an exited shell as not live,
+  // so every window knows it for the button's and none draws it as a tab;
+  // only these are asked for, so a server holding none pays nothing for it.
+  const toolbarIds = new Set<string>()
+  const heldToolbarRecords = (listed: readonly SessionRecord[]): SessionRecord[] => {
+    const known = new Set(listed.map((r) => r.id))
+    const wanted = [...toolbarIds].filter((id) => !known.has(id) && base.get(id) !== undefined)
+    if (wanted.length === 0) return []
+    return base.listAdoptableRecords(wanted).filter((r) => r.link?.kind === 'toolbar')
+  }
+  // A toolbar terminal's process does not outlive its server: what a boot
+  // finds of one is a record with nothing behind it, dropped (with the screen
+  // the server kept of it) as a window's boot drops a dead hidden half, so no
+  // listing carries it and no button attaches to it.
+  try {
+    for (const r of base.listAdoptableRecords())
+      if (r.link?.kind === 'toolbar' && !base.get(r.id)) {
+        base.discardRecord(r.tmuxName ?? r.id)
+        history.remove(r.id)
+      }
+  } catch {
+    // A host that keeps no records has none to drop.
+  }
   const recordOf = (id: string): SessionRecord | undefined => records().find((r) => r.id === id)
   const get = (id: string): Session | undefined =>
     base.get(id) ?? (recordOf(id) ? stoppedSession(recordOf(id)!) : undefined)
@@ -200,15 +237,17 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
           .map(stoppedSession)
       ]
     },
-    listAdoptableRecords: (ids) =>
-      records()
+    listAdoptableRecords: (ids) => {
+      const listed = records()
+      return [...listed, ...heldToolbarRecords(listed)]
         .filter((r) => !ids || ids.includes(r.id))
         .map((r) => ({
           ...r,
           windowKey: SERVER_LAYOUT_KEY,
           running: !!base.get(r.id),
           live: base.get(r.id) ? r.live : false
-        })),
+        }))
+    },
     start: async (input) => {
       if (input.options?.adoptSessionId && recordOf(input.options.adoptSessionId)) {
         throw new Error('Resume this stopped session explicitly with restart')
@@ -218,15 +257,22 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
         windowKey: SERVER_LAYOUT_KEY,
         options: { ...input.options, tmuxMode: false }
       })
-      // A routine's run (ADR 0004) is never a sidebar row: the scheduler
-      // starts, watches and stops it, and the daemon's shared sidebar never
-      // shows it.
-      if (input.options?.link?.kind !== 'routine')
+      if (drawnOnSidebar(input.options?.link))
         sidebar.placeSession(
           SERVER_LAYOUT_KEY,
           result.id,
           input.options?.link?.kind === 'group-terminal' ? input.options.link.groupId : null
         )
+      if (input.options?.link?.kind === 'toolbar') {
+        toolbarIds.add(result.id)
+        // A toolbar terminal whose shell exits is over: the server ends it
+        // itself, whether or not a window still listens, so it never stays
+        // behind its button (one the person ends is ending already).
+        base.subscribeExit(result.id, () => {
+          if (!closing.has(result.id) && toolbarIds.has(result.id))
+            void host.stop(result.id).catch(() => {})
+        })
+      }
       bind(result.id)
       if (base.get(result.id)?.transport === 'events') options.ready(result.id)
       conversations?.observe(result.id)
@@ -248,6 +294,7 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
         options.timelines?.forget(id)
         observedAt.delete(id)
         dropStopped(id)
+        toolbarIds.delete(id)
         sidebar.removeSession(SERVER_LAYOUT_KEY, id)
       } finally {
         closing.delete(id)
@@ -413,11 +460,12 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
           },
           page: record.view ?? null
         })
-        sidebar.placeSession(
-          SERVER_LAYOUT_KEY,
-          result.id,
-          record.link?.kind === 'group-terminal' ? record.link.groupId : null
-        )
+        if (drawnOnSidebar(record.link))
+          sidebar.placeSession(
+            SERVER_LAYOUT_KEY,
+            result.id,
+            record.link?.kind === 'group-terminal' ? record.link.groupId : null
+          )
         bind(id)
         dropStopped(id)
         if (base.get(id)?.transport === 'events') options.ready(id)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { detectLocalhostUrl, stripAnsi } from '../lib/localhost-url'
+import { isRemoteKey } from '../lib/fleet-identity'
 
 /**
  * State machine for toolbar server buttons (terminals declaring a `serverUrl`).
@@ -153,6 +154,9 @@ export function useServerButton({
     if (!enabled || !sessionId) return
     const cleanupData = window.electronAPI.onSessionData(sessionId, (data) => {
       bufferRef.current = (bufferRef.current + stripAnsi(data)).slice(-500)
+      // A terminal on another server prints that server's loopback, never a
+      // page of this Mac (PRDCT-5370): only the declared URL counts there.
+      if (isRemoteKey(sessionId)) return
       const url = detectLocalhostUrl(bufferRef.current)
       if (!url) return
       if (stateRef.current === 'starting') {

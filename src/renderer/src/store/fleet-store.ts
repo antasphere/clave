@@ -194,7 +194,16 @@ export function applyFleetSnapshot(
   const serverId = snapshot.serverId
   const stateById = new Map(snapshot.sessions.map((s) => [s.id, s]))
   const records = new Map(snapshot.records.map((r) => [r.id, r]))
-  const ids = new Set([...stateById.keys(), ...records.keys()].filter((id) => !closingTabs.has(id)))
+  // A toolbar button's terminal is its button's, never a tab of this window
+  // (PRDCT-5370): the popover attaches it by id, as it does one of this Mac.
+  const toolbar = new Set(
+    snapshot.records.filter((r) => r.link?.kind === 'toolbar').map((r) => r.id)
+  )
+  const ids = new Set(
+    [...stateById.keys(), ...records.keys()].filter(
+      (id) => !closingTabs.has(id) && !toolbar.has(id)
+    )
+  )
   useSessionStore.setState((state) => {
     const previous = new Map<string, Session>(state.sessions.map((s) => [s.id, s] as const))
     const sessions: Session[] = [...ids].map((id) => {
