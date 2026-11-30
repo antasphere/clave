@@ -42,6 +42,7 @@ import { restartOverridesFromWire } from './restart-overrides-wire'
 import { NO_CONVERSATION_TO_CARRY } from '../sessions/provider-switch'
 import { type AdoptionScope, selectAdoptableRecords } from '../../shared/adoption-scope'
 import { adoptRunningChats } from './adopt-running-chats'
+import { windowSpawnOptions } from './window-spawn-options'
 
 export function registerPtyHandlers(): void {
   // The shell wires the terminal layer's MCP config port to its own MCP
@@ -106,13 +107,7 @@ export function registerPtyHandlers(): void {
       BrowserWindow.fromWebContents(_event.sender),
       cwd,
       // A carried definition crosses to a server; a Mac-local start resolves its own ids.
-      options && {
-        ...options,
-        initialInput: undefined,
-        launchProfile: undefined,
-        work: undefined,
-        limitReported: undefined
-      }
+      windowSpawnOptions(options)
     )
   )
 

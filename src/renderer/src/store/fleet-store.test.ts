@@ -755,6 +755,36 @@ describe('what a server tab’s record says, read at every snapshot (PRDCT-5399)
     }
   })
 
+  it('a move to the tab’s other view or to another provider closes the window’s report as the server closes it on the record; a Resume keeps it', () => {
+    vi.useFakeTimers()
+    try {
+      const owner = `view-${serial}`
+      const id = resourceKey('session', owner, 'same')
+      vi.setSystemTime(1_000)
+      fleet.applyFleetSnapshot(
+        recordOf(owner, { limitReported: report, launchProfileId: 'chat:claude:x' }, 900)
+      )
+      store.useSessionStore.setState((s) => ({
+        sessions: s.sessions.map((x) =>
+          x.id === id ? { ...x, launchProfileId: 'chat:claude:x' } : x
+        )
+      }))
+      vi.setSystemTime(2_000)
+      // A Resume: the same profile, the same account.
+      store.useSessionStore.getState().applySessionRestart(id, { launchProfileId: 'chat:claude:x' })
+      expect(tabOf(owner)?.limitReported).toEqual(report)
+      vi.setSystemTime(3_000)
+      // The terminal of the same harness: another profile.
+      store.useSessionStore.getState().applySessionRestart(id, { launchProfileId: 'claude' })
+      expect(tabOf(owner)?.limitReported).toBeNull()
+      // A read that left before the move still says the report: kept closed.
+      fleet.applyFleetSnapshot(recordOf(owner, { limitReported: report }, 2_500))
+      expect(tabOf(owner)?.limitReported).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('the plan: the record’s path as a file of that server, and a record naming none leaves the window’s', () => {
     const owner = `plan-${serial}`
     fleet.applyFleetSnapshot(recordOf(owner, {}))

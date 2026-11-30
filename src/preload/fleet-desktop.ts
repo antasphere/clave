@@ -19,7 +19,7 @@ import type { GitStatusResult as WireGitStatus, GitWatchSubscription } from '@cl
 import type { ServerEvent } from '@clave/contract/events'
 import type { RoutinesListing } from '@clave/contract/routines/model'
 import type { Artefact } from '@clave/contract/artefacts/model'
-import type { WorkAssignment } from '@clave/contract/work-rules'
+import type { WorkAssignment, WorkChange } from '@clave/contract/work-rules'
 import type { TabProjects } from '@clave/contract/tab-projects-rules'
 import type { SessionEvent, SessionStream, SessionInput } from '../shared/session-model'
 import {
@@ -2058,6 +2058,43 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
             id: key(owner, result.id),
             under: result.under === null ? null : key(owner, result.under),
             changed: result.changed
+          }
+        }
+      )
+    },
+    // PRDCT-5399: a server tab's work changes on the server that owns it, as
+    // its nesting does: since its lane shows here, the entry's menu (a
+    // handover completed, a role given) and the window's agent tools reach
+    // that server, never this Mac's. A handover to a tab of another machine
+    // is refused; what changed comes back keyed by that server.
+    sessionsChangeWork: (id, change) => {
+      const owner = parseSessionKey(id).serverId
+      const to = change.type === 'offer' ? parseSessionKey(change.to) : null
+      if (to && to.serverId !== owner)
+        return Promise.reject(
+          new Error(
+            'The two tabs are on different machines: a handover goes to a tab of the same machine'
+          )
+        )
+      const wireChange: WorkChange =
+        to && change.type === 'offer' ? { ...change, to: to.sessionId } : change
+      return route(
+        id,
+        (wireId) => local.sessionsChangeWork(wireId, wireChange),
+        async (b, wireId) => {
+          const result = await b.api.sessions.changeWork(wireId, wireChange)
+          refresh(owner)
+          return {
+            changed: result.changed.map((update) => ({
+              id: key(owner, update.id),
+              work: update.work?.from
+                ? { ...update.work, from: key(owner, update.work.from) }
+                : update.work
+            })),
+            renamed: result.renamed.map((rename) => ({
+              id: key(owner, rename.id),
+              name: rename.name
+            }))
           }
         }
       )

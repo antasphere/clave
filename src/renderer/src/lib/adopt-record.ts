@@ -4,7 +4,6 @@ import { useWorkspaceStore } from '../store/workspace-store'
 import type { Session, SessionViewConfig } from '../store/session-types'
 import { resolveHiddenOwner, serverOwnedStopped } from './boot-adoption'
 import { runtimeChoices } from '../../../shared/runtime-choices'
-import { reportFromWire } from '../../../shared/limit-report'
 
 /**
  * Bring one persisted session record back as a live tab in THIS window's
@@ -266,8 +265,12 @@ function sessionFromRecord(
     work: s.work,
     // Which projects it works on, as Jev last read it (PRDCT-5179).
     projects: s.projects,
-    // The limit report still open on it (PRDCT-5399), as its record keeps it.
-    ...(s.limitReported ? { limitReported: reportFromWire(s.limitReported) } : {}),
+    // Never the limit report its record keeps (PRDCT-5399): this Mac's
+    // account policy acts on a report as news, moving or proposing at once,
+    // and one a quit carried over may be hours old, its reset past, the
+    // person's pin and dismissals gone with the window. The server keeps it
+    // armed, so the first turn served closes it; the usage poll still tells
+    // the policy when the account is out.
     // The writing style its agent was given (PRDCT-5166): the spawn's word
     // when this adoption spawned it, else the record's.
     writingStyle: info ? info.writingStyle : s.writingStyle,
@@ -547,9 +550,8 @@ function sessionOfRecord(s: SessionRecord, workspaceId: string | undefined): Ses
     openedBy: s.openedBy,
     work: s.work,
     projects: s.projects,
-    // The limit report still open on it and the plan its agent last wrote
-    // (PRDCT-5399), as its record keeps them.
-    ...(s.limitReported ? { limitReported: reportFromWire(s.limitReported) } : {}),
+    // The plan its agent last wrote (PRDCT-5399) is the record's, below;
+    // never its limit report, as `sessionFromRecord` says.
     // The writing style its agent was given (PRDCT-5166).
     writingStyle: s.writingStyle,
     detectedUrl: null,

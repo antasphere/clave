@@ -72,7 +72,6 @@ const members = (): Member[] => {
  *  or a group's id) must carry a `why`. */
 const UNREADABLE_TAKES_PLACE = new Set([
   'sessionsControl',
-  'sessionsChangeWork',
   'windowMoveSessions',
   'windowMoveGroup',
   'pluginsInvokeAction',

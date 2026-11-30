@@ -837,6 +837,22 @@ function sessionIdentity(session: Session): string {
   ])
 }
 
+/** Whether a restart's patch moves the session off what its limit report
+ *  was about (PRDCT-5399): another account, or another launch profile, which
+ *  is another provider or the same harness's other view. The server's rule
+ *  for the tab's record is the same (`restartMovesTab`). */
+function restartMoves(
+  session: Session,
+  patch: Partial<Pick<Session, 'claudeProfileId' | 'codexAccountId' | 'launchProfileId'>>
+): boolean {
+  if (accountMoved(session, patch)) return true
+  return (
+    patch.launchProfileId !== undefined &&
+    session.launchProfileId !== undefined &&
+    patch.launchProfileId !== session.launchProfileId
+  )
+}
+
 /** Whether a restart's patch puts the session on another account. */
 function accountMoved(
   session: Session,
@@ -2409,7 +2425,7 @@ export const useSessionStore = create<SessionState>((set) => ({
     preservePendingSession(id)
     // The window closes the report itself at a move (below): its word.
     const moving = useSessionStore.getState().sessions.find((s) => s.id === id)
-    if (moving && accountMoved(moving, patch)) heardLive(id, 'limit')
+    if (moving && restartMoves(moving, patch)) heardLive(id, 'limit')
     set((state) => ({
       sessions: state.sessions.map((s) =>
         s.id === id
@@ -2418,8 +2434,10 @@ export const useSessionStore = create<SessionState>((set) => ({
               ...patch,
               // The CLI's limit report is the old account's: a restart onto
               // another account, by hand or by the policy, closes it, or the
-              // chip reads "Out" on an account with headroom left.
-              limitReported: accountMoved(s, patch) ? null : s.limitReported,
+              // chip reads "Out" on an account with headroom left. So does a
+              // move to another provider or to the tab's other view
+              // (PRDCT-5399), as the server closes it on the tab's record.
+              limitReported: restartMoves(s, patch) ? null : s.limitReported,
               alive: true,
               restarting: false,
               activityStatus: 'idle' as const,

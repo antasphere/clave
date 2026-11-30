@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Backing } from '@clave/client/router'
 import type { ServerEvent, ServerEventEnvelope } from '@clave/contract/events'
-import type { WorkAssignment } from '@clave/contract/work-rules'
+import type { WorkAssignment, WorkChange } from '@clave/contract/work-rules'
 import type { TabProjects } from '@clave/contract/tab-projects-rules'
 import { sessionKey } from '@clave/contract/fleet'
 import { createFleetDesktop } from './fleet-desktop'
@@ -22,16 +22,28 @@ const flush = async (): Promise<void> => {
   for (let i = 0; i < 40; i++) await Promise.resolve()
 }
 
+/** What each server's `changeWork` was asked, and the records it says it
+ *  rewrote (raw ids, as a server spells them). */
+const asked: Array<{ owner: string; id: string; change: unknown }> = []
+/** A server's listing of its records, held until a test lets it answer. */
+let heldListing: Promise<void> | null = null
+
 function fixture(): {
   api: ElectronAPI
   emit: (owner: string, event: ServerEvent) => void
-  local: { work: (p: WorkHeard) => void; projects: (p: ProjectsHeard) => void; released: number }
+  local: {
+    work: (p: WorkHeard) => void
+    projects: (p: ProjectsHeard) => void
+    released: number
+    changed: Array<{ id: string; change: unknown }>
+  }
 } {
   const events = new Map<string, (e: ServerEventEnvelope) => void>()
   const workListeners: Array<(p: WorkHeard) => void> = []
   const projectListeners: Array<(p: ProjectsHeard) => void> = []
   const local = {
     released: 0,
+    changed: [] as Array<{ id: string; change: unknown }>,
     work: (p: WorkHeard): void => {
       for (const cb of workListeners) cb(p)
     },
@@ -40,6 +52,10 @@ function fixture(): {
     }
   }
   const localApi = {
+    sessionsChangeWork: async (id: string, change: unknown) => {
+      local.changed.push({ id, change })
+      return { changed: [], renamed: [] }
+    },
     onSessionWorkChanged: (cb: (p: WorkHeard) => void) => {
       workListeners.push(cb)
       return () => {
@@ -73,7 +89,23 @@ function fixture(): {
       return {
         api: {
           dispose: async () => {},
-          sessions: { list: async () => [], listAdoptable: async () => [] },
+          sessions: {
+            list: async () => [],
+            listAdoptable: async () => {
+              if (heldListing) await heldListing
+              return []
+            },
+            changeWork: async (id: string, change: WorkChange) => {
+              asked.push({ owner, id, change })
+              return {
+                changed: [
+                  { id, work: { ...lane, standing: 'superseded' } },
+                  { id: 'successor-raw', work: { ...lane, from: id, standing: 'current' } }
+                ],
+                renamed: [{ id: 'successor-raw', name: 'Lane A' }]
+              }
+            }
+          },
           sidebar: {
             getLayout: async () => ({
               windowKey: 'server',
@@ -125,6 +157,9 @@ const reading: TabProjects = {
 
 let h: ReturnType<typeof fixture>
 afterEach(async () => {
+  asked.length = 0
+  heldListing = null
+  vi.restoreAllMocks()
   await h.api.fleetDisconnect('x')
   await h.api.fleetDisconnect('y')
 })
@@ -179,5 +214,80 @@ describe('a server tab’s work and reading on the fleet road', () => {
     h.emit('x', { _tag: 'session.projects_read', id: 's2', projects: reading })
     expect(heard).toHaveLength(3)
     expect(h.local.released).toBe(1)
+  })
+})
+
+// A lane of a server's tabs shows here with its menu: a handover completed or
+// a role given from it, and the window's agent tools, change the work on the
+// server that owns the tabs, never on this Mac's.
+describe('a server tab’s work change, made from this window', () => {
+  it('goes to the server that owns the tab, the tab named its own way, and comes back keyed by it', async () => {
+    h = fixture()
+    await h.api.fleetList()
+    await flush()
+    const id = sessionKey({ serverId: 'x', sessionId: 'lead-raw' })
+    const to = sessionKey({ serverId: 'x', sessionId: 'successor-raw' })
+    const answer = await h.api.sessionsChangeWork(id, { type: 'offer', to })
+    expect(asked).toEqual([
+      { owner: 'x', id: 'lead-raw', change: { type: 'offer', to: 'successor-raw' } }
+    ])
+    expect(answer).toEqual({
+      changed: [
+        {
+          id,
+          work: {
+            ...lane,
+            standing: 'superseded',
+            from: sessionKey({ serverId: 'x', sessionId: '0b7d4c1e-5f6a-4b3c-8d2e-1f0a9b8c7d6e' })
+          }
+        },
+        { id: to, work: { ...lane, from: id, standing: 'current' } }
+      ],
+      renamed: [{ id: to, name: 'Lane A' }]
+    })
+    expect(h.local.changed).toEqual([])
+    await h.api.sessionsChangeWork(id, { type: 'complete' })
+    expect(asked.at(-1)).toEqual({ owner: 'x', id: 'lead-raw', change: { type: 'complete' } })
+  })
+
+  it('refuses a handover to a tab of another machine, and leaves this Mac’s own as they were', async () => {
+    h = fixture()
+    await h.api.fleetList()
+    await flush()
+    const id = sessionKey({ serverId: 'x', sessionId: 'lead-raw' })
+    await expect(
+      h.api.sessionsChangeWork(id, {
+        type: 'offer',
+        to: sessionKey({ serverId: 'y', sessionId: 'elsewhere' })
+      })
+    ).rejects.toThrow(/different machines/)
+    await expect(h.api.sessionsChangeWork(id, { type: 'offer', to: 'mac-tab' })).rejects.toThrow(
+      /different machines/
+    )
+    expect(asked).toEqual([])
+    await h.api.sessionsChangeWork('mac-tab', { type: 'offer', to: 'mac-other' })
+    expect(h.local.changed).toEqual([{ id: 'mac-tab', change: { type: 'offer', to: 'mac-other' } }])
+  })
+})
+
+// The guard that keeps an old word off a tab compares the window's own words
+// with the moment a read of the server BEGAN: a read stamped when it lands
+// would pass for news over a move the window made while it was out.
+describe('a read of a server, stamped', () => {
+  it('carries the moment it began, not the moment it landed', async () => {
+    h = fixture()
+    await h.api.fleetList()
+    await flush()
+    let release!: () => void
+    heldListing = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+    const read = h.api.fleetSnapshot('x')
+    await flush()
+    clock.mockReturnValue(20_000)
+    release()
+    const snapshot = await read
+    expect(snapshot.readAt).toBe(10_000)
   })
 })

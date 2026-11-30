@@ -114,12 +114,16 @@ function fixture(): Fixture {
             ]),
             autoDiscover: call(owner, 'auto', { enabled: true }),
             exists: call(owner, 'exists', true),
+            // The revision as it stands when the server is asked: an answer
+            // held on the wire is the one taken then, whatever changed since.
             revision: async (path: string) => {
               calls.push({ owner, method: 'revision', args: [path] })
-              await holds.get(`${owner}:revision`)
               const key = `${owner}:${path}`
-              if (!revisions.has(key)) throw new Error('no such endpoint')
-              return revisions.get(key)
+              const known = revisions.has(key)
+              const answer = revisions.get(key)
+              await holds.get(`${owner}:revision`)
+              if (!known) throw new Error('no such endpoint')
+              return answer
             },
             watch: call(owner, 'watch'),
             unwatch: call(owner, 'unwatch'),
@@ -523,6 +527,70 @@ describe('a group file that changed while the window was away (PRDCT-5399)', () 
     h.holds.delete('x:revision')
     await flush()
     expect(told.mock.calls).toEqual([[file('x', a)]])
+  })
+
+  it('an answer taken before a change and landing after the change was heard is not the last revision', async () => {
+    const told = await watchBoth()
+    let release!: () => void
+    h.holds.set(
+      'x:revision',
+      new Promise<void>((r) => {
+        release = r
+      })
+    )
+    // The reconnect asks while the file still says a1; it changes to a2
+    // before the answer lands, and the window hears that change live.
+    h.reconnect('x')
+    await flush()
+    h.revisions.set(`x:${a}`, 'a2')
+    h.emit('x', { _tag: 'workspace_files.changed', path: a, revision: 'a2' })
+    release()
+    h.holds.delete('x:revision')
+    await flush()
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+    // The next reconnect with nothing changed tells nothing more.
+    await away()
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+  })
+
+  it('a file watched again after it was let go starts from its revision then, not the one before', async () => {
+    const told = await watchBoth()
+    await h.api.unwatchClaveFile(file('x', a))
+    // Edited while nobody here watched it: whoever watches it again reads it
+    // then, so the reconnect after has nothing to tell.
+    h.revisions.set(`x:${a}`, 'a2')
+    await h.api.watchClaveFile(file('x', a))
+    await flush()
+    await away()
+    expect(told).not.toHaveBeenCalled()
+  })
+
+  it('a file let go while its revision was on the way is not told, nor kept', async () => {
+    const told = await watchBoth()
+    let release!: () => void
+    h.holds.set(
+      'x:revision',
+      new Promise<void>((r) => {
+        release = r
+      })
+    )
+    h.revisions.set(`x:${a}`, 'a2')
+    h.reconnect('x')
+    await flush()
+    // Let go now: its release waits in the server's queue behind the ask.
+    const letGo = h.api.unwatchClaveFile(file('x', a))
+    release()
+    h.holds.delete('x:revision')
+    await letGo
+    await flush()
+    expect(told).not.toHaveBeenCalled()
+    // Edited again while let go, then watched again: it starts from the
+    // revision then, so the reconnect after has nothing to tell.
+    h.revisions.set(`x:${a}`, 'a3')
+    await h.api.watchClaveFile(file('x', a))
+    await flush()
+    await away()
+    expect(told).not.toHaveBeenCalled()
   })
 
   it('a file no longer watched is never told, and a file of another server is not this one’s', async () => {

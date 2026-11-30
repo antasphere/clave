@@ -431,7 +431,8 @@ export async function run(t) {
               work: s.work ?? null,
               projects: s.projects ?? null,
               limitReported: s.limitReported ?? null,
-              alive: s.alive
+              alive: s.alive,
+              claudeProfileId: s.claudeProfileId ?? null
             }
           : null
       }, key(id))
@@ -484,6 +485,19 @@ export async function run(t) {
           (await entry.count()) === 1 && (await stored(verifier.id))?.work?.role === 'verifier'
       ),
       JSON.stringify(await stored(verifier.id))
+    )
+    // The lane's menu acts through the window's own call: on a server tab,
+    // the server that owns it changes its record.
+    const serverWork = async (id) =>
+      (await request(server, '/sessions/records')).find((r) => r.id === id)?.work ?? null
+    await win.evaluate(
+      (tab) => window.electronAPI.sessionsChangeWork(tab, { type: 'complete' }),
+      key(verifier.id)
+    )
+    t.check(
+      'a lane action made from the window on a server tab changes that server’s record',
+      await settles(async () => (await serverWork(verifier.id))?.standing === 'completed'),
+      JSON.stringify(await serverWork(verifier.id))
     )
     const listedProjects = async () =>
       (await callMcp(mac.app, 'list', {})).sessions.find((s) => s.id === key(lead.id))?.projects
@@ -624,11 +638,18 @@ export async function run(t) {
       async () => (await record())?.claudeProfileId === play.id,
       'the tab restarts on Play on the server'
     )
+    // From the moment the window has made its own move: the tab on Play in
+    // the window, its report closed there.
+    await eventually(async () => {
+      const tab = await stored(chatTab.id)
+      return tab?.claudeProfileId === play.id && tab.limitReported === null
+    }, 'the window applies its own move')
     const seen = []
     for (let i = 0; i < 30; i++) {
       if (i === 5) await request(server, '/sessions/rename', { id: chatTab.id, name: 'On Play' })
       if (i === 10) await away(async () => {})
-      seen.push((await stored(chatTab.id))?.limitReported ?? null)
+      const tab = await stored(chatTab.id)
+      seen.push(tab ? tab.limitReported : 'the tab left the window')
       await pause(100)
     }
     t.check(
