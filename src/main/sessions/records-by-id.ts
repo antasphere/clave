@@ -93,7 +93,13 @@ export function recordsForIds(
  *  listing tells a host that keeps none from a host older than the fields,
  *  whose records say nothing, and keeps what the live events told it only
  *  then. */
-export function listedRecord<R extends SessionRecord>(record: R): R {
+export function listedRecord<
+  R extends {
+    readonly id: string
+    readonly limitReported?: unknown
+    readonly planFilePath?: unknown
+  }
+>(record: R): R {
   return {
     ...record,
     limitReported: record.limitReported ?? null,

@@ -2648,12 +2648,12 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applyServedWork: (id, work) =>
     set((state) => {
-      heardLive(id, 'work')
       if (!state.sessions.some((s) => s.id === id)) {
         // Not in this window yet: kept for the moment it joins (PRDCT-5000).
         keepEarlyFact(id, { work })
         return state
       }
+      heardLive(id, 'work')
       return {
         sessions: state.sessions.map((s) => (s.id === id ? { ...s, work: work ?? undefined } : s))
       }
@@ -2661,12 +2661,12 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applyServedProjects: (id, projects) =>
     set((state) => {
-      heardLive(id, 'projects')
       if (!state.sessions.some((s) => s.id === id)) {
         // Not in this window yet: kept for the moment it joins, as work is.
         keepEarlyFact(id, { projects })
         return state
       }
+      heardLive(id, 'projects')
       return {
         sessions: state.sessions.map((s) =>
           s.id === id ? { ...s, projects: projects ?? undefined } : s

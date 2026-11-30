@@ -508,10 +508,13 @@ function refreshServerPins(ws: Workspace, status: ServerConnectionStatus | undef
   const last = pinRefreshStatus.get(owner)
   if (last && last.status === status && last.workspace === workspace) return
   pinRefreshStatus.set(owner, { status, workspace })
-  // A reconnect to the server of the same workspace (PRDCT-5399): the files
-  // already pinned are their watches' to tell again, by revision; only what
-  // was added or removed meanwhile is read here.
-  void refreshPinsForWindow(ws, { readPinned: last?.workspace !== workspace })
+  // A connection to the server (PRDCT-5399): a file that already backs a pin
+  // of the workspace is its watch's to tell again, by its revision, so only
+  // what was added or removed meanwhile is read here. Reading every file
+  // again asked the trust question again for an untrusted one at every
+  // reconnect. Showing the workspace (`setActiveWorkspace`, the boot) still
+  // reads them all.
+  void refreshPinsForWindow(ws, { readPinned: false })
 }
 
 export function applyServerWorkspaces(serverId: string, workspaces: Workspace[]): void {
