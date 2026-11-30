@@ -2664,6 +2664,30 @@ describe('clave_attach_session on the server (PRDCT-4997)', () => {
     })
     expect(sessions.find((s) => s.id === 'unread')).not.toHaveProperty('projects')
   })
+
+  it('lists the limit a tab’s CLI reported while no turn has served since, null for none (PRDCT-5399)', async () => {
+    let all: () => Session[] = () => []
+    const f = await sessionFixture({
+      host: {
+        listAdoptableRecords: (ids?: ReadonlyArray<string>) =>
+          all()
+            .map((t) =>
+              record(t.id, { limitReported: t.id === 'out' ? { scope: 'credits' } : null })
+            )
+            .filter((r) => !ids || ids.includes(r.id))
+      }
+    })
+    all = () => [...f.sessions.values()]
+    f.sessions.set('out', tab('out'))
+    f.sessions.set('fine', tab('fine'))
+    const { sessions } = payload(
+      await f.client.callTool({ name: 'clave_list', arguments: {} })
+    ) as {
+      sessions: Array<Record<string, unknown>>
+    }
+    expect(sessions.find((s) => s.id === 'out')?.limit).toEqual({ scope: 'credits' })
+    expect(sessions.find((s) => s.id === 'fine')?.limit).toBeNull()
+  })
 })
 
 // PRDCT-5166: an open names the writing style its tab starts with; the

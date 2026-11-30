@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { reportFromWire, sameReport, sameScope, scopeFamily, scopeKey } from './limit-report'
+import {
+  reportFromWire,
+  sameReport,
+  sameScope,
+  sanitizeLimitReport,
+  scopeFamily,
+  scopeKey
+} from './limit-report'
 
 /** The report's own small rules (PRDCT-4302): what the wire carries flat
  *  becomes the report the window stores, and the store keeps the report it
@@ -42,5 +49,43 @@ describe('the limit report', () => {
     })
     expect(reportFromWire({ scope: 'credits' })).toEqual({ scope: 'credits' })
     expect('resetsAt' in reportFromWire({ scope: 'unknown' })).toBe(false)
+  })
+})
+
+describe('a report as a tab’s record keeps it (PRDCT-5399)', () => {
+  it('keeps a whole report, with or without its return', () => {
+    expect(sanitizeLimitReport({ scope: 'shared', resetsAt: 1_000 })).toEqual({
+      scope: 'shared',
+      resetsAt: 1_000
+    })
+    expect(sanitizeLimitReport({ scope: 'credits' })).toEqual({ scope: 'credits' })
+    expect(sanitizeLimitReport({ scope: 'unknown' })).toEqual({ scope: 'unknown' })
+    expect(sanitizeLimitReport({ scope: { family: 'Fable' } })).toEqual({
+      scope: { family: 'Fable' }
+    })
+  })
+  it('drops what no CLI reported: another scope, an empty family, a return that is no time', () => {
+    for (const bad of [
+      null,
+      'shared',
+      {},
+      { scope: 'week' },
+      { scope: { family: '' } },
+      { scope: { family: '   ' } },
+      { scope: { family: 'F'.repeat(65) } },
+      { scope: { family: 4 } },
+      { scope: 'shared', resetsAt: 'tomorrow' },
+      { scope: 'shared', resetsAt: Number.NaN },
+      { scope: 'shared', resetsAt: Number.POSITIVE_INFINITY }
+    ])
+      expect(sanitizeLimitReport(bad)).toBeUndefined()
+  })
+  it('carries nothing beyond the report', () => {
+    expect(sanitizeLimitReport({ scope: { family: 'Opus', extra: 1 }, resetsAt: 5, x: 1 })).toEqual(
+      {
+        scope: { family: 'Opus' },
+        resetsAt: 5
+      }
+    )
   })
 })

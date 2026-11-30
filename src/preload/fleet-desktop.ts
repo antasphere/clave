@@ -19,6 +19,8 @@ import type { GitStatusResult as WireGitStatus, GitWatchSubscription } from '@cl
 import type { ServerEvent } from '@clave/contract/events'
 import type { RoutinesListing } from '@clave/contract/routines/model'
 import type { Artefact } from '@clave/contract/artefacts/model'
+import type { WorkAssignment } from '@clave/contract/work-rules'
+import type { TabProjects } from '@clave/contract/tab-projects-rules'
 import type { SessionEvent, SessionStream, SessionInput } from '../shared/session-model'
 import {
   isFileAttachment,
@@ -258,6 +260,9 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     const read = (async (): Promise<FleetSnapshot> => {
       const b = await backing(serverId)
       watchRequests(serverId, b)
+      // Taken before the reads go out (PRDCT-5399): what they answer is the
+      // server as it stood at this moment or later, never earlier.
+      const readAt = Date.now()
       const [sessions, records, layout] = await Promise.all([
         b.api.sessions.list(),
         b.api.sessions.listAdoptable(),
@@ -271,7 +276,8 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
           groupId: s.groupId ? resourceKey('group', serverId, s.groupId) : undefined
         })),
         records: records.map((r) => scopeRecord(serverId, r as SessionRecord)),
-        layout: ownedLayout(serverId, layout)
+        layout: ownedLayout(serverId, layout),
+        readAt
       }
       if (
         generation !== (generations.get(serverId) ?? 0) ||
@@ -849,6 +855,24 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     return Promise.all(tasks).then(() => undefined)
   }
   const claveWatches = new Map<string, Set<string>>()
+  // PRDCT-5399: each watched file of a server, the revision this window last
+  // heard of it (its first watch's answer, then each change's), and how many
+  // changes it heard. A change told while the window's connection was down
+  // is lost; at the reconnect the window asks each file's revision again and
+  // tells its readers of the files whose revision moved, as a change heard
+  // live would. A file that did not change is read by nobody: reading every
+  // file again would ask the trust question again for an untrusted one and
+  // reload every page riding the notice.
+  type Heard = { revision?: string; changes: number }
+  const claveHeard = new Map<string, Map<string, Heard>>()
+  const heardOf = (owner: string, path: string): Heard => {
+    let byPath = claveHeard.get(owner)
+    if (!byPath) claveHeard.set(owner, (byPath = new Map()))
+    let heard = byPath.get(path)
+    if (!heard) byPath.set(path, (heard = { changes: 0 }))
+    return heard
+  }
+  const claveChangeListeners = new Set<(path: string) => void>()
   const claveChains = new Map<string, Promise<unknown>>()
   const claveQueue = (owner: string, run: (b: Backing) => Promise<void>): Promise<void> => {
     const next = (claveChains.get(owner) ?? Promise.resolve())
@@ -902,6 +926,55 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     )
       for (const cb of fsListeners) cb(resourceKey('file', serverId, event.root), [...event.dirs])
   })
+  // Every change a server tells of a file this window watches: its revision
+  // is the last heard (PRDCT-5399). Before its readers re-read it.
+  fleet.onEvent(({ serverId, value }) => {
+    const event = value.event
+    if (event._tag !== 'workspace_files.changed') return
+    if (!claveWatches.get(serverId)?.has(event.path)) return
+    const heard = heardOf(serverId, event.path)
+    heard.changes += 1
+    heard.revision = event.revision
+  })
+  /** Ask a watched file's revision; `learn` takes it as the last heard
+   *  unless a change was heard while the answer travelled. Null when the
+   *  server cannot tell, undefined when it did not answer (an older server
+   *  without the query, a connection gone): nothing is decided then. */
+  const askRevision = async (
+    owner: string,
+    path: string,
+    b: Backing
+  ): Promise<{ now: string | null | undefined; raced: boolean }> => {
+    const changes = heardOf(owner, path).changes
+    const now = await Promise.resolve()
+      .then(() => b.api.workspaceFiles.revision(path))
+      .then(
+        (revision) => revision,
+        () => undefined
+      )
+    return { now, raced: heardOf(owner, path).changes !== changes }
+  }
+  const learnRevision = async (owner: string, path: string, b: Backing): Promise<void> => {
+    const { now, raced } = await askRevision(owner, path, b)
+    if (raced || typeof now !== 'string' || !claveWatches.get(owner)?.has(path)) return
+    const heard = heardOf(owner, path)
+    if (heard.revision === undefined) heard.revision = now
+  }
+  /** A reconnect: the watch set again, then the file's revision compared
+   *  with the last heard. Its readers hear of it only when it moved; a file
+   *  whose revision was never heard takes this one as its starting point. */
+  const rewatch = async (owner: string, path: string, b: Backing): Promise<void> => {
+    await b.api.workspaceFiles.watch(path, `fleet:${namespace}`)
+    const { now, raced } = await askRevision(owner, path, b)
+    // A change told meanwhile reached its readers live.
+    if (raced || typeof now !== 'string' || !claveWatches.get(owner)?.has(path)) return
+    const heard = heardOf(owner, path)
+    const last = heard.revision
+    heard.revision = now
+    if (last === undefined || last === now) return
+    const changed = resourceKey('file', owner, path)
+    for (const cb of [...claveChangeListeners]) cb(changed)
+  }
   fleet.onStatus((status) => {
     if (status.state !== 'connected') return
     const owner = status.serverId
@@ -911,9 +984,7 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         for (const cb of fsListeners) cb(resourceKey('file', owner, tree.root), ['.', ...tree.dirs])
     }
     for (const path of claveWatches.get(owner) ?? [])
-      void claveQueue(owner, (b) => b.api.workspaceFiles.watch(path, `fleet:${namespace}`)).catch(
-        noop
-      )
+      void claveQueue(owner, (b) => rewatch(owner, path, b)).catch(noop)
   })
   const claveLocation = (
     path: string,
@@ -1001,25 +1072,36 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       let paths = claveWatches.get(ref.owner)
       if (!paths) claveWatches.set(ref.owner, (paths = new Set()))
       paths.add(ref.path)
-      return claveQueue(ref.owner, (b) =>
-        b.api.workspaceFiles.watch(ref.path, `fleet:${namespace}`)
-      )
+      return claveQueue(ref.owner, async (b) => {
+        await b.api.workspaceFiles.watch(ref.path, `fleet:${namespace}`)
+        // The starting point a reconnect compares with (PRDCT-5399); a
+        // server that cannot tell it leaves the watch as it always was.
+        await learnRevision(ref.owner, ref.path, b)
+      })
     },
     unwatchClaveFile: (path) => {
       const ref = claveLocation(path)
       if (ref.owner === LOCAL_SERVER_ID) return local.unwatchClaveFile(path)
       claveWatches.get(ref.owner)?.delete(ref.path)
+      claveHeard.get(ref.owner)?.delete(ref.path)
       return claveQueue(ref.owner, (b) =>
         b.api.workspaceFiles.unwatch(ref.path, `fleet:${namespace}`)
       )
     },
-    onClaveFileChanged: (cb) =>
-      both(
+    onClaveFileChanged: (cb) => {
+      // A reconnect's word that a server file changed while away (PRDCT-5399).
+      claveChangeListeners.add(cb)
+      const off = both(
         local.onClaveFileChanged(cb),
         eventListener('workspace_files.changed', (event, owner) =>
           cb(resourceKey('file', owner, event.path))
         )
-      ),
+      )
+      return () => {
+        claveChangeListeners.delete(cb)
+        off()
+      }
+    },
     trustWorkspaceRoot: async (path) => {
       const ref = claveLocation(path)
       return ref.owner === LOCAL_SERVER_ID
@@ -2147,6 +2229,28 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         local.onSessionRenamed(cb),
         eventListener('session.renamed', (event, owner) =>
           cb({ id: key(owner, event.id), name: event.name })
+        )
+      ),
+    // PRDCT-5399: a server tab's work assignment (PRDCT-4123) and its project
+    // reading (PRDCT-5179), keyed by the server that told them, the tab a
+    // handover came from keyed the same way. Only this Mac's server's were
+    // heard until then, so a server's tabs had no lane entry here.
+    onSessionWorkChanged: (cb) =>
+      both(
+        local.onSessionWorkChanged(cb),
+        eventListener('session.work_changed', (event, owner) => {
+          const work = event.work as WorkAssignment | null
+          cb({
+            id: key(owner, event.id),
+            work: work?.from ? { ...work, from: key(owner, work.from) } : work
+          })
+        })
+      ),
+    onSessionProjectsRead: (cb) =>
+      both(
+        local.onSessionProjectsRead(cb),
+        eventListener('session.projects_read', (event, owner) =>
+          cb({ id: key(owner, event.id), projects: event.projects as TabProjects | null })
         )
       ),
     // PRDCT-4997: a server's nesting, both ends keyed by the server that told it.

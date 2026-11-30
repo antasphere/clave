@@ -596,11 +596,27 @@ export async function importClaveFile(
  *  from the profile/discovery set are pruned. Ad-hoc pins (no filePath) are
  *  never touched. Called on boot (active workspace), activation, profile
  *  change, and workspace registration — never on plain view switches away. */
-export async function refreshWorkspacePins(ws: {
-  id: string
-  rootDir: string
-  profileFile: string | null
-}): Promise<void> {
+export async function refreshWorkspacePins(
+  ws: {
+    id: string
+    rootDir: string
+    profileFile: string | null
+  },
+  options: {
+    /** False at a reconnect to the server the workspace is on (PRDCT-5399):
+     *  a file that already backs a pin of it is not read again, since its
+     *  watch tells its readers when its revision moved while the window was
+     *  away; reading it here asked the trust question again for an untrusted
+     *  file at every reconnect. Files added meanwhile are read, files gone
+     *  are pruned, as always. */
+    readPinned?: boolean
+  } = {}
+): Promise<void> {
+  const readPinned = options.readPinned !== false
+  const pinnedHere = (file: string): boolean =>
+    usePinnedStore
+      .getState()
+      .pinnedGroups.some((p) => p.workspaceId === ws.id && p.filePath === file)
   const keep = new Set<string>()
   const serverId = workspaceServer(ws.id)
   const rootKey = serverId ? resourceKey('file', serverId, ws.rootDir) : ws.rootDir
@@ -619,12 +635,13 @@ export async function refreshWorkspacePins(ws: {
     const exists = await window.electronAPI?.claveFileExists(profileFile)
     if (exists) {
       keep.add(profileFile)
-      await importClaveFile(profileFile, {
-        autoLaunch: false,
-        rootDir: rootKey,
-        workspaceRoot: ws.rootDir,
-        workspaceId: ws.id
-      })
+      if (readPinned || !pinnedHere(profileFile))
+        await importClaveFile(profileFile, {
+          autoLaunch: false,
+          rootDir: rootKey,
+          workspaceRoot: ws.rootDir,
+          workspaceId: ws.id
+        })
 
       // Auto-discover repo .clave files when the profile enables it. The
       // discovery workspaceId hint prefers a same-named profile inside each
@@ -642,6 +659,7 @@ export async function refreshWorkspacePins(ws: {
         for (const file of discovered ?? []) {
           if (file.path === profileFile) continue
           keep.add(file.path)
+          if (!readPinned && pinnedHere(file.path)) continue
           await importClaveFile(file.path, {
             autoLaunch: false,
             rootDir: file.rootDir,

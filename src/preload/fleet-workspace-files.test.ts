@@ -19,6 +19,9 @@ interface Fixture {
   failures: Map<string, Error>
   holds: Map<string, Promise<void>>
   welcomes: Map<string, Promise<void>>
+  /** A server file's revision as `revision` answers it, by `owner:path`; a
+   *  file absent here is one the server cannot answer for (an older server). */
+  revisions: Map<string, string | null>
   emit: (owner: string, event: ServerEvent) => void
   reconnect: (owner: string) => void
 }
@@ -30,6 +33,7 @@ function fixture(): Fixture {
   const failures = new Map<string, Error>()
   const holds = new Map<string, Promise<void>>()
   const welcomes = new Map<string, Promise<void>>()
+  const revisions = new Map<string, string | null>()
   const local = {
     sessionsFiles: {},
     watchDir: vi.fn(async () => {}),
@@ -110,6 +114,13 @@ function fixture(): Fixture {
             ]),
             autoDiscover: call(owner, 'auto', { enabled: true }),
             exists: call(owner, 'exists', true),
+            revision: async (path: string) => {
+              calls.push({ owner, method: 'revision', args: [path] })
+              await holds.get(`${owner}:revision`)
+              const key = `${owner}:${path}`
+              if (!revisions.has(key)) throw new Error('no such endpoint')
+              return revisions.get(key)
+            },
             watch: call(owner, 'watch'),
             unwatch: call(owner, 'unwatch'),
             trustRoot: call(owner, 'trust'),
@@ -154,6 +165,7 @@ function fixture(): Fixture {
     holds,
     failures,
     welcomes,
+    revisions,
     emit,
     reconnect
   }
@@ -416,5 +428,121 @@ describe('workspace files belong to their owner', () => {
     ])
     await h.api.fleetDisconnect('y')
     expect(await h.api.listTrustedRoots()).toEqual(['/mac', file('x', '/x/trusted')])
+  })
+})
+
+describe('a group file that changed while the window was away (PRDCT-5399)', () => {
+  const a = '/repo/a.clave'
+  const b = '/repo/b.clave'
+  const watchBoth = async (): Promise<ReturnType<typeof vi.fn>> => {
+    h.revisions.set(`x:${a}`, 'a1')
+    h.revisions.set(`x:${b}`, 'b1')
+    await h.api.watchClaveFile(file('x', a))
+    await h.api.watchClaveFile(file('x', b))
+    await flush()
+    const told = vi.fn()
+    h.api.onClaveFileChanged(told)
+    return told
+  }
+  const away = async (): Promise<void> => {
+    h.reconnect('x')
+    await flush()
+  }
+
+  it('is told to its readers at the reconnect, once; a file that did not change is told to nobody', async () => {
+    const told = await watchBoth()
+    h.revisions.set(`x:${a}`, 'a2')
+    await away()
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+    await away()
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+    // Each watch was set again before its revision was asked.
+    const order = h.calls
+      .filter((c) => c.owner === 'x' && ['watch', 'revision'].includes(c.method))
+      .map((c) => `${c.method}:${c.args[0]}`)
+    expect(order.slice(-4)).toEqual([`watch:${a}`, `revision:${a}`, `watch:${b}`, `revision:${b}`])
+  })
+
+  it('is told when it was deleted meanwhile', async () => {
+    const told = await watchBoth()
+    h.revisions.set(`x:${b}`, 'missing')
+    await away()
+    expect(told.mock.calls).toEqual([[file('x', b)]])
+  })
+
+  it('a change heard live is the last revision: the reconnect after it tells nothing more', async () => {
+    const told = await watchBoth()
+    h.revisions.set(`x:${a}`, 'a2')
+    h.emit('x', { _tag: 'workspace_files.changed', path: a, revision: 'a2' })
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+    await away()
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+  })
+
+  it('a change heard live with no revision leaves it unknown: the reconnect takes the server’s as its start, without a read', async () => {
+    const told = await watchBoth()
+    h.emit('x', { _tag: 'workspace_files.changed', path: a })
+    h.revisions.set(`x:${a}`, 'a3')
+    await away()
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+    h.revisions.set(`x:${a}`, 'a4')
+    await away()
+    expect(told.mock.calls).toEqual([[file('x', a)], [file('x', a)]])
+  })
+
+  it('a server that cannot tell a revision is left as it was: nothing is told at its reconnect', async () => {
+    const told = vi.fn()
+    h.api.onClaveFileChanged(told)
+    await h.api.watchClaveFile(file('x', a))
+    await flush()
+    await away()
+    expect(told).not.toHaveBeenCalled()
+    // Once it can, its first answer is the start, and a later move is told.
+    h.revisions.set(`x:${a}`, 'a1')
+    await away()
+    expect(told).not.toHaveBeenCalled()
+    h.revisions.set(`x:${a}`, 'a2')
+    await away()
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+  })
+
+  it('a change heard while the revision was on its way is not told twice', async () => {
+    const told = await watchBoth()
+    let release!: () => void
+    h.holds.set(
+      'x:revision',
+      new Promise<void>((r) => {
+        release = r
+      })
+    )
+    h.revisions.set(`x:${a}`, 'a2')
+    h.reconnect('x')
+    await flush()
+    h.emit('x', { _tag: 'workspace_files.changed', path: a, revision: 'a2' })
+    release()
+    h.holds.delete('x:revision')
+    await flush()
+    expect(told.mock.calls).toEqual([[file('x', a)]])
+  })
+
+  it('a file no longer watched is never told, and a file of another server is not this one’s', async () => {
+    const told = await watchBoth()
+    await h.api.unwatchClaveFile(file('x', a))
+    h.revisions.set(`x:${a}`, 'a2')
+    h.revisions.set(`y:${a}`, 'y2')
+    await away()
+    expect(told).not.toHaveBeenCalled()
+  })
+
+  it('a reader that left hears nothing more', async () => {
+    h.revisions.set(`x:${a}`, 'a1')
+    await h.api.watchClaveFile(file('x', a))
+    await flush()
+    const told = vi.fn()
+    const off = h.api.onClaveFileChanged(told)
+    off()
+    h.revisions.set(`x:${a}`, 'a2')
+    await away()
+    expect(told).not.toHaveBeenCalled()
   })
 })

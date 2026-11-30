@@ -491,8 +491,11 @@ function cachedServerWorkspaces(): Record<string, Workspace[]> {
  *  on the first workspace left. Exported for the unit test. */
 const pinRefreshStatus = new Map<string, { status: unknown; workspace: string }>()
 
-function refreshPinsForWindow(ws: Workspace): Promise<void> {
-  const refresh = refreshWorkspacePins(ws)
+function refreshPinsForWindow(
+  ws: Workspace,
+  options?: Parameters<typeof refreshWorkspacePins>[1]
+): Promise<void> {
+  const refresh = refreshWorkspacePins(ws, options)
   if (!workspaceServer(ws.id)) return refresh
   return refresh.catch((error) => {
     console.warn('[workspace] Server pins could not be refreshed:', error)
@@ -505,7 +508,10 @@ function refreshServerPins(ws: Workspace, status: ServerConnectionStatus | undef
   const last = pinRefreshStatus.get(owner)
   if (last && last.status === status && last.workspace === workspace) return
   pinRefreshStatus.set(owner, { status, workspace })
-  void refreshPinsForWindow(ws)
+  // A reconnect to the server of the same workspace (PRDCT-5399): the files
+  // already pinned are their watches' to tell again, by revision; only what
+  // was added or removed meanwhile is read here.
+  void refreshPinsForWindow(ws, { readPinned: last?.workspace !== workspace })
 }
 
 export function applyServerWorkspaces(serverId: string, workspaces: Workspace[]): void {

@@ -715,6 +715,29 @@ describe('clave_attach_session on the window road (PRDCT-4997)', () => {
   // PRDCT-5179: an app attached to a server of its own answers clave_list on
   // this road; the projects a tab was read on are said here as the served
   // road says them, and a tab never read says none.
+  // PRDCT-5399: a server tab's open limit report, read at every snapshot.
+  it('lists the limit each tab’s CLI reported while no turn has served since, null for none', async () => {
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: lead,
+          name: 'Lead',
+          sessionType: 'local',
+          limitReported: { scope: 'shared', resetsAt: 5 }
+        },
+        { id: old, name: 'Old', sessionType: 'local', limitReported: null },
+        { id: helper, name: 'Helper', sessionType: 'local' }
+      ] as never
+    })
+    const answer = (await dispatch('list', { callerSessionId: lead })) as {
+      result: { sessions: Array<{ id: string; limit?: unknown }> }
+    }
+    const rows = answer.result.sessions
+    expect(rows.find((s) => s.id === lead)?.limit).toEqual({ scope: 'shared', resetsAt: 5 })
+    expect(rows.find((s) => s.id === old)?.limit).toBeNull()
+    expect(rows.find((s) => s.id === helper)?.limit).toBeNull()
+  })
+
   it('lists the projects each tab was read on, with their shares', async () => {
     const file = '/w/.clave/workspaces/default.clave'
     const reading = (status: string, picks: Array<[string, number]>): unknown => ({

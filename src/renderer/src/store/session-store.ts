@@ -587,6 +587,26 @@ interface SessionState {
   hideAgentSession: (sessionId: string) => void
 }
 
+/** The words this window said or heard itself on a tab (PRDCT-5399): its
+ *  limit report (a live report or clear, the window's own close at a move),
+ *  its work, its projects, each with when, on this window's clock. A read of
+ *  the tab's server begun before that moment can only tell an older word, so
+ *  it does not overwrite this one (`applyFleetSnapshot`); the read the same
+ *  change queued, begun after it, brings the server's word just behind. */
+export type LiveWord = 'limit' | 'work' | 'projects'
+const liveWords = new Map<string, number>()
+const liveWordKey = (id: string, word: LiveWord): string => `${word}:${id}`
+export function liveWordAt(id: string, word: LiveWord): number | undefined {
+  return liveWords.get(liveWordKey(id, word))
+}
+function heardLive(id: string, word: LiveWord): void {
+  liveWords.set(liveWordKey(id, word), Date.now())
+}
+/** A tab gone from the store takes its words with it. */
+export function forgetLiveWords(id: string): void {
+  for (const word of ['limit', 'work', 'projects'] as const) liveWords.delete(liveWordKey(id, word))
+}
+
 /** What the server said about a tab this window has not taken in yet
  *  (PRDCT-5000). A tab the server opened joins the store from a record read a
  *  moment earlier (`adoptServerStartedSessions`). A fact published in between,
@@ -2387,6 +2407,9 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applySessionRestart: (id, patch) => {
     preservePendingSession(id)
+    // The window closes the report itself at a move (below): its word.
+    const moving = useSessionStore.getState().sessions.find((s) => s.id === id)
+    if (moving && accountMoved(moving, patch)) heardLive(id, 'limit')
     set((state) => ({
       sessions: state.sessions.map((s) =>
         s.id === id
@@ -2490,6 +2513,7 @@ export const useSessionStore = create<SessionState>((set) => ({
     set((state) => {
       const session = state.sessions.find((s) => s.id === id)
       if (!session) return state
+      heardLive(id, 'limit')
       if (sameReport(session.limitReported ?? null, report)) return state
       return {
         sessions: state.sessions.map((s) => (s.id === id ? { ...s, limitReported: report } : s))
@@ -2624,6 +2648,7 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applyServedWork: (id, work) =>
     set((state) => {
+      heardLive(id, 'work')
       if (!state.sessions.some((s) => s.id === id)) {
         // Not in this window yet: kept for the moment it joins (PRDCT-5000).
         keepEarlyFact(id, { work })
@@ -2636,6 +2661,7 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applyServedProjects: (id, projects) =>
     set((state) => {
+      heardLive(id, 'projects')
       if (!state.sessions.some((s) => s.id === id)) {
         // Not in this window yet: kept for the moment it joins, as work is.
         keepEarlyFact(id, { projects })

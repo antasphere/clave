@@ -167,12 +167,9 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   ackRehomed: localBecause("a move between this Mac's windows"),
   onSessionRenamed: routed,
   onSessionNested: routed,
-  onSessionWorkChanged: wrongForServerTab(
-    "only this Mac's server's work changes are heard: a server tab's are not relayed (PRDCT-4334)"
-  ),
-  onSessionProjectsRead: wrongForServerTab(
-    "only this Mac's server's readings are heard: a server tab's arrive in readTabProjects' answer (PRDCT-4334)"
-  ),
+  // PRDCT-5399: each server's work changes and readings, keyed by their server.
+  onSessionWorkChanged: routed,
+  onSessionProjectsRead: routed,
   onSessionPageChanged: wrongForServerTab(
     "only this Mac's server's page changes are heard: a server tab's are not relayed (PRDCT-4334)"
   ),

@@ -4,6 +4,7 @@ import { useWorkspaceStore } from '../store/workspace-store'
 import type { Session, SessionViewConfig } from '../store/session-types'
 import { resolveHiddenOwner, serverOwnedStopped } from './boot-adoption'
 import { runtimeChoices } from '../../../shared/runtime-choices'
+import { reportFromWire } from '../../../shared/limit-report'
 
 /**
  * Bring one persisted session record back as a live tab in THIS window's
@@ -265,6 +266,8 @@ function sessionFromRecord(
     work: s.work,
     // Which projects it works on, as Jev last read it (PRDCT-5179).
     projects: s.projects,
+    // The limit report still open on it (PRDCT-5399), as its record keeps it.
+    ...(s.limitReported ? { limitReported: reportFromWire(s.limitReported) } : {}),
     // The writing style its agent was given (PRDCT-5166): the spawn's word
     // when this adoption spawned it, else the record's.
     writingStyle: info ? info.writingStyle : s.writingStyle,
@@ -277,7 +280,8 @@ function sessionFromRecord(
     serverStatus: null,
     serverCommand: null,
     hasUnseenActivity: false,
-    planFilePath: null
+    // The plan its agent last wrote (PRDCT-5399), as its record keeps it.
+    planFilePath: s.planFilePath ?? null
   }
 }
 
@@ -543,13 +547,16 @@ function sessionOfRecord(s: SessionRecord, workspaceId: string | undefined): Ses
     openedBy: s.openedBy,
     work: s.work,
     projects: s.projects,
+    // The limit report still open on it and the plan its agent last wrote
+    // (PRDCT-5399), as its record keeps them.
+    ...(s.limitReported ? { limitReported: reportFromWire(s.limitReported) } : {}),
     // The writing style its agent was given (PRDCT-5166).
     writingStyle: s.writingStyle,
     detectedUrl: null,
     serverStatus: null,
     serverCommand: null,
     hasUnseenActivity: false,
-    planFilePath: null
+    planFilePath: s.planFilePath ?? null
   }
 }
 

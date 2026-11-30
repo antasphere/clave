@@ -61,3 +61,31 @@ export function reportFromWire(wire: { scope: LimitScope; resetsAt?: number }): 
 export function scopeKey(scope: LimitScope): string {
   return typeof scope === 'object' ? `family:${scope.family}` : scope
 }
+
+/** The longest family name a kept report may carry: the service's names are
+ *  a word ("Fable", "Opus"); anything longer is not one of them. */
+const FAMILY_MAX = 64
+
+/**
+ * A report as a tab's record keeps it (PRDCT-5399), read back from a file
+ * anyone could have edited: the report whole when its scope is one of the
+ * four and its return a finite time, else nothing. A malformed one is
+ * dropped alone and the record loads whole, the rule the record's work
+ * assignment follows (`withValidWork`): the wire refuses a whole listing
+ * for one record it cannot decode.
+ */
+export function sanitizeLimitReport(value: unknown): LimitReport | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const v = value as { scope?: unknown; resetsAt?: unknown }
+  let scope: LimitScope
+  if (v.scope === 'shared' || v.scope === 'credits' || v.scope === 'unknown') scope = v.scope
+  else if (v.scope && typeof v.scope === 'object') {
+    const family = (v.scope as { family?: unknown }).family
+    if (typeof family !== 'string' || !family.trim() || family.length > FAMILY_MAX) return undefined
+    scope = { family }
+  } else return undefined
+  if (v.resetsAt === undefined) return { scope }
+  return typeof v.resetsAt === 'number' && Number.isFinite(v.resetsAt)
+    ? { scope, resetsAt: v.resetsAt }
+    : undefined
+}

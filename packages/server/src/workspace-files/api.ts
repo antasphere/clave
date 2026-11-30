@@ -12,6 +12,7 @@ export const WorkspaceFilesLive = HttpApiBuilder.group(ClaveApi, 'workspaceFiles
     .handle('watch', HttpCqrs.command(W.WatchWorkspaceFile))
     .handle('unwatch', HttpCqrs.command(W.UnwatchWorkspaceFile))
     .handle('exists', HttpCqrs.query(W.WorkspaceFileExists))
+    .handle('revision', HttpCqrs.query(W.WorkspaceFileRevision))
     .handle('discover', HttpCqrs.query(W.DiscoverWorkspaceFiles))
     .handle('discoverRecursive', HttpCqrs.query(W.DiscoverWorkspaceFilesRecursive))
     .handle('autoDiscover', HttpCqrs.query(W.ReadAutoDiscoverConfig))

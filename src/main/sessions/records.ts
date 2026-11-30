@@ -8,7 +8,7 @@
  */
 import type { ReleaseOutcome, SessionRecord } from '@clave/contract/sessions'
 import { ptyManager } from '../pty-manager'
-import { hostedListing, recordsForIds } from './records-by-id'
+import { hostedListing, listedRecord, recordsForIds } from './records-by-id'
 import { sessionManager } from './session-manager'
 import { sessionWindows } from './windows'
 
@@ -38,8 +38,8 @@ export const sessionRecords: SessionRecordsSource = {
     // A session this process hosts is marked `running` wherever it is
     // answered, and its record comes back even where the backend's listing
     // left it out (records-by-id.ts, the rule's own test).
-    if (ids === undefined) return hostedListing(all, hosted) as SessionRecord[]
-    return recordsForIds(all, ids, hosted) as SessionRecord[]
+    if (ids === undefined) return (hostedListing(all, hosted) as SessionRecord[]).map(listedRecord)
+    return (recordsForIds(all, ids, hosted) as SessionRecord[]).map(listedRecord)
   },
   discardRecord: (key) => ptyManager.discardSessionRecord(key),
   release: (ids, fallbackWindowKey) => {

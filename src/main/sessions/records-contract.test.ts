@@ -79,6 +79,9 @@ const full = {
   },
   // PRDCT-5166: the writing style the tab was opened with.
   writingStyle: 'brief',
+  // PRDCT-5399: the limit report still open, and the plan its agent wrote.
+  limitReported: { scope: { family: 'Fable' }, resetsAt: 1_800_000 },
+  planFilePath: '/plans/the-plan.md',
   live: true,
   running: true
 }
@@ -136,5 +139,32 @@ describe('the model push crosses the wire whole (PRDCT-4256)', () => {
     const payload: Payload = { id: event.id, model: event.model }
     const back: Omit<typeof event, '_tag'> = payload
     expect(back).toEqual({ id: 's1', model: 'claude-opus-5-5' })
+  })
+})
+
+describe('the open limit report and the plan cross every copy of the record (PRDCT-5399)', () => {
+  it('a listing’s null crosses as null, a report whole, and a record without the keys stays without them', () => {
+    const decode = Schema.decodeUnknownSync(WireRecord)
+    expect(decode({ ...full, limitReported: null, planFilePath: null })).toMatchObject({
+      limitReported: null,
+      planFilePath: null
+    })
+    for (const scope of ['shared', 'credits', 'unknown', { family: 'Opus' }])
+      expect(decode({ ...full, limitReported: { scope } }).limitReported).toEqual({ scope })
+    const { limitReported: _l, planFilePath: _p, ...older } = full
+    void _l
+    void _p
+    const decoded = decode(older) as Record<string, unknown>
+    expect(decoded).not.toHaveProperty('limitReported')
+    expect(decoded).not.toHaveProperty('planFilePath')
+    // A report no CLI makes is refused, not carried.
+    expect(() => decode({ ...full, limitReported: { scope: 'week' } })).toThrow()
+    // Compile-time: the preload's copy has both fields, typed as the wire's.
+    const inWindow: PreloadRecord['limitReported'] = decode(full).limitReported
+    const fromShell: ShellRecord['limitReported'] = inWindow
+    const plan: PreloadRecord['planFilePath'] = decode(full).planFilePath
+    const planFromShell: ShellRecord['planFilePath'] = plan
+    expect(fromShell).toEqual(full.limitReported)
+    expect(planFromShell).toBe('/plans/the-plan.md')
   })
 })

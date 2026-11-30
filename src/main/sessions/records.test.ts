@@ -37,10 +37,28 @@ beforeEach(() => {
 })
 
 describe('the host’s session records', () => {
-  it('lists the adoptable records whole', () => {
-    const all: unknown[] = [{ id: 'a', cwd: '/x', folderName: 'x' }]
+  it('lists the adoptable records whole, each saying its open limit report and plan (PRDCT-5399)', () => {
+    const all: unknown[] = [
+      { id: 'a', cwd: '/x', folderName: 'x' },
+      {
+        id: 'b',
+        cwd: '/y',
+        folderName: 'y',
+        limitReported: { scope: 'shared' },
+        planFilePath: '/p'
+      }
+    ]
     mocks.listAdoptableSessions.mockReturnValue(all)
-    expect(sessionRecords.listAdoptableRecords()).toBe(all)
+    expect(sessionRecords.listAdoptableRecords()).toEqual([
+      { id: 'a', cwd: '/x', folderName: 'x', limitReported: null, planFilePath: null },
+      {
+        id: 'b',
+        cwd: '/y',
+        folderName: 'y',
+        limitReported: { scope: 'shared' },
+        planFilePath: '/p'
+      }
+    ])
   })
 
   it('by ids, adds a running session this process already holds, marked running', () => {

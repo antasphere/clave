@@ -601,6 +601,24 @@ describe('serveCommand', () => {
     expect(listed.sessions.find((s) => s.id === 'unread')).not.toHaveProperty('projects')
   })
 
+  it('says the limit a tab’s CLI reported while no turn has served since, null for none (PRDCT-5399)', async () => {
+    const h = setup({
+      layouts: [layout('wA', [group('gA', { sessionIds: ['out', 'fine'] })])],
+      sessions: [session('out'), session('fine')],
+      records: {
+        out: record('out', { limitReported: { scope: { family: 'Fable' }, resetsAt: 9 } }),
+        fine: record('fine', { limitReported: null })
+      }
+    })
+    type Listing = { sessions: Record<string, unknown>[] }
+    const listed = (await serveCommand('list', {}, h.ctx())) as Listing
+    expect(listed.sessions.find((s) => s.id === 'out')?.limit).toEqual({
+      scope: { family: 'Fable' },
+      resetsAt: 9
+    })
+    expect(listed.sessions.find((s) => s.id === 'fine')?.limit).toBeNull()
+  })
+
   it('says the writing style each tab was opened with, and no style key for a tab on none (PRDCT-5166)', async () => {
     const h = setup({
       layouts: [layout('wA', [group('gA', { sessionIds: ['styled', 'plain'] })])],
