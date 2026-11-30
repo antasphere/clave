@@ -254,6 +254,61 @@ export function reduceStatus(
         ]
       }
     }
+    case 'open_calls': {
+      // The calls the turn waits on, as the host holds them, told whole when
+      // this view subscribed (PRDCT-5397): a card of a call the turn waited
+      // on that the host no longer holds has ended, while this view was away
+      // or before it opened; a call it holds with no card yet started then;
+      // a card it holds takes the host's figures where they are newer (its
+      // steps go on from the host's count). Background work stays the
+      // background list's, and a command asked for the background waits for
+      // that list or the turn's end, as it does live. The host's clock is not
+      // this Mac's: its times are read as ages at the moment it told them.
+      const offset = now - event.now
+      const open = new Map(event.calls.map((call) => [call.id, call]))
+      let next: TerminalStatus = {
+        ...status,
+        agents: status.agents.filter(
+          (agent) => agent.background || agent.requestedBackground || open.has(agent.id)
+        )
+      }
+      for (const call of event.calls) {
+        if (!next.agents.some((agent) => agent.id === call.id))
+          next = reduceStatus(
+            next,
+            { type: 'tool_call', id: call.id, name: call.name, input: call.input },
+            call.startedAt + offset
+          )
+        const agent = next.agents.find((card) => card.id === call.id)
+        // A call the view gives no card (a read, a poll) has no figures.
+        if (!agent) continue
+        const figures = {
+          lastActiveAt: Math.max(agent.lastActiveAt, call.lastActiveAt + offset),
+          toolCount: Math.max(agent.toolCount, call.toolCount),
+          // The host's word, newer than the call: the model its first answer
+          // named wins over the alias the call asked.
+          contextUsed: call.contextUsed ?? agent.contextUsed,
+          model: call.model ?? agent.model
+        }
+        if (
+          figures.lastActiveAt === agent.lastActiveAt &&
+          figures.toolCount === agent.toolCount &&
+          figures.contextUsed === agent.contextUsed &&
+          figures.model === agent.model
+        )
+          continue
+        next = {
+          ...next,
+          // Kept in the activity too: the next step counts on from it.
+          activity: { ...next.activity, [call.id]: { ...next.activity[call.id], ...figures } },
+          agents: next.agents.map((card) => (card.id === call.id ? { ...card, ...figures } : card))
+        }
+      }
+      return next.agents.length === status.agents.length &&
+        next.agents.every((agent, i) => agent === status.agents[i])
+        ? status
+        : next
+    }
     case 'context_usage':
       if (event.parent)
         return noteActivity(status, event.parent, { contextUsed: event.used, lastActiveAt: now })

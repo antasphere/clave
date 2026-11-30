@@ -149,6 +149,24 @@ const rejectedInputs: unknown[] = [
   { type: 'nope' }
 ]
 const events: unknown[] = [
+  // PRDCT-5397: the calls the turn waits on, told at a subscribe.
+  {
+    type: 'open_calls',
+    now: 5,
+    calls: [
+      {
+        id: 'call-1',
+        name: 'Agent',
+        input: { subagent_type: 'Explore', description: 'Read the tests' },
+        startedAt: 1,
+        lastActiveAt: 2,
+        toolCount: 3,
+        contextUsed: null,
+        model: null
+      }
+    ]
+  },
+  { type: 'open_calls', now: 5, calls: [] },
   { type: 'user_message', text: 'once', clientMessageId: 'phone-7f3a9c2e' },
   { type: 'assistant_text', delta: 'hi', final: false },
   { type: 'tool_call', id: 't', name: 'Read', input: { path: 'x' }, parent: 'p' },
@@ -232,6 +250,20 @@ describe('the ported session model agrees with the zod one', () => {
     expect(Either.isRight(decode(Session, { ...session, id: '' }))).toBe(false)
     expect(ZodSession.safeParse({ ...session, id: '' }).success).toBe(false)
   })
+  // PRDCT-5397: a field one copy does not name is dropped there in silence,
+  // the zod one at every `SessionSchema.parse` of the manager.
+  it('both keep every field of the calls a turn waits on', () => {
+    const told = events.find(
+      (event) => (event as { type: string; calls?: unknown[] }).type === 'open_calls'
+    )
+    expect(ZodSessionEvent.parse(told)).toEqual(told)
+    expect(decode(SessionEvent, told)).toEqual(Either.right(told))
+  })
+  it('both keep when a turn last ended', () => {
+    const ended = { ...session, turnEndedAt: 1_764_400_000_000 }
+    expect(ZodSession.parse(ended).turnEndedAt).toBe(1_764_400_000_000)
+    expect(decode(Session, ended)).toEqual(Either.right(ended))
+  })
   it.each(inputs.map((input) => [JSON.stringify(input), input]))('accepts input %s', (_, input) => {
     expect(ZodSessionInput.safeParse(input).success).toBe(true)
     expect(decode(SessionInput, input)).toEqual(Either.right(input))
@@ -289,7 +321,8 @@ describe('the ported session model agrees with the zod one', () => {
       'permission_mode',
       'background_tasks',
       'provider_event',
-      'waiting_messages'
+      'waiting_messages',
+      'open_calls'
     ]
     const literals = (union: { members: readonly unknown[] }): string[] =>
       union.members.map(
