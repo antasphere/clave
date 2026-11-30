@@ -9,6 +9,7 @@ import { serverHistory } from './server-history'
 import { historyPageOf } from './history'
 import { resumeOptions } from './resume-options'
 import { providerSwitchOptions } from './provider-switch'
+import { restartMovesTab } from '../restart-overrides'
 import type { PtySpawnOptions } from './adapters/pty-backend'
 import type { ServerConversations } from '../session-history/server-conversations'
 
@@ -439,9 +440,19 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
         const record = recordOf(id)
         if (!record) throw new Error(`Unknown session: ${id}`)
         const spawn = resumeOptions(record)
+        // The open limit report (PRDCT-5399): a move to another account or
+        // provider closes it on the record, as a live tab's restart does
+        // (`restartSpawn`); a Resume keeps the record's, which the spawn
+        // reads back and arms again.
+        const moves = restartMovesTab(record, account, provider?.adapterId)
         // A stopped record moved to another provider (PRDCT-4300): the same
         // rebuild of the spawn the lifecycle's restart makes.
-        const resumed = { ...spawn, ...account, tmuxMode: false }
+        const resumed = {
+          ...spawn,
+          ...account,
+          tmuxMode: false,
+          ...(moves ? { limitReported: null } : {})
+        }
         const result = await base.start({
           cwd: record.cwd,
           windowKey: SERVER_LAYOUT_KEY,

@@ -97,6 +97,15 @@ function fixture(): {
             },
             changeWork: async (id: string, change: WorkChange) => {
               asked.push({ owner, id, change })
+              if (id === 'gone-raw')
+                throw Object.assign(new Error('{ "id": "gone-raw" }'), {
+                  _tag: 'SessionNotFound',
+                  id
+                })
+              if (id === 'refused-raw')
+                throw Object.assign(new Error('A tab cannot hand its role over to itself'), {
+                  _tag: 'WorkChangeRefused'
+                })
               return {
                 changed: [
                   { id, work: { ...lane, standing: 'superseded' } },
@@ -248,6 +257,22 @@ describe('a server tab’s work change, made from this window', () => {
     expect(h.local.changed).toEqual([])
     await h.api.sessionsChangeWork(id, { type: 'complete' })
     expect(asked.at(-1)).toEqual({ owner: 'x', id: 'lead-raw', change: { type: 'complete' } })
+  })
+
+  it('says a tab gone from its server in words, and keeps the server’s own sentence for a refusal', async () => {
+    h = fixture()
+    await h.api.fleetList()
+    await flush()
+    await expect(
+      h.api.sessionsChangeWork(sessionKey({ serverId: 'x', sessionId: 'gone-raw' }), {
+        type: 'complete'
+      })
+    ).rejects.toThrow('This tab is no longer on its server.')
+    await expect(
+      h.api.sessionsChangeWork(sessionKey({ serverId: 'x', sessionId: 'refused-raw' }), {
+        type: 'complete'
+      })
+    ).rejects.toThrow('A tab cannot hand its role over to itself')
   })
 
   it('refuses a handover to a tab of another machine, and leaves this Mac’s own as they were', async () => {

@@ -27,7 +27,7 @@ import { forgetScreen, hasScreen, renderScreen, retainOutput } from './terminal-
 import { typeIntoTerminal, type TypingOutcome } from './typing'
 import { forgetLineage, parentOf, setParent } from './lineage'
 import { resumeOptions } from './resume-options'
-import { accountOverrides } from '../restart-overrides'
+import { accountOverrides, restartMovesTab } from '../restart-overrides'
 import {
   familyOfOptions,
   isTransportSwitch,
@@ -292,7 +292,14 @@ function planFromRecord(
     // the tab's id, which misses a record keyed by its tmux name, so the
     // assignment travels with the plan.
     ...(record.work ? { work: record.work } : {}),
-    ...accountOverrides(requested)
+    ...accountOverrides(requested),
+    // The open limit report (PRDCT-5399): a move to another account or
+    // adapter closes it on the record, as a live tab's restart does
+    // (`restartSpawn`); a Resume keeps the record's, which the spawn reads
+    // back and arms again.
+    ...(restartMovesTab(record, accountOverrides(requested), adapterId)
+      ? { limitReported: null }
+      : {})
   } as PtySpawnOptions
   // A move to another provider (PRDCT-4300) from a stopped record: the same
   // rebuild of the spawn `restartSpawn` makes for a live one.

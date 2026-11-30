@@ -108,27 +108,29 @@ export async function run(t) {
     })
     // PRDCT-5399: the server's accounts, its usage reads answered here, never
     // a provider's; a Claude chat over a stand-in CLI; a workspace file.
-    await server.fixture.evaluate(() => {
-      const { usageClock } = globalThis.__claveE2E
-      if (!usageClock) throw new Error('the daemon has no usage clock fixture')
-      usageClock.claude.source.read = async () => {
-        const now = Date.now()
-        return {
-          windows: [
-            {
-              key: 'session:Current session (5h)',
-              label: 'Current session (5h)',
-              kind: 'session',
-              scope: null,
-              usedPercentage: 20,
-              resetsAt: now + 3_600_000,
-              severity: null
-            }
-          ],
-          fetchedAt: now
+    const answerUsageHere = () =>
+      server.fixture.evaluate(() => {
+        const { usageClock } = globalThis.__claveE2E
+        if (!usageClock) throw new Error('the daemon has no usage clock fixture')
+        usageClock.claude.source.read = async () => {
+          const now = Date.now()
+          return {
+            windows: [
+              {
+                key: 'session:Current session (5h)',
+                label: 'Current session (5h)',
+                kind: 'session',
+                scope: null,
+                usedPercentage: 20,
+                resetsAt: now + 3_600_000,
+                severity: null
+              }
+            ],
+            fetchedAt: now
+          }
         }
-      }
-    })
+      })
+    await answerUsageHere()
     const work = await request(server, '/accounts/claude', { label: 'Work' })
     await request(server, '/accounts/claude/token', { id: work.id, token: WORK_TOKEN })
     const play = await request(server, '/accounts/claude', { label: 'Play' })
@@ -656,6 +658,72 @@ export async function run(t) {
       'an account switch made in the window never brings its old report back, through reads of the server and a reconnect',
       seen.every((report) => report === null) && (await record())?.limitReported == null,
       JSON.stringify(seen)
+    )
+
+    // A tab its server's restart left stopped is restarted from its record:
+    // Play runs out as well, the server restarts, and the window moves the
+    // stopped tab back to Work. The move closes the report on the record as
+    // a live tab's move does.
+    rmSync(control('delay'))
+    await eventually(
+      async () => (await stored(chatTab.id))?.alive === true,
+      'the tab runs on Play again'
+    )
+    writeFileSync(control('out'), '')
+    await say(chatTab.id, 'a fourth question, Play out as well')
+    await eventually(
+      async () =>
+        (await record())?.limitReported?.scope === 'credits' &&
+        (await serverState(chatTab.id)) === 'ended',
+      'Play runs out and the CLI ends'
+    )
+    await world.restart(0)
+    await answerUsageHere()
+    await eventually(
+      async () => (await fleetState()) === 'connected',
+      'the window reconnects to the restarted server'
+    )
+    await eventually(async () => {
+      const stopped = await record()
+      return stopped?.running !== true && stopped?.limitReported?.scope === 'credits'
+    }, 'the restarted server keeps the stopped tab’s report on its record')
+    rmSync(control('out'))
+    const moveToWork = win
+      .locator(`[data-account-proposal="${work.id}"] [data-account-proposal-accept]`)
+      .first()
+    let refusedWork = null
+    const offeredWork = await settles(async () => {
+      refusedWork = await callMcp(mac.app, 'switchAccount', {
+        sessionId: key(chatTab.id),
+        account: 'Work'
+      }).then(
+        () => null,
+        (error) => String(error?.message ?? error)
+      )
+      return (await moveToWork.count()) === 1
+    })
+    assert.ok(offeredWork, `the stopped tab offers Work: ${refusedWork ?? 'no refusal'}`)
+    await moveToWork.click()
+    await eventually(
+      async () => (await record())?.claudeProfileId === work.id,
+      'the stopped tab restarts on Work from its record'
+    )
+    await eventually(async () => {
+      const tab = await stored(chatTab.id)
+      return tab?.claudeProfileId === work.id && tab.limitReported === null
+    }, 'the window applies its own move')
+    const after = []
+    for (let i = 0; i < 20; i++) {
+      if (i === 5)
+        await request(server, '/sessions/rename', { id: chatTab.id, name: 'Back on Work' })
+      const tab = await stored(chatTab.id)
+      after.push(tab ? tab.limitReported : 'the tab left the window')
+      await pause(100)
+    }
+    t.check(
+      'a tab its server’s restart left stopped, moved to another account by the window, carries no old report',
+      after.every((report) => report === null) && (await record())?.limitReported == null,
+      JSON.stringify({ after, record: (await record())?.limitReported ?? null })
     )
     assert.deepEqual(mac.errors, [])
   } finally {

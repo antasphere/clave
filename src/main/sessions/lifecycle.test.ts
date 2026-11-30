@@ -501,6 +501,51 @@ describe('a Resume of a running tab is refused on this Mac too (PRDCT-4193, roun
       'This session is not running and left no record to resume from.'
     )
   })
+  // PRDCT-5399: a tab its server's restart left stopped is restarted from its
+  // record. A move closes the limit report there, as a live tab's restart
+  // does; a Resume leaves the record's, which the spawn reads back.
+  it('a stopped record’s move closes its limit report, a Resume keeps it (PRDCT-5399)', async () => {
+    const id = `life-${++sequence}`
+    windows()
+    mocks.restartSpawn.mockReturnValue(null)
+    mocks.getSessionRecord.mockReturnValue({
+      id,
+      adapterId: 'claude-chat',
+      cwd: '/work/app',
+      folderName: 'app',
+      claudeMode: true,
+      antigravityMode: false,
+      codexMode: false,
+      piMode: false,
+      claudeAgentsMode: false,
+      dangerousMode: false,
+      claudeSessionId: 'conv-1',
+      claudeProfileId: 'work',
+      limitReported: { scope: 'credits' }
+    })
+    const last = (): PtySpawnOptions =>
+      (mocks.spawn.mock.calls.at(-1) as [string, PtySpawnOptions])[1]
+    spawned(id)
+    await restartSession(id, { onlyIfStopped: true })
+    expect(last().limitReported).toBeUndefined()
+    expect(last().adoptSessionId).toBe(id)
+    spawned(id)
+    await restartSession(id, { claudeProfileId: 'work', claudeProfileLabel: 'Work' })
+    expect(last().limitReported).toBeUndefined()
+    spawned(id)
+    await restartSession(id, { claudeProfileId: 'play', claudeProfileLabel: 'Play' })
+    expect(last().limitReported).toBeNull()
+    spawned(id)
+    await restartSession(id, {
+      adapterId: 'codex-chat',
+      model: 'gpt-5.5',
+      codexAccountId: 'c1'
+    })
+    expect(last().limitReported).toBeNull()
+    spawned(id)
+    await restartSession(id, { adapterId: 'pty' })
+    expect(last().limitReported).toBeNull()
+  })
   it('moves a stopped record to another provider the way a live tab moves (PRDCT-4300)', async () => {
     const id = `life-${++sequence}`
     windows()

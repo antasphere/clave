@@ -2082,7 +2082,16 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         id,
         (wireId) => local.sessionsChangeWork(wireId, wireChange),
         async (b, wireId) => {
-          const result = await b.api.sessions.changeWork(wireId, wireChange)
+          // A tab gone from its server answers its id alone, which the menu
+          // would show as data: said in words instead. The rule's refusals
+          // keep the server's own sentence.
+          const result = await b.api.sessions
+            .changeWork(wireId, wireChange)
+            .catch((error: unknown) => {
+              throw (error as { _tag?: unknown } | null)?._tag === 'SessionNotFound'
+                ? new Error('This tab is no longer on its server.')
+                : error
+            })
           refresh(owner)
           return {
             changed: result.changed.map((update) => ({

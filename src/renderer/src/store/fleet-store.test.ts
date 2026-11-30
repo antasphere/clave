@@ -785,6 +785,27 @@ describe('what a server tab’s record says, read at every snapshot (PRDCT-5399)
     }
   })
 
+  it('a Resume heard with no profile named, or made on a tab whose profile the window does not know, keeps the report', () => {
+    const owner = `resume-${serial}`
+    const id = resourceKey('session', owner, 'same')
+    fleet.applyFleetSnapshot(recordOf(owner, { limitReported: report }))
+    const setProfile = (launchProfileId: string | undefined): void =>
+      store.useSessionStore.setState((s) => ({
+        sessions: s.sessions.map((x) => (x.id === id ? { ...x, launchProfileId } : x))
+      }))
+    // Heard from the server or another window: the account alone, unchanged.
+    setProfile('chat:claude:x')
+    store.useSessionStore.getState().applySessionRestart(id, {})
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+    store.useSessionStore.getState().applySessionRestart(id, { launchProfileId: undefined })
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+    // The window's own Resume, its answer naming the profile of a tab whose
+    // profile this window never knew.
+    setProfile(undefined)
+    store.useSessionStore.getState().applySessionRestart(id, { launchProfileId: 'chat:claude:x' })
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+  })
+
   it('the plan: the record’s path as a file of that server, and a record naming none leaves the window’s', () => {
     const owner = `plan-${serial}`
     fleet.applyFleetSnapshot(recordOf(owner, {}))
