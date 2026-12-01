@@ -189,9 +189,8 @@ export function setupSpawnFlags(
   // rung, judged against this Mac's profiles, never travels to it (#423,
   // PRDCT-5505). The model picked still does.
   const profile =
-    !toServer &&
-    ((launchProfileId && profilesFor(setup.kind).find((p) => p.id === launchProfileId)) ||
-      selectedLaunchProfile(setup.kind, workspaceId))
+    (launchProfileId && profilesFor(setup.kind).find((p) => p.id === launchProfileId)) ||
+    selectedLaunchProfile(setup.kind, workspaceId)
   const rung =
     toServer || setup.dangerousMode || (profile && profileSetsPermissions(profile))
       ? undefined

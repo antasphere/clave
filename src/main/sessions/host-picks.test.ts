@@ -120,6 +120,10 @@ describe('a model picked in a composer is the next chat’s default once the ses
       'claude-chat',
       'claude-fable-5-1'
     )
+    const d = chat()
+    await d.host.write(d.id, { type: 'set_model', model: 'claude-haiku-4-5' })
+    d.say(meta('claude-haiku-4-5-20251001'))
+    expect(mocks.rememberChatModel).toHaveBeenLastCalledWith('claude-chat', 'claude-haiku-4-5')
   })
 
   it('is not remembered when the provider refuses it, even if its name comes back later', async () => {
@@ -188,19 +192,27 @@ describe('a model picked in a composer is the next chat’s default once the ses
     expect(mocks.rememberChatModel).not.toHaveBeenCalled()
   })
 
-  it('is not remembered when the session ends before it says it', async () => {
+  it('is not remembered when the session ends before it says it, even by the process a restart brings', async () => {
+    // The manager stops listening to a process that exited; a restart binds
+    // the next one, whose first words must not answer a pick the ended one
+    // never took (the lane's verifier, round 1, F2).
+    const end = (c: ReturnType<typeof chat>): void =>
+      (
+        c.adapter as unknown as {
+          emitter(h: { id: string }): { emit(e: string, v: unknown): void }
+        }
+      )
+        .emitter({ id: c.id })
+        .emit('exit', 0)
     const c = chat()
     await c.host.write(c.id, { type: 'set_model', model: 'claude-opus-5-5' })
-    c.adapter.inject(c.id, {
-      kind: 'event',
-      event: { type: 'state_change', state: 'ended' }
-    } as never)
-    // The process's exit, as the manager hears it.
-    ;(c.adapter as unknown as { emitter(h: { id: string }): { emit(e: string, v: unknown): void } })
-      .emitter({ id: c.id })
-      .emit('exit', 0)
+    await c.host.write(c.id, { type: 'set_effort', effort: 'high' })
+    end(c)
+    await c.manager.attach(c.id)
     c.say(meta('claude-opus-5-5'))
+    c.say(effort('high'))
     expect(mocks.rememberChatModel).not.toHaveBeenCalled()
+    expect(mocks.rememberChatEffort).not.toHaveBeenCalled()
   })
 
   it('back to the provider’s default forgets the remembered model once the session answers', async () => {
@@ -226,6 +238,12 @@ describe('a model picked in a composer is the next chat’s default once the ses
     const pi = chat('pi-chat', 'pi')
     await pi.host.write(pi.id, { type: 'set_model', model: 'anthropic/claude-opus-5-5' })
     pi.say(meta('anthropic/claude-opus-5-5'))
+    const opencode = chat('opencode-chat', 'opencode')
+    await opencode.host.write(opencode.id, {
+      type: 'set_model',
+      model: 'anthropic/claude-opus-5-5'
+    })
+    opencode.say(meta('anthropic/claude-opus-5-5'))
     expect(mocks.rememberChatModel).not.toHaveBeenCalled()
   })
 })

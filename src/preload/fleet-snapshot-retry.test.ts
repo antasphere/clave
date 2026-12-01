@@ -250,3 +250,138 @@ describe('a read of a server that fails is read again by itself (PRDCT-5504, #42
     await h.api.fleetDisconnect('a')
   })
 })
+
+/** A server whose every read of its tabs waits until the test settles it,
+ *  one by one, so the reads can cross in any order (the lane's verifier,
+ *  round 1, F1). */
+function handServer(): {
+  api: ElectronAPI
+  snapshots: FleetSnapshot[]
+  reads: { resolve(): void; reject(): void }[]
+  open: () => void
+} {
+  let enabled = true
+  let onPushStatus: ((state: string, detail: Record<string, unknown>) => void) | null = null
+  const reads: { resolve(): void; reject(): void }[] = []
+  const snapshots: FleetSnapshot[] = []
+  const b = {
+    api: {
+      dispose: async () => {},
+      sessions: {
+        list: () =>
+          new Promise<Session[]>((resolve, reject) => {
+            reads.push({
+              resolve: () => resolve([tab]),
+              reject: () => reject(new Error('The read timed out.'))
+            })
+          }),
+        listAdoptable: async () => []
+      },
+      sidebar: {
+        getLayout: async () => ({
+          windowKey: 'server',
+          revision: 0,
+          groups: [],
+          displayOrder: ['phone-tab']
+        })
+      },
+      requests: { watch: () => () => {} }
+    },
+    push: {
+      status: 'open',
+      connect: () => undefined,
+      close: () => undefined,
+      probe: () => undefined,
+      whenOpen: async () => {},
+      onStatus: (callback: typeof onPushStatus) => {
+        onPushStatus = callback
+        return () => {
+          onPushStatus = null
+        }
+      },
+      onEvent: () => () => {},
+      onRequest: () => () => {}
+    }
+  } as unknown as Backing
+  const api = createFleetDesktop({} as ElectronAPI, {
+    invoke: async (channel) => {
+      if (channel === 'server:fleet:list')
+        return [{ id: 'a', name: 'A', url: 'http://owner-a', enabled }]
+      if (channel === 'server:fleet:disconnect') {
+        enabled = false
+        return
+      }
+      return { url: 'http://owner-a', token: 'test-only' }
+    },
+    connect: async () => b,
+    changed: () => () => {}
+  })
+  api.onFleetSnapshot((snapshot) => snapshots.push(snapshot))
+  return { api, snapshots, reads, open: () => onPushStatus?.('open', {}) }
+}
+
+describe('a read that a newer one replaced is never tried again (PRDCT-5504, round 1)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('when the newer read lands first and the older fails after it', async () => {
+    const h = handServer()
+    await h.api.fleetList()
+    await flush()
+    expect(h.reads).toHaveLength(1)
+    // The connection is replaced while the first read is out: its welcome reads anew.
+    h.open()
+    await flush()
+    expect(h.reads).toHaveLength(2)
+    h.reads[1].resolve()
+    await flush()
+    expect(h.snapshots).toHaveLength(1)
+    h.reads[0].reject()
+    await flush()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flush()
+    expect(h.reads).toHaveLength(2)
+    await h.api.fleetDisconnect('a')
+  })
+
+  it('when the older fails while the newer is still out', async () => {
+    const h = handServer()
+    await h.api.fleetList()
+    await flush()
+    h.open()
+    await flush()
+    expect(h.reads).toHaveLength(2)
+    h.reads[0].reject()
+    await flush()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flush()
+    expect(h.reads).toHaveLength(2)
+    h.reads[1].resolve()
+    await flush()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flush()
+    expect(h.reads).toHaveLength(2)
+    expect(h.snapshots).toHaveLength(1)
+    await h.api.fleetDisconnect('a')
+  })
+
+  it('a read asked for after a disconnect leaves no timer behind', async () => {
+    const h = handServer()
+    await h.api.fleetList()
+    await flush()
+    h.reads[0].resolve()
+    await flush()
+    await h.api.fleetDisconnect('a')
+    await flush()
+    const timers = vi.getTimerCount()
+    await h.api.fleetSnapshot('a').catch(() => undefined)
+    await flush()
+    expect(vi.getTimerCount()).toBe(timers)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(h.reads).toHaveLength(1)
+  })
+})
