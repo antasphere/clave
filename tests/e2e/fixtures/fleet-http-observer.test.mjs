@@ -147,3 +147,47 @@ describe('file endpoint completion', () => {
     expect(missing).toEqual([])
   })
 })
+
+describe('refused requests', () => {
+  it('answers a matching request 503 without reaching the daemon, until stopped', async () => {
+    const reached = []
+    const server = createServer((request, response) => {
+      reached.push(`${request.method} ${new URL(request.url, 'http://daemon').pathname}`)
+      request.resume()
+      response.writeHead(200)
+      response.end('ok')
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const observer = await observeDaemon(`http://127.0.0.1:${server.address().port}`)
+    const status = async (route, init) => {
+      const response = await fetch(observer.url + route, init)
+      await response.text()
+      return response.status
+    }
+    try {
+      const refusal = observer.refuseRequests(
+        (method, pathname) => method === 'GET' && pathname === '/sessions'
+      )
+      expect(await status('/sessions?window=one')).toBe(503)
+      expect(await status('/sessions')).toBe(503)
+      expect(await status('/sessions/records')).toBe(200)
+      expect(await status('/sessions', { method: 'POST', body: '{}' })).toBe(200)
+      expect(refusal.count).toBe(2)
+      expect(reached).toEqual(['GET /sessions/records', 'POST /sessions'])
+      refusal.stop()
+      expect(await status('/sessions')).toBe(200)
+      expect(refusal.count).toBe(2)
+      expect(reached).toEqual(['GET /sessions/records', 'POST /sessions', 'GET /sessions'])
+      expect(observer.entries).toEqual([
+        { method: 'GET', path: '/sessions', status: 503 },
+        { method: 'GET', path: '/sessions', status: 503 },
+        { method: 'GET', path: '/sessions/records', status: 200 },
+        { method: 'POST', path: '/sessions', status: 200 },
+        { method: 'GET', path: '/sessions', status: 200 }
+      ])
+    } finally {
+      await observer.close()
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+})

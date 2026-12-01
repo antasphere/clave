@@ -25,8 +25,22 @@ export async function observeDaemon(url) {
   const holds = []
   const takeHold = (kind, incoming, pathname) =>
     holds.find((hold) => hold.kind === kind && !hold.taken && hold.match(incoming.method, pathname))
+  // Refusals (PRDCT-5504): a spec may answer every request matching
+  // `match(method, pathname)` with a 503 of the observer's own, the daemon
+  // never seeing it, until the refusal is stopped: a server that stays
+  // reachable while one of its routes fails. The record keeps each one.
+  const refusals = new Set()
   const server = createServer((incoming, outgoing) => {
     const target = new URL(incoming.url, url)
+    const refusal = [...refusals].find((r) => r.match(incoming.method, target.pathname))
+    if (refusal) {
+      refusal.count++
+      entries.push({ method: incoming.method, path: target.pathname, status: 503 })
+      incoming.resume()
+      outgoing.writeHead(503, { 'content-type': 'text/plain' })
+      outgoing.end('refused by the observer')
+      return
+    }
     const forward = () => {
       const upstream = request(
         target,
@@ -140,6 +154,20 @@ export async function observeDaemon(url) {
     holdRequest: (match) => hold('request', match),
     /** Park the daemon's reply to the next request matching `match` before the Mac sees it. */
     holdReply: (match) => hold('reply', match),
+    /** Answer every request matching `match(method, pathname)` with a 503,
+     *  never forwarded, until `stop()`; `count` is how many were refused. */
+    refuseRequests(match) {
+      const refusal = { match, count: 0 }
+      refusals.add(refusal)
+      return {
+        stop() {
+          refusals.delete(refusal)
+        },
+        get count() {
+          return refusal.count
+        }
+      }
+    },
     async close() {
       const closed = new Promise((resolve) => server.close(resolve))
       server.closeAllConnections()
