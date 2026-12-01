@@ -20,6 +20,7 @@ import { launchModeFields } from '../../shared/runtime-choices'
 import { readChatHistory } from '../../shared/history-read'
 import { ownSessionRef } from '../../shared/own-session-ref'
 import { afterSpawn, withWarnings } from '../../shared/open-after-spawn'
+import { layoutRowIds } from '@clave/contract/sidebar/ops'
 import {
   type TargetHost,
   checkpointCapture,
@@ -579,6 +580,26 @@ async function openSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
       groupId: target?.group.id ?? null
     })
   )
+  let landed = placed ? (target?.group.id ?? null) : null
+  // Opened nested, the tab lands right after its caller, inside the caller's
+  // group when it has one, as a nesting by drag places it (PRDCT-4997): at the
+  // top of the sidebar it would come out of that group as a row of its own
+  // each time the group folds (PRDCT-5484). A group the call names wins; a
+  // caller this window's layout does not show leaves the tab where it is.
+  const caller = ctx.callerSessionId
+  if (placed && !target && p.attachToParent === true && caller) {
+    await afterSpawn(warnings, 'nest', async () => {
+      const layout = await ctx.api.sidebar.getLayout(spawnKey)
+      if (!layoutRowIds(layout).includes(caller)) return
+      const moved = await ctx.api.sidebar.moveItems({
+        windowKey: spawnKey,
+        itemIds: [info.id],
+        targetId: caller,
+        position: 'after'
+      })
+      landed = moved.groups.find((g) => g.sessionIds.includes(info.id))?.id ?? null
+    })
+  }
   // With no window to mount a pane, nothing would ever start the process.
   if (!ctx.shell.windowByKey(spawnKey)) {
     await afterSpawn(warnings, 'size', () =>
@@ -610,10 +631,7 @@ async function openSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
       // observability only
     }
   }
-  return withWarnings(
-    { sessionId: info.id, groupId: placed ? (target?.group.id ?? null) : null },
-    warnings
-  )
+  return withWarnings({ sessionId: info.id, groupId: landed }, warnings)
 }
 
 // ── Launching a pinned group ──

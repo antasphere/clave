@@ -287,6 +287,16 @@ describe('what the server says and what moves with a tab', () => {
     expect(useSessionStore.getState().sidebarUndoStack).toBe(mine)
   })
 
+  it('puts a parent in a new group with the tabs nested under it (PRDCT-5484)', () => {
+    // « Group » on a selected tab: left at the top level, its nested tab would
+    // come out of the new group as a row of its own each time it folds.
+    const groupId = useSessionStore.getState().createGroup(['loose'], 'Lane')
+    const state = useSessionStore.getState()
+    expect(state.groups.find((g) => g.id === groupId)?.sessionIds).toEqual(['loose', 'loose-child'])
+    expect(state.displayOrder).toEqual(['g', 'other', groupId])
+    expect(calls).toEqual([])
+  })
+
   it('moves a parent with the tabs nested under it', () => {
     useSessionStore.getState().moveItems(['loose'], 'lead', 'after')
     expect(useSessionStore.getState().groups.find((g) => g.id === 'g')?.sessionIds).toEqual([

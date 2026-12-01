@@ -5,6 +5,7 @@ import type { Session } from '@clave/contract/sessions'
 import type { ProviderConnectionView } from '@clave/contract/settings/connections'
 import type { SessionRecord } from '../sessions/adapters/pty-backend'
 import type { PinnedBlueprint } from '../../shared/pinned-blueprint'
+import { moveLayoutItems, type MovePosition } from '@clave/contract/sidebar/ops'
 import {
   NOT_SERVED,
   type ServedContext,
@@ -108,6 +109,30 @@ function setup(partial: Partial<World> = {}): Harness {
       w.layouts.find((l) => l.windowKey === key) ?? layout(key, []),
     'sidebar.listLayouts': () => w.layouts,
     'sidebar.placeSession': () => undefined,
+    // The server's own move over the window's layout, so a placement can be
+    // read back from where the rows end up.
+    'sidebar.moveItems': (i: {
+      windowKey: string
+      itemIds: string[]
+      targetId: string | null
+      position: MovePosition
+    }) => {
+      const at = w.layouts.findIndex((l) => l.windowKey === i.windowKey)
+      const current = at >= 0 ? w.layouts[at] : layout(i.windowKey, [])
+      const next = moveLayoutItems(
+        {
+          groups: current.groups.map((g) => ({ ...g, sessionIds: [...g.sessionIds] })),
+          displayOrder: [...current.displayOrder]
+        },
+        i.itemIds,
+        i.targetId,
+        i.position
+      )
+      const moved: LayoutSnapshot = next ? { ...current, ...next } : current
+      if (at >= 0) w.layouts[at] = moved
+      else w.layouts.push(moved)
+      return moved
+    },
     'sidebar.createGroup': (i: { group: Partial<SidebarGroup> }) => ({
       group: group('g-new', i.group as Partial<SidebarGroup>)
     }),
@@ -1138,7 +1163,9 @@ describe('opening a session', () => {
       model: 'opus',
       chat: true
     })
-    expect(out).toEqual({ sessionId: 'new-1', groupId: null })
+    // Opened nested, it lands right after its caller, in the caller's group,
+    // and the answer says the group it landed in (PRDCT-5484).
+    expect(out).toEqual({ sessionId: 'new-1', groupId: 'g1' })
     expect(h.argsOf('sessions.start')).toEqual([
       {
         cwd: '/proj',
@@ -1166,6 +1193,10 @@ describe('opening a session', () => {
     expect(h.argsOf('sidebar.placeSession')).toEqual([
       { windowKey: 'wA', sessionId: 'new-1', groupId: null }
     ])
+    expect(h.argsOf('sidebar.moveItems')).toEqual([
+      { windowKey: 'wA', itemIds: ['new-1'], targetId: 'caller', position: 'after' }
+    ])
+    expect(h.w.layouts[0].groups[0].sessionIds).toEqual(['caller', 'new-1'])
     expect(h.argsOf('setParent')).toEqual([['new-1', 'caller']])
     expect(h.argsOf('captureTabSpawn')).toEqual([
       expect.objectContaining({
@@ -1177,6 +1208,41 @@ describe('opening a session', () => {
     ])
     // A window is live: the pane starts the process at its real size.
     expect(h.argsOf('sessions.resize')).toEqual([])
+  })
+  it('puts a tab opened nested beside its caller only: never one opened apart, never past a group named', async () => {
+    // A tab opened apart stays where it was placed: the first row.
+    const apart = setup(world())
+    expect(await run(apart, 'openSession', { cwd: '/proj', mode: 'terminal' })).toEqual({
+      sessionId: 'new-1',
+      groupId: null
+    })
+    expect(apart.argsOf('sidebar.moveItems')).toEqual([])
+    // A group the call names wins over the caller's.
+    const named = setup(world())
+    expect(
+      await run(named, 'openSession', {
+        cwd: '/proj',
+        mode: 'terminal',
+        attachToParent: true,
+        groupId: 'g2'
+      })
+    ).toEqual({ sessionId: 'new-1', groupId: 'g2' })
+    expect(named.argsOf('sidebar.moveItems')).toEqual([])
+    // A caller this window's layout does not show: the tab stays where it is.
+    const unshown = setup({ ...world(), layouts: [layout('wA', [group('g1')])] })
+    expect(
+      await run(unshown, 'openSession', { cwd: '/proj', mode: 'terminal', attachToParent: true })
+    ).toEqual({ sessionId: 'new-1', groupId: null })
+    expect(unshown.argsOf('sidebar.moveItems')).toEqual([])
+    // A caller at the top level: right after it, at the top level.
+    const loose = setup({
+      ...world(),
+      layouts: [{ ...layout('wA', []), displayOrder: ['other', 'caller', 'last'] }]
+    })
+    expect(
+      await run(loose, 'openSession', { cwd: '/proj', mode: 'terminal', attachToParent: true })
+    ).toEqual({ sessionId: 'new-1', groupId: null })
+    expect(loose.w.layouts[0].displayOrder).toEqual(['other', 'caller', 'new-1', 'last'])
   })
   it("opens a chat on the workspace's own chat profile, the one the launcher would", async () => {
     // The caller sits in ws1, whose Codex chats run on the person's yolo

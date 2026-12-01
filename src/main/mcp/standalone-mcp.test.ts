@@ -2463,6 +2463,7 @@ describe('clave_attach_session on the server (PRDCT-4997)', () => {
     links: Map<string, string>
     published: unknown[]
     sidebar: SidebarLayouts
+    directory: string
   }> {
     const links = new Map<string, string>([['helper', 'old']])
     const published: unknown[] = []
@@ -2498,7 +2499,7 @@ describe('clave_attach_session on the server (PRDCT-4997)', () => {
       f.sidebar.placeSession(SERVER_LAYOUT_KEY, id, null)
     }
     f.sessions.set('far', tab('far', { windowKey: 'elsewhere' }))
-    return { client: f.client, links, published, sidebar: f.sidebar }
+    return { client: f.client, links, published, sidebar: f.sidebar, directory: f.directory }
   }
 
   it('nests a tab, tells the windows, and places it with its nested tabs after the parent', async () => {
@@ -2567,6 +2568,59 @@ describe('clave_attach_session on the server (PRDCT-4997)', () => {
     ).toContain('Unknown session "ghost".')
     expect(links.has('old')).toBe(false)
     expect(published).toEqual([])
+  })
+
+  it('moves a tab into a group with the tabs nested under it (PRDCT-5484)', async () => {
+    // Left at the top level, the helper would come out of the group as a row
+    // of its own each time the group folds.
+    const { client, sidebar } = await nestFixture()
+    const { groupId } = payload(
+      await client.callTool({ name: 'clave_create_group', arguments: { name: 'Lane' } })
+    ) as { groupId: string }
+    payload(
+      await client.callTool({
+        name: 'clave_move_session',
+        arguments: { sessionId: 'old', groupId }
+      })
+    )
+    const layout = sidebar.get(SERVER_LAYOUT_KEY)
+    expect(layout.groups.find((g) => g.id === groupId)?.sessionIds).toEqual(['old', 'helper'])
+    expect(layout.displayOrder).not.toContain('helper')
+  })
+
+  it('opens a nested tab right after its caller, in the caller’s group (PRDCT-5484)', async () => {
+    const { client, sidebar, directory } = await nestFixture()
+    const { groupId } = payload(
+      await client.callTool({ name: 'clave_create_group', arguments: { name: 'Wave' } })
+    ) as { groupId: string }
+    sidebar.placeSession(SERVER_LAYOUT_KEY, 'caller', null)
+    payload(
+      await client.callTool({
+        name: 'clave_move_session',
+        arguments: { sessionId: 'mine', groupId }
+      })
+    )
+    const nested = payload(
+      await client.callTool({
+        name: 'clave_open_session',
+        arguments: { cwd: directory, mode: 'codex', attachToParent: true }
+      })
+    ) as { sessionId: string; groupId: string | null }
+    expect(nested.groupId).toBe(groupId)
+    const apart = payload(
+      await client.callTool({
+        name: 'clave_open_session',
+        arguments: { cwd: directory, mode: 'codex' }
+      })
+    ) as { sessionId: string; groupId: string | null }
+    // Opened apart, a tab keeps the first row of the sidebar.
+    expect(apart.groupId).toBeNull()
+    const layout = sidebar.get(SERVER_LAYOUT_KEY)
+    expect(layout.groups.find((g) => g.id === groupId)?.sessionIds).toEqual([
+      'caller',
+      nested.sessionId
+    ])
+    expect(layout.displayOrder[0]).toBe(apart.sessionId)
   })
 
   it('lists where each tab is nested, apart from who opened it', async () => {

@@ -26,7 +26,13 @@ import {
 } from './exchange-capture'
 import { exchangeCaptureRefusal } from '../../../shared/agent-launch'
 import { closeTab } from './close-tab'
-import { useSessionStore, fileTabDedupKey, inActiveWorkspace } from '../store/session-store'
+import {
+  useSessionStore,
+  fileTabDedupKey,
+  getDisplayOrder,
+  inActiveWorkspace
+} from '../store/session-store'
+import { layoutRowIds } from '@clave/contract/sidebar/ops'
 import type {
   GroupTerminalConfig,
   GroupViewConfig,
@@ -735,15 +741,28 @@ export async function openSessionProgrammatically(payload: {
     await afterSpawn(warnings, 'name', () =>
       useSessionStore.getState().renameSession(info.id, payload.name!)
     )
-  // An agent that asked for a group gets one; one that didn't is left where
-  // addSession put it — the sidebar's first row, top level. (There used to be
-  // a pull-back here: addSession nested a new tab into whatever group held the
-  // user's selection, which an agent spawn must never inherit. addSession does
-  // not nest at all now, so there is nothing to undo.)
+  // An agent that asked for a group gets one; a tab opened nested goes beside
+  // its caller (below); any other is left where addSession put it — the
+  // sidebar's first row, top level. (There used to be a pull-back here:
+  // addSession nested a new tab into whatever group held the user's
+  // selection, which an agent spawn must never inherit. addSession does not
+  // nest at all now, so there is nothing to undo.)
   if (targetGroup) {
     await afterSpawn(warnings, 'group', () =>
       useSessionStore.getState().moveItems([info.id], targetGroup.id, 'inside')
     )
+  } else if (spawnedBy) {
+    // Opened nested, the tab lands right after its caller, inside the
+    // caller's group when it has one, as a nesting by drag places it
+    // (PRDCT-4997): at the top of the sidebar it would come out of that
+    // group as a row of its own each time the group folds (PRDCT-5484). A
+    // caller this window does not show leaves the tab where addSession put
+    // it, and no undo step is left: the person did not make this move.
+    await afterSpawn(warnings, 'nest', () => {
+      const now = useSessionStore.getState()
+      const rows = layoutRowIds({ groups: now.groups, displayOrder: getDisplayOrder(now) })
+      if (rows.includes(spawnedBy)) now.moveItems([info.id], spawnedBy, 'after', { undo: false })
+    })
   }
 
   // Agent-delegation spawns are transport events (PRDCT-1568): record them

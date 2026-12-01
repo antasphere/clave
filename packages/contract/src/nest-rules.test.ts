@@ -5,6 +5,7 @@ import {
   nestRefusal,
   NestRefusal,
   NestSessionUnknown,
+  withNested,
   type NestRecord
 } from './nest-rules'
 
@@ -186,5 +187,34 @@ describe('the tabs shown under a tab', () => {
     ]
     expect(nestedUnder(all, ID.lead)).toEqual([ID.old])
     expect(nestedUnder(all, ID.page)).toEqual([])
+  })
+})
+
+describe('what moves with a tab (PRDCT-5484)', () => {
+  it('follows each id with the tabs nested under it, every id once, in the order asked', () => {
+    const all = [
+      tab(ID.older, { under: ID.old }),
+      tab(ID.lead),
+      tab(ID.old, { under: ID.lead }),
+      tab(ID.page, { under: ID.other }),
+      tab(ID.other)
+    ]
+    expect(withNested(all, [ID.lead])).toEqual([ID.lead, ID.old, ID.older])
+    expect(withNested(all, [ID.other, ID.lead])).toEqual([
+      ID.other,
+      ID.page,
+      ID.lead,
+      ID.old,
+      ID.older
+    ])
+    // A nested tab asked for itself, then its parent: once, where it was asked.
+    expect(withNested(all, [ID.old, ID.lead])).toEqual([ID.old, ID.older, ID.lead])
+    // A group, a file tab or an id nobody knows moves alone.
+    expect(withNested(all, ['group-1'])).toEqual(['group-1'])
+  })
+
+  it('reads a loop as nothing more than once', () => {
+    const all = [tab(ID.lead, { under: ID.old }), tab(ID.old, { under: ID.lead })]
+    expect(withNested(all, [ID.lead])).toEqual([ID.lead, ID.old])
   })
 })

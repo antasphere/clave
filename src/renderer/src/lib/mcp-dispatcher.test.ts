@@ -129,6 +129,50 @@ afterEach(() => {
 const spawned = (): Record<string, unknown> => spawnSession.mock.calls.at(-1)![1]
 
 describe('clave_open_session on the window road', () => {
+  it('opens a nested tab right after its caller, in the caller’s group, with no undo step (PRDCT-5484)', async () => {
+    // At the top of the sidebar it would come out of the caller's group as a
+    // row of its own each time the group folds.
+    useSessionStore.setState({
+      sessions: [
+        { id: 'caller', cwd: '/repo', sessionType: 'local' } as never,
+        { id: 'mate', cwd: '/repo', sessionType: 'local' } as never
+      ],
+      groups: [
+        {
+          id: 'g',
+          name: 'Wave',
+          sessionIds: ['caller', 'mate'],
+          terminals: [],
+          collapsed: false,
+          cwd: null
+        } as never
+      ],
+      displayOrder: ['g'],
+      sidebarUndoStack: []
+    })
+    try {
+      const nested = await openSessionProgrammatically({
+        cwd: '/repo',
+        mode: 'codex',
+        callerSessionId: 'caller',
+        attachToParent: true
+      })
+      expect(nested).toMatchObject({ sessionId: 'tab-1', groupId: 'g' })
+      expect(useSessionStore.getState().groups[0].sessionIds).toEqual(['caller', 'tab-1', 'mate'])
+      expect(useSessionStore.getState().displayOrder).toEqual(['g'])
+      expect(useSessionStore.getState().sidebarUndoStack).toEqual([])
+      // Opened apart, a tab keeps the first row of the sidebar.
+      const apart = await openSessionProgrammatically({
+        cwd: '/repo',
+        mode: 'codex',
+        callerSessionId: 'caller'
+      })
+      expect(apart).toMatchObject({ sessionId: 'tab-2', groupId: null })
+      expect(useSessionStore.getState().displayOrder).toEqual(['tab-2', 'g'])
+    } finally {
+      useSessionStore.setState({ displayOrder: [], sidebarUndoStack: [] })
+    }
+  })
   it('uses a legacy background caller workspace on the fleet window road', async () => {
     useWorkspaceStore.setState({
       activeWorkspaceId: 'other',

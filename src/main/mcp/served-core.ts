@@ -11,6 +11,8 @@ import type { HarnessId, HarnessSettingsById, InteractionMode } from '../../shar
 import { workspaceForPath } from '../../shared/workspace-types'
 import type { ClaveApiClient } from '@clave/client'
 import type { LayoutSnapshot, SidebarGroup } from '@clave/contract/sidebar'
+import { layoutRowIds } from '@clave/contract/sidebar/ops'
+import type { NestRecord } from '@clave/contract/nest-rules'
 import type { Session } from '@clave/contract/sessions'
 import type { SessionRecord } from '../sessions/adapters/pty-backend'
 import type {
@@ -337,6 +339,16 @@ export async function allLayouts(ctx: Ctx, routedKey: string): Promise<LayoutSna
     ctx.api.sidebar.listLayouts()
   ])
   return [routed, ...rest.filter((l) => l.windowKey !== routedKey)]
+}
+
+/** The rows of one window's layout as the nesting rule reads them, each with
+ *  the link its record keeps: what a tab moved in that layout takes along
+ *  (`withNested`), never a tab that another window holds (PRDCT-5484). */
+export function layoutNestRecords(ctx: Ctx, layout: LayoutSnapshot): NestRecord[] {
+  return layoutRowIds(layout).map((id) => ({
+    id,
+    under: ctx.shell.record(id)?.spawnedBy ?? null
+  }))
 }
 
 export function groupOptions(ctx: Ctx): GroupRefOptions {
