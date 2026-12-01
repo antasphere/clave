@@ -30,6 +30,8 @@ const mocks = vi.hoisted(() => {
       setSessionClaudeSessionId: vi.fn(),
       setSessionCodexThreadId: vi.fn(),
       setSessionRuntime: vi.fn(),
+      setSessionLimitReported: vi.fn(() => true),
+      setSessionPlanFile: vi.fn(() => true),
       getSessionRecord: vi.fn(() => null),
       tmuxNameOf: vi.fn(() => null),
       waitForTmuxSessionGone: vi.fn(async () => undefined),
@@ -1227,5 +1229,121 @@ describe('a chat tab starts with its writing style, and keeps it (PRDCT-5166)', 
       expect(plain).not.toContain('--append-system-prompt')
       expect(recorded()).not.toHaveProperty('writingStyle')
     })
+  })
+})
+
+// PRDCT-5399: the limit report still open on a chat tab lives on its record,
+// so a window away when it was told reads it there. A restore brings it back
+// and arms it again; a restart carries it only when it keeps the account and
+// the adapter, since a move closes it in the window at once and a record
+// that kept it would put the pill back at the window's next read.
+describe('the open limit report on a chat tab’s record (PRDCT-5399)', () => {
+  const report = { scope: 'shared', resetsAt: 9_000 } as const
+  const served = {
+    type: 'provider_event',
+    provider: 'claude',
+    payload: { type: 'assistant', message: { model: 'claude-opus-5-5', content: [] } }
+  }
+  const recordWith = (fields: Record<string, unknown>): void => {
+    mocks.backend.getSessionRecord.mockImplementation(((id: string) =>
+      id === TAB ? { id: TAB, adapterId: 'claude-chat', ...fields } : null) as never)
+  }
+  const listen = (id: string): ((event: unknown) => void) => {
+    ptyManager.attachListeners(
+      id,
+      () => undefined,
+      () => undefined
+    )
+    return (event) => mocks.streams.get(id)?.({ kind: 'event', event })
+  }
+
+  it('a restore brings the record’s report back and arms it: the first turn served closes it', async () => {
+    recordWith({ limitReported: report })
+    const cleared: string[] = []
+    const stop = ptyManager.onLimitCleared((id) => cleared.push(id))
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'claude-chat',
+      adoptSessionId: TAB,
+      resumeSessionId: CONVERSATION
+    })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: TAB, limitReported: report })
+    )
+    listen(TAB)(served)
+    stop()
+    expect(cleared).toEqual([TAB])
+    expect(mocks.backend.setSessionLimitReported).toHaveBeenCalledWith(TAB, null)
+  })
+
+  it('a fresh tab starts with none, and a restore of a record with none brings none', async () => {
+    const fresh = await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ limitReported: expect.anything() })
+    )
+    await ptyManager.kill(fresh.id, true)
+    recordWith({})
+    const cleared: string[] = []
+    const stop = ptyManager.onLimitCleared((id) => cleared.push(id))
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', adoptSessionId: TAB })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ limitReported: expect.anything() })
+    )
+    listen(TAB)(served)
+    stop()
+    expect(cleared).toEqual([])
+  })
+
+  it('a restart on the same account carries the record’s report; a move to another account or adapter closes it', async () => {
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'claude-chat',
+      adoptSessionId: TAB,
+      claudeProfileId: 'work',
+      claudeProfileLabel: 'Work'
+    })
+    recordWith({ limitReported: report, claudeProfileId: 'work' })
+    expect(ptyManager.restartSpawn(TAB, {})?.options.limitReported).toEqual(report)
+    expect(
+      ptyManager.restartSpawn(TAB, { claudeProfileId: 'work', claudeProfileLabel: 'Work' })?.options
+        .limitReported
+    ).toEqual(report)
+    expect(
+      ptyManager.restartSpawn(TAB, { claudeProfileId: 'play', claudeProfileLabel: 'Play' })?.options
+        .limitReported
+    ).toBeNull()
+    expect(
+      ptyManager.restartSpawn(TAB, {
+        adapterId: 'codex-chat',
+        model: 'gpt-5.5',
+        codexAccountId: 'c1',
+        codexAccountLabel: 'Codex 1'
+      })?.options.limitReported
+    ).toBeNull()
+    expect(ptyManager.restartSpawn(TAB, { adapterId: 'pty' })?.options.limitReported).toBeNull()
+    // A record with none carries none, whatever the spawn's own options held.
+    recordWith({ claudeProfileId: 'work' })
+    expect(ptyManager.restartSpawn(TAB, {})?.options.limitReported).toBeUndefined()
+  })
+
+  it('the spawn a move made writes no report, though the record it replaces had one', async () => {
+    recordWith({ limitReported: report })
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'claude-chat',
+      adoptSessionId: TAB,
+      limitReported: null
+    })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ limitReported: expect.anything() })
+    )
+    // And a restart's carried one wins over the record's.
+    const carried = { scope: { family: 'Fable' } }
+    await ptyManager.kill(TAB, true)
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'claude-chat',
+      adoptSessionId: TAB,
+      limitReported: carried
+    })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limitReported: carried })
+    )
   })
 })

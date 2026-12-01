@@ -64,6 +64,25 @@ describe('the typed workspace files calls', () => {
     expect(await api.workspaceFiles.image(join(root, 'none.png'))).toBeNull()
   })
 
+  // PRDCT-5399: a window back from a dropped connection asks each watched
+  // file's revision, and reads again only a file whose revision moved.
+  it('answers a watched file’s revision over the wire, null for one nobody watches', async () => {
+    const file = join(root, 'r.clave')
+    writeFileSync(file, JSON.stringify({ name: 'R', cwd: '.', sessions: [], terminals: [] }))
+    expect(await api.workspaceFiles.revision(file)).toBeNull()
+    await api.workspaceFiles.watch(file, 'fleet:window')
+    const first = await api.workspaceFiles.revision(file)
+    expect(first).toMatch(/^[0-9a-f]{64}$/)
+    writeFileSync(file, JSON.stringify({ name: 'R2', cwd: '.', sessions: [], terminals: [] }))
+    const second = await api.workspaceFiles.revision(file)
+    expect(second).toMatch(/^[0-9a-f]{64}$/)
+    expect(second).not.toBe(first)
+    rmSync(file)
+    expect(await api.workspaceFiles.revision(file)).toBe('missing')
+    await api.workspaceFiles.unwatch(file, 'fleet:window')
+    expect(await api.workspaceFiles.revision(file)).toBeNull()
+  })
+
   it('carries the exclude list whole: empty means exclude nothing, one name is one name', async () => {
     // The lists travel as one JSON-encoded parameter each: an empty list
     // would be no key at all with repeated keys, and one name would read as

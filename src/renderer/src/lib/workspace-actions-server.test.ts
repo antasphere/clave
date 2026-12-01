@@ -27,6 +27,10 @@ const switches: unknown[] = []
 const registryWrites: unknown[] = []
 let heardWorkspaces: ((u: { serverId: string; workspaces: Workspace[] }) => void) | null = null
 let heardConnections: ((c: Array<{ id: string }>) => void) | null = null
+let heardStatus: ((s: { serverId: string; state: string }) => void) | null = null
+/** The workspace files a test's server answers, and the reads made of them. */
+let serverFiles: string[] = []
+const reads: string[] = []
 let shownAtBoot: string | null = 'ws1'
 let localAtBoot: Workspace[] = [LOCAL]
 /** When set, `fleetAddWorkspace` answers only once the test resolves it. */
@@ -83,6 +87,18 @@ beforeAll(() => {
       heardConnections = cb
       return () => {}
     },
+    onFleetStatus: (cb: typeof heardStatus) => {
+      heardStatus = cb
+      return () => {}
+    },
+    claveFileExists: async () => true,
+    readAutoDiscoverConfig: async () => ({ enabled: true }),
+    discoverClaveFilesRecursive: async () =>
+      serverFiles.map((path) => ({ name: path, path, rootDir: path })),
+    readClaveFile: async (path: string) => {
+      reads.push(path)
+      return { type: 'single', name: path, cwd: '/srv', color: null, sessions: [], terminals: [] }
+    },
     fleetAddWorkspace: async (serverId: string, input: { rootDir: string }) => {
       if (addGate) await addGate
       return serverWs(serverId, 'added', input.rootDir)
@@ -91,7 +107,10 @@ beforeAll(() => {
       reorders.push({ serverId, ids })
       if (reorderFails) throw reorderFails
     },
-    discoverClaveFiles: async () => [],
+    discoverClaveFiles: async () =>
+      serverFiles.length
+        ? [{ name: 'default', path: serverFiles[0], rootDir: serverFiles[0] }]
+        : [],
     trustWorkspaceRoot: async () => undefined,
     setSessionWorkspace: async () => undefined,
     watchClaveFile: async () => undefined,
@@ -111,6 +130,9 @@ beforeEach(async () => {
   addGate = null
   reorders.length = 0
   reorderFails = null
+  heardStatus = null
+  serverFiles = []
+  reads.length = 0
   actions = await import('./workspace-actions')
   store = await import('../store/workspace-store')
 })
@@ -503,4 +525,30 @@ it('keeps other viewers in place and rehomes only to the active workspace', asyn
   ])
   expect(store.useWorkspaceStore.getState().activeWorkspaceId).toBe(active.id)
   useSessionStore.setState({ fileTabs: [] })
+})
+
+// PRDCT-5399: a connection to a server reads none of the shown workspace's
+// files that already back a pin (their watches tell, by revision, which ones
+// changed meanwhile), so an untrusted file is not asked about again at every
+// reconnect; files added meanwhile are read. Showing the workspace reads all.
+describe('the shown server workspace’s files at a connection', () => {
+  it('reads every file when the workspace is shown, and only the files added at each connection after', async () => {
+    const vps = serverWs('vps', 'repo', '/srv/repo')
+    const profile = resourceKey('file', 'vps', '/srv/repo/.clave/workspaces/default.clave')
+    const added = resourceKey('file', 'vps', '/srv/repo/b/.clave/workspaces/default.clave')
+    serverFiles = [profile]
+    await actions.bootWorkspaces()
+    heardWorkspaces?.({ serverId: 'vps', workspaces: [vps] })
+    await actions.setActiveWorkspace(vps.id)
+    for (let i = 0; i < 5; i++) await tick()
+    expect(reads.filter((r) => r === profile).length).toBeGreaterThanOrEqual(1)
+    reads.length = 0
+    heardStatus?.({ serverId: 'vps', state: 'connected' })
+    for (let i = 0; i < 5; i++) await tick()
+    expect(reads).toEqual([])
+    serverFiles = [profile, added]
+    heardStatus?.({ serverId: 'vps', state: 'connected' })
+    for (let i = 0; i < 5; i++) await tick()
+    expect(reads).toEqual([added])
+  })
 })

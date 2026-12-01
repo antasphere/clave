@@ -587,6 +587,26 @@ interface SessionState {
   hideAgentSession: (sessionId: string) => void
 }
 
+/** The words this window said or heard itself on a tab (PRDCT-5399): its
+ *  limit report (a live report or clear, the window's own close at a move),
+ *  its work, its projects, each with when, on this window's clock. A read of
+ *  the tab's server begun before that moment can only tell an older word, so
+ *  it does not overwrite this one (`applyFleetSnapshot`); the read the same
+ *  change queued, begun after it, brings the server's word just behind. */
+export type LiveWord = 'limit' | 'work' | 'projects'
+const liveWords = new Map<string, number>()
+const liveWordKey = (id: string, word: LiveWord): string => `${word}:${id}`
+export function liveWordAt(id: string, word: LiveWord): number | undefined {
+  return liveWords.get(liveWordKey(id, word))
+}
+function heardLive(id: string, word: LiveWord): void {
+  liveWords.set(liveWordKey(id, word), Date.now())
+}
+/** A tab gone from the store takes its words with it. */
+export function forgetLiveWords(id: string): void {
+  for (const word of ['limit', 'work', 'projects'] as const) liveWords.delete(liveWordKey(id, word))
+}
+
 /** What the server said about a tab this window has not taken in yet
  *  (PRDCT-5000). A tab the server opened joins the store from a record read a
  *  moment earlier (`adoptServerStartedSessions`). A fact published in between,
@@ -815,6 +835,22 @@ function sessionIdentity(session: Session): string {
     session.launchProfileId,
     session.view
   ])
+}
+
+/** Whether a restart's patch moves the session off what its limit report
+ *  was about (PRDCT-5399): another account, or another launch profile, which
+ *  is another provider or the same harness's other view. The server's rule
+ *  for the tab's record is the same (`restartMovesTab`). */
+function restartMoves(
+  session: Session,
+  patch: Partial<Pick<Session, 'claudeProfileId' | 'codexAccountId' | 'launchProfileId'>>
+): boolean {
+  if (accountMoved(session, patch)) return true
+  return (
+    patch.launchProfileId !== undefined &&
+    session.launchProfileId !== undefined &&
+    patch.launchProfileId !== session.launchProfileId
+  )
 }
 
 /** Whether a restart's patch puts the session on another account. */
@@ -2387,6 +2423,9 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applySessionRestart: (id, patch) => {
     preservePendingSession(id)
+    // The window closes the report itself at a move (below): its word.
+    const moving = useSessionStore.getState().sessions.find((s) => s.id === id)
+    if (moving && restartMoves(moving, patch)) heardLive(id, 'limit')
     set((state) => ({
       sessions: state.sessions.map((s) =>
         s.id === id
@@ -2395,8 +2434,10 @@ export const useSessionStore = create<SessionState>((set) => ({
               ...patch,
               // The CLI's limit report is the old account's: a restart onto
               // another account, by hand or by the policy, closes it, or the
-              // chip reads "Out" on an account with headroom left.
-              limitReported: accountMoved(s, patch) ? null : s.limitReported,
+              // chip reads "Out" on an account with headroom left. So does a
+              // move to another provider or to the tab's other view
+              // (PRDCT-5399), as the server closes it on the tab's record.
+              limitReported: restartMoves(s, patch) ? null : s.limitReported,
               alive: true,
               restarting: false,
               activityStatus: 'idle' as const,
@@ -2490,6 +2531,7 @@ export const useSessionStore = create<SessionState>((set) => ({
     set((state) => {
       const session = state.sessions.find((s) => s.id === id)
       if (!session) return state
+      heardLive(id, 'limit')
       if (sameReport(session.limitReported ?? null, report)) return state
       return {
         sessions: state.sessions.map((s) => (s.id === id ? { ...s, limitReported: report } : s))
@@ -2629,6 +2671,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         keepEarlyFact(id, { work })
         return state
       }
+      heardLive(id, 'work')
       return {
         sessions: state.sessions.map((s) => (s.id === id ? { ...s, work: work ?? undefined } : s))
       }
@@ -2641,6 +2684,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         keepEarlyFact(id, { projects })
         return state
       }
+      heardLive(id, 'projects')
       return {
         sessions: state.sessions.map((s) =>
           s.id === id ? { ...s, projects: projects ?? undefined } : s

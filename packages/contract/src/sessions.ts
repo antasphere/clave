@@ -849,6 +849,19 @@ export const ContinuedFrom = Schema.Struct({
 })
 export type ContinuedFrom = typeof ContinuedFrom.Type
 
+/** The limit report a tab's record keeps open (PRDCT-5399): the cap its CLI
+ *  reported, as `session.limit_reported` says it, and when it comes back. */
+export const RecordLimitReport = Schema.Struct({
+  scope: Schema.Union(
+    Schema.Literal('shared'),
+    Schema.Literal('credits'),
+    Schema.Literal('unknown'),
+    Schema.Struct({ family: Schema.String })
+  ),
+  resetsAt: Schema.optional(Schema.Number)
+})
+export type RecordLimitReport = typeof RecordLimitReport.Type
+
 /**
  * A session's persisted record: what survives a quit and what a window brings
  * a tab back from. The shell's `SessionRecord` (`src/main/sessions/adapters/
@@ -929,7 +942,15 @@ export const SessionRecord = Schema.Struct({
    *  that request was not on its connection (Clave's Pi extension reports
    *  it); absent while it is on it. `connectionId` stays the one its next
    *  start uses. */
-  connectionLeftFor: Schema.optional(Schema.String)
+  connectionLeftFor: Schema.optional(Schema.String),
+  /** PRDCT-5399: the limit report still open on the tab, from its CLI's
+   *  report to the first turn its account serves again, so a window that was
+   *  away when it was told reads it here. A listing says it on every record,
+   *  null when none is open: a record without the key comes from a host that
+   *  predates it, and a window keeps what the live events told it. */
+  limitReported: Schema.optional(Schema.NullOr(RecordLimitReport)),
+  /** PRDCT-5399: the plan the tab's agent last wrote, the same way. */
+  planFilePath: Schema.optional(Schema.NullOr(Schema.String))
 })
 export type SessionRecord = typeof SessionRecord.Type
 

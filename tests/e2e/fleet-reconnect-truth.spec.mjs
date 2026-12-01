@@ -16,11 +16,20 @@
  * comes back to the composer), the turns said, the unread mark of a turn that
  * ended, whether the window saw it start or not; a tab renamed, closed or
  * opened on the server; the screen of a terminal.
+ *
+ * And what the server can tell again (PRDCT-5399): a limit its CLI reported,
+ * and the account serving again, while the window was away (the limit card,
+ * the open report); an account switch made in the window never brings its
+ * old report back, through reads of the server and a reconnect; a group
+ * renamed in the server's workspace file while away, and a reconnect with no
+ * edit reading, writing and asking nothing; a lane opened on the server
+ * showing as one entry, and the tab that joined it while away; a project
+ * reading made while away naming the tab's project.
  */
 import assert from 'node:assert/strict'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { REPO } from './harness.mjs'
+import { REPO, callMcp, stubReviewDialog } from './harness.mjs'
 import {
   connectMac,
   eventually,
@@ -48,6 +57,41 @@ async function settles(fn) {
   return false
 }
 
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// PRDCT-5399: the server's two Claude accounts, their tokens invented.
+const WORK_TOKEN = `sk-ant-oat01-reconnect-work-${'w'.repeat(56)}`
+const PLAY_TOKEN = `sk-ant-oat01-reconnect-play-${'p'.repeat(56)}`
+
+/** The server's workspace file: one group with one terminal that runs on
+ *  its own, an elevated file nobody trusted, so every read of it asks. */
+const groupFile = (name, command) => ({
+  $schema: 'clave/1.0',
+  name,
+  cwd: '.',
+  color: 'teal',
+  sessions: [],
+  terminals: [{ command, commandMode: 'auto', cwd: '.', color: 'teal', icon: 'terminal' }]
+})
+
+/** A tab's record on the server's disk, by its id: what the server keeps
+ *  without telling anyone, as another client's edit would. */
+function serverRecordFile(server, id) {
+  const stack = [server.dataDir]
+  while (stack.length) {
+    const dir = stack.pop()
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (!['repo', 'node_modules', '.git'].includes(entry.name)) stack.push(full)
+      } else if (dir.endsWith('session-records') && entry.name.endsWith('.json')) {
+        if (JSON.parse(readFileSync(full, 'utf8')).id === id) return full
+      }
+    }
+  }
+  throw new Error(`no record of ${id} on the server`)
+}
+
 export async function run(t) {
   const world = await fleetWorld('reconnect-truth', { count: 1 })
   try {
@@ -62,8 +106,51 @@ export async function run(t) {
         additionalArgs: []
       }
     })
+    // PRDCT-5399: the server's accounts, its usage reads answered here, never
+    // a provider's; a Claude chat over a stand-in CLI; a workspace file.
+    const answerUsageHere = () =>
+      server.fixture.evaluate(() => {
+        const { usageClock } = globalThis.__claveE2E
+        if (!usageClock) throw new Error('the daemon has no usage clock fixture')
+        usageClock.claude.source.read = async () => {
+          const now = Date.now()
+          return {
+            windows: [
+              {
+                key: 'session:Current session (5h)',
+                label: 'Current session (5h)',
+                kind: 'session',
+                scope: null,
+                usedPercentage: 20,
+                resetsAt: now + 3_600_000,
+                severity: null
+              }
+            ],
+            fetchedAt: now
+          }
+        }
+      })
+    await answerUsageHere()
+    const work = await request(server, '/accounts/claude', { label: 'Work' })
+    await request(server, '/accounts/claude/token', { id: work.id, token: WORK_TOKEN })
+    const play = await request(server, '/accounts/claude', { label: 'Play' })
+    await request(server, '/accounts/claude/token', { id: play.id, token: PLAY_TOKEN })
+    await request(server, '/launch-profiles', {
+      profile: {
+        id: 'reconnect-claude',
+        name: 'Reconnect recording Claude',
+        family: 'claude',
+        command: [process.execPath, path.join(REPO, 'tests/e2e/fixtures/reconnect-claude.mjs')],
+        additionalArgs: []
+      }
+    })
+    const profile = path.join(server.root, '.clave', 'workspaces', 'default.clave')
+    mkdirSync(path.dirname(profile), { recursive: true })
+    writeFileSync(profile, JSON.stringify(groupFile('Reconnect pin', 'echo one')))
     const mac = await world.mac('a')
     const { win } = mac
+    // The trust question of the untrusted file, answered « Open safely ».
+    const dialogs = await stubReviewDialog(mac.app, { response: 0, checkboxChecked: false })
     await connectMac(mac, world.servers, { ui: false })
     const owner = mac.owners[0].id
     const key = (id) => owned('session', owner, id)
@@ -335,6 +422,308 @@ export async function run(t) {
       'the terminal shows what it printed meanwhile',
       await settles(async () => (await screen.innerText()).includes('MARK-42-WHILE-AWAY')),
       await screen.innerText()
+    )
+
+    // ── PRDCT-5399: a server tab's lane, and its project reading ──
+    const stored = (id) =>
+      win.evaluate((tab) => {
+        const s = window.__claveSessionStoreForTests.getState().sessions.find((x) => x.id === tab)
+        return s
+          ? {
+              work: s.work ?? null,
+              projects: s.projects ?? null,
+              limitReported: s.limitReported ?? null,
+              alive: s.alive,
+              claudeProfileId: s.claudeProfileId ?? null
+            }
+          : null
+      }, key(id))
+    const lead = await start({ claudeMode: false })
+    const verifier = await start({ claudeMode: false })
+    for (const id of [lead.id, verifier.id]) await row(id).waitFor()
+    const unit = 'reconnect-wave/lane-a'
+    const assign = (id, role) =>
+      request(server, '/sessions/work', {
+        id,
+        change: {
+          type: 'assign',
+          work: {
+            unit,
+            kind: 'lane',
+            label: 'Lane A',
+            wave: 'reconnect-wave',
+            waveLabel: 'Reconnect wave',
+            role
+          }
+        }
+      })
+    await assign(lead.id, 'lead')
+    const entry = win.locator(`[data-work-unit="${unit}"]`)
+    t.check(
+      'a lane opened on the server shows as one entry in the window',
+      await settles(async () => (await entry.count()) === 1),
+      await entry.count()
+    )
+    const reading = {
+      status: 'decided',
+      picks: [{ file: '/w/quill/.clave/workspaces/default.clave', name: 'Quill', p: 0.95 }],
+      fits: 0.92,
+      readAt: 1_000,
+      model: 'jev-1.14.0',
+      basis: 'basis-quill'
+    }
+    await away(async () => {
+      await assign(verifier.id, 'verifier')
+      const file = serverRecordFile(server, lead.id)
+      writeFileSync(
+        file,
+        JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), projects: reading })
+      )
+    })
+    t.check(
+      'right after a cut, the lane is still one entry, with the tab that joined it meanwhile',
+      await settles(
+        async () =>
+          (await entry.count()) === 1 && (await stored(verifier.id))?.work?.role === 'verifier'
+      ),
+      JSON.stringify(await stored(verifier.id))
+    )
+    // The lane's menu acts through the window's own call: on a server tab,
+    // the server that owns it changes its record.
+    const serverWork = async (id) =>
+      (await request(server, '/sessions/records')).find((r) => r.id === id)?.work ?? null
+    await win.evaluate(
+      (tab) => window.electronAPI.sessionsChangeWork(tab, { type: 'complete' }),
+      key(verifier.id)
+    )
+    t.check(
+      'a lane action made from the window on a server tab changes that server’s record',
+      await settles(async () => (await serverWork(verifier.id))?.standing === 'completed'),
+      JSON.stringify(await serverWork(verifier.id))
+    )
+    const listedProjects = async () =>
+      (await callMcp(mac.app, 'list', {})).sessions.find((s) => s.id === key(lead.id))?.projects
+    t.check(
+      'a project reading made while the window was away names the tab’s project right after the reconnect',
+      await settles(async () => (await listedProjects())?.names?.[0]?.name === 'Quill'),
+      JSON.stringify(await listedProjects())
+    )
+
+    // ── PRDCT-5399: a group defined in the server's workspace file ──
+    const picker = async (name) => {
+      await win.getByRole('button', { name: 'Add a group', exact: true }).click()
+      const dialog = win.getByRole('dialog', { name: 'Add a group', exact: true })
+      try {
+        return await settles(async () =>
+          (await win.locator('.group-picker-card').allTextContents()).some((s) => s.includes(name))
+        )
+      } finally {
+        await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+        await dialog.waitFor({ state: 'hidden' })
+      }
+    }
+    t.check('the server’s group is listed as its file names it', await picker('Reconnect pin'))
+    const asked = (await dialogs()).length
+    const touched = (from) =>
+      observer.entries
+        .slice(from)
+        .filter((e) => ['/workspace-files/read', '/workspace-files/write'].includes(e.path))
+        .map((e) => e.path)
+    const untouched = observer.entries.length
+    await away(async () => {})
+    await pause(1500)
+    t.check(
+      'a reconnect with no edit to the group file reads nothing, writes nothing and asks nothing',
+      touched(untouched).length === 0 && (await dialogs()).length === asked,
+      JSON.stringify({ touched: touched(untouched), asked, now: (await dialogs()).length })
+    )
+    await away(async () => {
+      writeFileSync(profile, JSON.stringify(groupFile('Renamed while away', 'echo two')))
+      await pause(600)
+    })
+    t.check(
+      'a group renamed in the server’s file while away shows its new name right after the reconnect',
+      await picker('Renamed while away')
+    )
+
+    // ── PRDCT-5399: a server tab's limit report ──
+    const limitDir = path.join(server.root, 'limit-chat')
+    mkdirSync(limitDir, { recursive: true })
+    const control = (name) => path.join(limitDir, name)
+    const chatTab = await request(server, '/sessions/start', {
+      cwd: limitDir,
+      options: {
+        claudeMode: true,
+        launchProfileId: 'chat:claude:reconnect-claude',
+        claudeProfileId: work.id,
+        claudeProfileLabel: 'Work'
+      }
+    })
+    await row(chatTab.id).waitFor()
+    await row(chatTab.id).click()
+    const limitPane = win.locator(`[data-session-id="${key(chatTab.id)}"]`)
+    await limitPane.locator('[data-testid="chat-view"]').first().waitFor()
+    const ended = () =>
+      limitPane
+        .locator('[data-chat-ended]')
+        .first()
+        .getAttribute('data-chat-ended', { timeout: 500 })
+        .catch(() => null)
+    const record = async () =>
+      (await request(server, '/sessions/records')).find((r) => r.id === chatTab.id)
+    writeFileSync(control('out'), '')
+    await away(async () => {
+      await say(chatTab.id, 'a question the account refuses')
+      await eventually(
+        async () => (await record())?.limitReported?.scope === 'credits',
+        'the server keeps the report on the tab’s record'
+      )
+      await eventually(
+        async () => (await serverState(chatTab.id)) === 'ended',
+        'the CLI ends at its limit on the server'
+      )
+    })
+    t.check(
+      'a limit reported while the window was away shows its card right after the reconnect',
+      await settles(async () => (await ended()) === 'limit'),
+      await ended()
+    )
+    rmSync(control('out'))
+    await away(async () => {
+      await request(server, '/sessions/restart', {
+        id: chatTab.id,
+        account: {},
+        onlyIfStopped: true
+      })
+      await say(chatTab.id, 'the same question, the account back')
+      await eventually(
+        async () => (await record())?.limitReported == null,
+        'the turn served closes the report on the record'
+      )
+    })
+    t.check(
+      'a limit cleared while the window was away is gone right after the reconnect',
+      await settles(async () => {
+        const tab = await stored(chatTab.id)
+        return tab?.limitReported === null && tab.alive === true && (await ended()) === null
+      }),
+      JSON.stringify(await stored(chatTab.id))
+    )
+    // The account runs out again with the window there; the window moves the
+    // tab to Play itself, and the restarted CLI takes eight seconds to answer:
+    // until then the server's memory of the report stays open.
+    writeFileSync(control('out'), '')
+    await say(chatTab.id, 'a third question the account refuses')
+    await eventually(async () => (await ended()) === 'limit', 'the window shows the limit card')
+    rmSync(control('out'))
+    writeFileSync(control('delay'), '8000')
+    // The proposal in the tab's header, as a person accepts it.
+    const moveToPlay = win
+      .locator(`[data-account-proposal="${play.id}"] [data-account-proposal-accept]`)
+      .first()
+    // The agent's ask, proposed in the tab in the default mode (ADR 0002),
+    // once the window has read the server's accounts.
+    let refusal = null
+    const offered = await settles(async () => {
+      refusal = await callMcp(mac.app, 'switchAccount', {
+        sessionId: key(chatTab.id),
+        account: 'Play'
+      }).then(
+        () => null,
+        (error) => String(error?.message ?? error)
+      )
+      return (await moveToPlay.count()) === 1
+    })
+    assert.ok(offered, `the tab offers Play: ${refusal ?? 'no refusal'}`)
+    await moveToPlay.click()
+    await eventually(
+      async () => (await record())?.claudeProfileId === play.id,
+      'the tab restarts on Play on the server'
+    )
+    // From the moment the window has made its own move: the tab on Play in
+    // the window, its report closed there.
+    await eventually(async () => {
+      const tab = await stored(chatTab.id)
+      return tab?.claudeProfileId === play.id && tab.limitReported === null
+    }, 'the window applies its own move')
+    const seen = []
+    for (let i = 0; i < 30; i++) {
+      if (i === 5) await request(server, '/sessions/rename', { id: chatTab.id, name: 'On Play' })
+      if (i === 10) await away(async () => {})
+      const tab = await stored(chatTab.id)
+      seen.push(tab ? tab.limitReported : 'the tab left the window')
+      await pause(100)
+    }
+    t.check(
+      'an account switch made in the window never brings its old report back, through reads of the server and a reconnect',
+      seen.every((report) => report === null) && (await record())?.limitReported == null,
+      JSON.stringify(seen)
+    )
+
+    // A tab its server's restart left stopped is restarted from its record:
+    // Play runs out as well, the server restarts, and the window moves the
+    // stopped tab back to Work. The move closes the report on the record as
+    // a live tab's move does.
+    rmSync(control('delay'))
+    await eventually(
+      async () => (await stored(chatTab.id))?.alive === true,
+      'the tab runs on Play again'
+    )
+    writeFileSync(control('out'), '')
+    await say(chatTab.id, 'a fourth question, Play out as well')
+    await eventually(
+      async () =>
+        (await record())?.limitReported?.scope === 'credits' &&
+        (await serverState(chatTab.id)) === 'ended',
+      'Play runs out and the CLI ends'
+    )
+    await world.restart(0)
+    await answerUsageHere()
+    await eventually(
+      async () => (await fleetState()) === 'connected',
+      'the window reconnects to the restarted server'
+    )
+    await eventually(async () => {
+      const stopped = await record()
+      return stopped?.running !== true && stopped?.limitReported?.scope === 'credits'
+    }, 'the restarted server keeps the stopped tab’s report on its record')
+    rmSync(control('out'))
+    const moveToWork = win
+      .locator(`[data-account-proposal="${work.id}"] [data-account-proposal-accept]`)
+      .first()
+    let refusedWork = null
+    const offeredWork = await settles(async () => {
+      refusedWork = await callMcp(mac.app, 'switchAccount', {
+        sessionId: key(chatTab.id),
+        account: 'Work'
+      }).then(
+        () => null,
+        (error) => String(error?.message ?? error)
+      )
+      return (await moveToWork.count()) === 1
+    })
+    assert.ok(offeredWork, `the stopped tab offers Work: ${refusedWork ?? 'no refusal'}`)
+    await moveToWork.click()
+    await eventually(
+      async () => (await record())?.claudeProfileId === work.id,
+      'the stopped tab restarts on Work from its record'
+    )
+    await eventually(async () => {
+      const tab = await stored(chatTab.id)
+      return tab?.claudeProfileId === work.id && tab.limitReported === null
+    }, 'the window applies its own move')
+    const after = []
+    for (let i = 0; i < 20; i++) {
+      if (i === 5)
+        await request(server, '/sessions/rename', { id: chatTab.id, name: 'Back on Work' })
+      const tab = await stored(chatTab.id)
+      after.push(tab ? tab.limitReported : 'the tab left the window')
+      await pause(100)
+    }
+    t.check(
+      'a tab its server’s restart left stopped, moved to another account by the window, carries no old report',
+      after.every((report) => report === null) && (await record())?.limitReported == null,
+      JSON.stringify({ after, record: (await record())?.limitReported ?? null })
     )
     assert.deepEqual(mac.errors, [])
   } finally {

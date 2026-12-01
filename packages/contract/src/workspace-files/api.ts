@@ -20,6 +20,7 @@ import {
   UnwatchWorkspaceFile,
   WatchWorkspaceFile,
   WorkspaceFileExists,
+  WorkspaceFileRevision,
   WriteWorkspaceFile
 } from './model'
 
@@ -29,6 +30,7 @@ export const workspaceFilesGroup = ApiGroup.make('workspaceFiles')
   .add(HttpCqrs.commandEndpoint('watch', '/workspace-files/watch', WatchWorkspaceFile))
   .add(HttpCqrs.commandEndpoint('unwatch', '/workspace-files/unwatch', UnwatchWorkspaceFile))
   .add(HttpCqrs.queryEndpoint('exists', '/workspace-files/exists', WorkspaceFileExists))
+  .add(HttpCqrs.queryEndpoint('revision', '/workspace-files/revision', WorkspaceFileRevision))
   .add(HttpCqrs.queryEndpoint('discover', '/workspace-files/discover', DiscoverWorkspaceFiles))
   .add(
     HttpCqrs.queryEndpoint(

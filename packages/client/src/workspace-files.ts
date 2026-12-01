@@ -33,6 +33,9 @@ export interface WorkspaceFilesClient {
   readonly watch: (path: string, holder?: string) => Promise<void>
   readonly unwatch: (path: string, holder?: string) => Promise<void>
   readonly exists: (path: string) => Promise<boolean>
+  /** A watched file's revision now (PRDCT-5399): the hash of its bytes,
+   *  `missing`, or null when the server cannot tell. */
+  readonly revision: (path: string) => Promise<string | null>
   readonly discover: (folder: string) => Promise<ReadonlyArray<DiscoveredFile>>
   readonly discoverRecursive: (
     rootDir: string,
@@ -89,6 +92,7 @@ export function workspaceFilesClient(
         done
       ),
     exists: (path) => call((g) => g.exists({ payload: { path } })),
+    revision: (path) => call((g) => g.revision({ payload: { path } })),
     discover: (folder) => call((g) => g.discover({ payload: { folder } })),
     // A GET's parameters: only what is set, as the strings the wire carries
     // (the lists as one JSON-encoded parameter each, so an empty list travels).

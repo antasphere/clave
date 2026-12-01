@@ -13,6 +13,7 @@ import {
   rmSync,
   symlinkSync,
   truncateSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import * as fs from 'node:fs'
@@ -28,6 +29,7 @@ import {
   TRUSTED_CONTENT_FILE,
   TRUSTED_ROOTS_FILE,
   WorkspaceFiles,
+  fileRevision,
   fileWorkspaceFilesStorage,
   memoryWorkspaceFilesStorage,
   resolveRoutine,
@@ -420,6 +422,39 @@ describe('watching', () => {
     files.unwatch(file, 'server:w1')
     expect(files.watched()).toEqual([])
     expect(files.holdersOf(file)).toEqual([])
+  })
+
+  // PRDCT-5399: a window back from a dropped connection reads again only a
+  // file that changed while it was away: the server tells each change with
+  // the revision it settled on, and answers a watched file's revision now.
+  it('tells each change with the revision it settled on, the one `revisionOf` answers', async () => {
+    const file = join(root, 'rev.clave')
+    writeFileSync(file, single())
+    const heard: Array<{ path: string; revision?: string }> = []
+    files.onEvent((e) => heard.push({ path: e.path, revision: e.revision }))
+    expect(files.revisionOf(file)).toBeNull()
+    files.watch(file)
+    const before = files.revisionOf(file)
+    expect(before).toMatch(/^[0-9a-f]{64}$/)
+    expect(before).toBe(fileRevision(file))
+    await settle(50)
+    writeFileSync(file, single({ name: 'Moved' }))
+    await settle(400)
+    const now = files.revisionOf(file)
+    expect(now).not.toBe(before)
+    expect(heard).toEqual([{ path: file, revision: now }])
+    // The same bytes again is the same revision; the server's own write is
+    // not told, and the revision follows it.
+    writeFileSync(file, single({ name: 'Moved' }))
+    await settle(400)
+    expect(files.revisionOf(file)).toBe(now)
+    files.write(file, { name: 'Own', cwd: root, color: null, sessions: [], terminals: [] })
+    expect(files.revisionOf(file)).not.toBe(now)
+    // A file gone says so; a path nobody watches says nothing.
+    unlinkSync(file)
+    expect(files.revisionOf(file)).toBe('missing')
+    files.unwatch(file)
+    expect(files.revisionOf(file)).toBeNull()
   })
 
   it('survives an atomic rename of the file', async () => {

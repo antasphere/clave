@@ -295,6 +295,29 @@ describe('server-owned stopped recovery', () => {
     f.close()
   })
 
+  // PRDCT-5399: a tab the server's restart left stopped is restarted from its
+  // record, a road a live tab's restart does not take: a move closes its open
+  // limit report there, a Resume keeps the record's for the spawn to read.
+  it('a stopped record’s move to another account or provider closes its limit report; a Resume keeps it', async () => {
+    const out = { ...record, limitReported: { scope: 'credits' as const } }
+    const asked = async (
+      account: Parameters<SessionHostService['restart']>[1],
+      provider?: Parameters<SessionHostService['restart']>[4]
+    ): Promise<Record<string, unknown> | undefined> => {
+      const f = fixture(directory(), { stopped: out })
+      await f.host.restart(out.id, account, false, undefined, provider)
+      const options = f.start.mock.calls[0][0].options as Record<string, unknown> | undefined
+      f.close()
+      return options
+    }
+    expect(await asked({})).not.toHaveProperty('limitReported')
+    expect(await asked({ codexAccountId: 'saved-account' })).not.toHaveProperty('limitReported')
+    expect((await asked({ codexAccountId: 'other-account' }))?.limitReported).toBeNull()
+    expect(
+      (await asked({}, { adapterId: 'claude-chat', model: 'claude-opus-5-5' }))?.limitReported
+    ).toBeNull()
+  })
+
   it('draws a toolbar button’s terminal on no sidebar, started or resumed (PRDCT-5370)', async () => {
     const link = { kind: 'toolbar', key: 'pin-1:0' } as const
     const started = fixture()

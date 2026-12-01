@@ -402,6 +402,8 @@ async function list(ctx: Ctx, key: string, p: Payload): Promise<unknown> {
       account: record ? ctx.shell.accountOf(record) : null,
       // PRDCT-4540: a tab whose process left its connection says so.
       connectionLeft: record ? providerConnectionLeft(record) : null,
+      // PRDCT-5399: the limit its CLI reported, open until a turn is served.
+      limit: record?.limitReported ?? null,
       groupId: groupOfSession(layouts, s.id)?.id ?? null,
       view: record?.view ? { url: record.view.url, title: record.view.title ?? null } : null,
       workspaceId: record?.workspaceId ?? null,

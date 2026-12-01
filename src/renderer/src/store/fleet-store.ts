@@ -9,8 +9,10 @@ import {
 import type { LayoutSnapshot } from '@clave/contract/sidebar/layout'
 import type { FleetPendingRequest as PendingRequest } from '../../../preload/fleet-types'
 import type { FleetSnapshot } from '../../../preload/fleet-types'
-import { useSessionStore } from './session-store'
+import { forgetLiveWords, liveWordAt, useSessionStore, type LiveWord } from './session-store'
 import type { Session, SessionGroup } from './session-types'
+import type { WorkAssignment } from '@clave/contract/work-rules'
+import { reportFromWire } from '../../../shared/limit-report'
 import { isRemoteKey, ownerOf, partitionLayout } from '../lib/fleet-identity'
 import { finishesTurn } from '../lib/tab-status'
 import { createSavePipeline, type SavePipeline } from '../lib/sidebar-save-pipeline'
@@ -57,6 +59,16 @@ export function reportFleetError(error: unknown): void {
 export function ownedSessionRef(serverId: string, id: string | undefined): string | undefined {
   if (!id) return undefined
   return isRemoteKey(id) ? id : resourceKey('session', serverId, id)
+}
+/** A server's work assignment as this window names that server's tabs
+ *  (PRDCT-5399): the tab a handover came from is a tab of the same server,
+ *  keyed as `openedBy` is, or a successor's history names no tab here. */
+export function ownedWork(
+  serverId: string,
+  work: WorkAssignment | null | undefined
+): WorkAssignment | undefined {
+  if (!work) return undefined
+  return work.from ? { ...work, from: ownedSessionRef(serverId, work.from) } : work
 }
 type DesktopLayout = { groups: SessionGroup[]; displayOrder: string[] }
 const bases = new Map<string, DesktopLayout>()
@@ -219,6 +231,14 @@ export function applyFleetSnapshot(
     }
   const serverId = snapshot.serverId
   const catchUp = !cached && catchingUp.delete(serverId)
+  // A record's word on a tab's limit, work or projects counts unless the
+  // window said or heard its own after this read began (PRDCT-5399): the
+  // read that change queued, begun after it, brings the server's word.
+  const readAt = snapshot.readAt
+  const current = (id: string, word: LiveWord): boolean => {
+    const heard = liveWordAt(id, word)
+    return readAt === undefined || heard === undefined || readAt > heard
+  }
   const stateById = new Map(snapshot.sessions.map((s) => [s.id, s]))
   const records = new Map(snapshot.records.map((r) => [r.id, r]))
   // A toolbar button's terminal is its button's, never a tab of this window
@@ -309,8 +329,30 @@ export function applyFleetSnapshot(
         connectionId: record?.connectionId,
         connectionLabel: record?.connectionLabel,
         connectionLeftFor: record?.connectionLeftFor,
+        // The limit report still open on it (PRDCT-5399), as its server's
+        // record keeps it from the report to the first turn served again: a
+        // window away when it was reported, or when the account served
+        // again, says so from its next read. A record that does not say it
+        // (a server older than the field, a tab with no record) leaves the
+        // window's, which the live events keep.
+        limitReported:
+          record?.limitReported !== undefined && current(id, 'limit')
+            ? record.limitReported && reportFromWire(record.limitReported)
+            : old?.limitReported,
+        // The plan its agent last wrote, the same way, as this window names
+        // that server's files: a plan is only ever replaced, so a record
+        // naming none (a restart rewrote it before the transcript was read
+        // again) leaves the window's.
+        planFilePath: record?.planFilePath
+          ? resourceKey('file', serverId, record.planFilePath)
+          : (old?.planFilePath ?? null),
+        // Which wave or lane it works on (PRDCT-4123) and which projects Jev
+        // read it works on (PRDCT-5179), as its record keeps them: the
+        // sidebar's lane entries and a group's name come from them. Before
+        // PRDCT-5399 a server's tabs carried neither here.
+        work: record && current(id, 'work') ? ownedWork(serverId, record.work) : old?.work,
+        projects: record && current(id, 'projects') ? record.projects : old?.projects,
         userRenamed: record?.userRenamed ?? false,
-        planFilePath: old?.planFilePath ?? null,
         // A remote localhost page cannot be interpreted as a Mac-local preview.
         view: record?.view
           ? {
@@ -332,7 +374,10 @@ export function applyFleetSnapshot(
     )
     // A tab gone from its server's list is a first sight if it comes back
     // (`old` is undefined then); its stamp goes with it, for memory's sake.
-    for (const id of removed) turnEnds.delete(id)
+    for (const id of removed) {
+      turnEnds.delete(id)
+      forgetLiveWords(id)
+    }
     return {
       sessions: all,
       selectedSessionIds: state.selectedSessionIds.filter((id) => !removed.has(id)),

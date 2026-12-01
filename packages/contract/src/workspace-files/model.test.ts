@@ -106,3 +106,20 @@ describe('the .clave wire shape', () => {
     expect(back).toEqual(result)
   })
 })
+
+// PRDCT-5399: the window keeps the revision of the last change it heard of a
+// watched file; a change event that dropped it on the way would leave the
+// window comparing with an older one, and a reconnect would read the file
+// again for nothing, asking the trust question again for an untrusted file.
+describe('a watched file’s change on the wire', () => {
+  it('carries the revision the watcher settled on, and none from a server older than it', async () => {
+    const { ServerEvent } = await import('../events')
+    const decode = Schema.decodeUnknownSync(ServerEvent)
+    const told = { _tag: 'workspace_files.changed', path: '/w/a.clave', revision: 'f'.repeat(64) }
+    expect(decode(told)).toEqual(told)
+    expect(decode({ _tag: 'workspace_files.changed', path: '/w/a.clave' })).toEqual({
+      _tag: 'workspace_files.changed',
+      path: '/w/a.clave'
+    })
+  })
+})

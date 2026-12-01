@@ -44,6 +44,7 @@ import { sanitizeWork, type WorkAssignment } from '@clave/contract/work-rules'
 import { sanitizeTabProjects, type TabProjects } from '@clave/contract/tab-projects-rules'
 import type { NestRecord } from '@clave/contract/nest-rules'
 import type { ContinuedFrom } from '@clave/contract/sessions'
+import { sameReport, sanitizeLimitReport, type LimitReport } from '../../../shared/limit-report'
 import {
   buildAgentArgv,
   withStyleText,
@@ -626,6 +627,18 @@ export interface SessionRecord {
    *  as Clave's Pi extension reported it; absent while it is on it. Every
    *  start writes the record afresh, so a restart begins on the connection. */
   connectionLeftFor?: string
+  /** The limit report still open on the tab (PRDCT-5399): which cap its CLI
+   *  reported and when it comes back, kept from the report to the first turn
+   *  the account serves again, so a window that was away when it was told
+   *  reads it here. A restart onto another account, provider or view closes
+   *  it (`restartSpawn`); a restart on the same account and a restore carry
+   *  it. Absent while none is open; null only in a listing, where it says the
+   *  host knows the field (`sessions/records.ts`). */
+  limitReported?: LimitReport | null
+  /** The plan the tab's agent last wrote (PRDCT-5399), as its transcript
+   *  named it, so a window that was away when it was detected shows its
+   *  button. Absent until one is; null only in a listing, as above. */
+  planFilePath?: string | null
   /** The thread a Codex chat tab resumes: the app-server's own id, from the
    *  tab's first `session_meta`. Absent until the thread is up, and for every
    *  other kind of session. */
@@ -801,7 +814,9 @@ function readSessionRecord(key: string): SessionRecord | null {
   sessionRecordsDir()
   const raw = readJson(lazyTerminalPorts.storage, recordDocument(key))
   return raw && typeof raw === 'object'
-    ? withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+    ? withValidReport(
+        withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+      )
     : null
 }
 
@@ -827,6 +842,30 @@ function withValidProjects(meta: SessionRecord): SessionRecord {
   if (projects) meta.projects = projects
   else delete meta.projects
   return meta
+}
+
+/** The same rule for the open limit report and the plan's path (PRDCT-5399,
+ *  `sanitizeLimitReport`): a malformed one is dropped alone and the record
+ *  loads whole. A path is an absolute one of a sane length, nothing else. */
+function withValidReport(meta: SessionRecord): SessionRecord {
+  if ('limitReported' in meta) {
+    const report = sanitizeLimitReport(meta.limitReported)
+    if (report) meta.limitReported = report
+    else delete meta.limitReported
+  }
+  if ('planFilePath' in meta && !isPlanPath(meta.planFilePath)) delete meta.planFilePath
+  return meta
+}
+
+/** A plan's path as a record keeps it: absolute, one line, of a sane length. */
+export function isPlanPath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.startsWith('/') &&
+    value.length <= 4096 &&
+    // eslint-disable-next-line no-control-regex
+    !/[\u0000-\u001f\u007f]/.test(value)
+  )
 }
 
 function deleteSessionRecord(key: string): void {
@@ -1056,6 +1095,12 @@ export interface PtySpawnOptions {
   work?: WorkAssignment
   /** The reading a restart carries (PRDCT-5179), the same way as `work`. */
   projects?: TabProjects
+  /** The open limit report a restart decides (PRDCT-5399): the one a
+   *  restart on the same account carries, read from the record before the
+   *  kill as `work` is; null when the restart moves the tab
+   *  (`restartMovesTab`), which closes it; absent, the previous record's is
+   *  kept (a restore). Never from a client. */
+  limitReported?: LimitReport | null
   /** The restart that changes the tab's provider says where the conversation
    *  came from (PRDCT-4300); written to the record, read by the first card. */
   continuedFrom?: ContinuedFrom
@@ -1624,6 +1669,9 @@ export class PtyBackend {
           ? (previous?.startedAt ?? Date.now())
           : Date.now(),
       workspaceId: previous?.workspaceId ?? options?.workspaceId,
+      // The plan the agent last wrote (PRDCT-5399), kept across an adoption
+      // until the transcript is read again; nothing for a tab with none.
+      ...(isPlanPath(previous?.planFilePath) ? { planFilePath: previous.planFilePath } : {}),
       // The asking window is the home from now on — an adoption or a move
       // re-stamps; only a windowless spawn keeps what the record had.
       windowKey: options?.windowKey ?? previous?.windowKey,
@@ -2127,6 +2175,36 @@ export class PtyBackend {
     return true
   }
 
+  /** PRDCT-5399: the limit report its CLI made, on the tab's record, or null
+   *  once the account served a turn again. Written BEFORE the windows are
+   *  told, so the next read of the record agrees with what they heard. True
+   *  when the record changed. */
+  setSessionLimitReported(id: string, report: LimitReport | null): boolean {
+    const key = this.recordKeyForSession(id)
+    if (!key) return false
+    const meta = readSessionRecord(key)
+    if (!meta) return false
+    const kept = report ? (sanitizeLimitReport(report) ?? null) : null
+    if (sameReport(meta.limitReported ?? null, kept)) return false
+    const next: SessionRecord = { ...meta }
+    if (kept === null) delete next.limitReported
+    else next.limitReported = kept
+    writeSessionRecord(next)
+    return true
+  }
+
+  /** PRDCT-5399: the plan the tab's agent wrote, on its record, the same way:
+   *  written before the windows are told. True when the record changed. */
+  setSessionPlanFile(id: string, planPath: string): boolean {
+    if (!isPlanPath(planPath)) return false
+    const key = this.recordKeyForSession(id)
+    if (!key) return false
+    const meta = readSessionRecord(key)
+    if (!meta || meta.planFilePath === planPath) return false
+    writeSessionRecord({ ...meta, planFilePath: planPath })
+    return true
+  }
+
   /** What the chat is running on now, as the provider last acknowledged it
    *  (PRDCT-4191): the model of a `session_meta`, the mode of a
    *  `permission_mode`, the effort of an `effort` event. Mirrors
@@ -2214,7 +2292,9 @@ export class PtyBackend {
       const raw = readJson(storage, `${SESSION_RECORDS_FOLDER}/${file}`)
       const meta: SessionRecord | null =
         raw && typeof raw === 'object'
-          ? withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+          ? withValidReport(
+              withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+            )
           : null
       if (meta && meta.antigravityMode === undefined) {
         // Legacy records (written before the Antigravity switch) carry the old

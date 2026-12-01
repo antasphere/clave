@@ -13,6 +13,7 @@ import * as helperRunner from './helpers/runner'
 import { HELPER_CANCEL_GRACE_MS } from './helpers/runner'
 import { TITLE_TIMEOUT_MS, titleHelper } from './helpers/title'
 import { sessionCleared, sessionPlanDetected, sessionTitleChanged } from './server/session-events'
+import { recordPlan } from './plan-record'
 
 // --- Session tracking ---
 
@@ -314,6 +315,8 @@ async function processJsonl(sessionId: string, entry: SessionEntry): Promise<voi
         const planPath = extractPlanPath(parsed)
         if (planPath && existsSync(planPath)) {
           entry.planDetected = true
+          // On the tab's record first (PRDCT-5399), then told.
+          recordPlan(sessionId, planPath)
           sessionPlanDetected(sessionId, planPath, entry.windowKey)
           console.log(`[title-gen] Session ${sessionId}: plan detected at ${planPath}`)
           break

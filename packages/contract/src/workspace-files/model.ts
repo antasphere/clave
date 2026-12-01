@@ -292,6 +292,16 @@ export const UnwatchWorkspaceFile = Command.define('UnwatchWorkspaceFile', {
   success: Schema.Void
 })
 
+/** A watched file's revision as its server sees it now (PRDCT-5399): the
+ *  hash of its bytes, `missing` when the file is gone, null when the server
+ *  cannot tell (a path nobody watches, a file it cannot read whole). A
+ *  window back from a dropped connection compares it with the last it
+ *  heard and reads again only a file that changed meanwhile. */
+export const WorkspaceFileRevision = Query.define('WorkspaceFileRevision', {
+  payload: Schema.Struct({ path: Schema.String }),
+  success: Schema.NullOr(Schema.String)
+})
+
 /** `clave:file-exists` */
 export const WorkspaceFileExists = Query.define('WorkspaceFileExists', {
   payload: Schema.Struct({ path: Schema.String }),
@@ -364,9 +374,12 @@ export const AnswerWorkspaceFileReview = Command.define('AnswerWorkspaceFileRevi
 // Events: members of the server's one event union (`../events.ts`).
 // ---------------------------------------------------------------------------
 
-/** `clave:file-changed`: a watched file changed on disk (not by the server's own write). */
+/** `clave:file-changed`: a watched file changed on disk (not by the server's own write).
+ *  `revision` is the file's as the watcher settled on it (PRDCT-5399), absent
+ *  when it could not tell, and from a server older than the field. */
 export const WorkspaceFileChanged = Schema.TaggedStruct('workspace_files.changed', {
-  path: Schema.String
+  path: Schema.String,
+  revision: Schema.optional(Schema.String)
 })
 
 /** A read met an elevated file nobody trusted: what the dialog must disclose,

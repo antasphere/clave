@@ -116,6 +116,61 @@ export interface ReadOptions {
 export type WorkspaceFilesEvent = {
   readonly _tag: 'workspace_files.changed'
   readonly path: string
+  /** The file's revision as the watcher settled on it (PRDCT-5399), absent
+   *  when it could not tell (`fileRevision`). */
+  readonly revision?: string
+}
+
+/** The largest workspace document a revision is taken of: they are small,
+ *  and an oversized input invalidates rather than being loaded whole. */
+const REVISION_LIMIT = 1024 * 1024
+
+/**
+ * A file's revision: the hash of its settled bytes, `missing` when it is
+ * gone, undefined when it cannot be told (not a regular file, oversized,
+ * changing under the read, unreadable). The watcher compares two of them to
+ * tell a real change from the native callbacks of one write; a window back
+ * from a dropped connection compares the one it last heard with the one now
+ * (PRDCT-5399, `revisionOf`).
+ */
+export function fileRevision(absolutePath: string): string | undefined {
+  let fd: number | undefined
+  try {
+    const candidate = fs.statSync(absolutePath, { bigint: true })
+    if (!candidate.isFile() || candidate.size > BigInt(REVISION_LIMIT)) return undefined
+    // A regular pathname may be swapped for a FIFO after stat. Opening
+    // nonblocking and checking the descriptor closes that race; stat
+    // follows symlinks so regular targets retain revision coalescing.
+    fd = fs.openSync(absolutePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+    const before = fs.fstatSync(fd, { bigint: true })
+    if (!before.isFile() || before.size > BigInt(REVISION_LIMIT)) return undefined
+    const buffer = Buffer.alloc(Number(before.size) + 1)
+    const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
+    const after = fs.fstatSync(fd, { bigint: true })
+    const current = fs.statSync(absolutePath, { bigint: true })
+    if (
+      read !== Number(before.size) ||
+      after.size !== before.size ||
+      after.mtimeNs !== before.mtimeNs ||
+      after.ctimeNs !== before.ctimeNs ||
+      current.dev !== after.dev ||
+      current.ino !== after.ino ||
+      current.size !== after.size ||
+      current.mtimeNs !== after.mtimeNs ||
+      current.ctimeNs !== after.ctimeNs
+    )
+      return undefined
+    return createHash('sha256').update(buffer.subarray(0, read)).digest('hex')
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException
+    if (typeof failure.errno !== 'number') throw error
+    if (failure.code === 'ENOENT') return 'missing'
+    // An unreadable revision still invalidates; the next successful
+    // read must be delivered too, even if its bytes match the old ones.
+    return undefined
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+  }
 }
 
 export interface WorkspaceFilesOptions {
@@ -842,48 +897,7 @@ export class WorkspaceFiles {
       let closed = false
       // Native callbacks can straddle debounce windows for the same write.
       // Compare the settled bytes, with absence distinct from unreadability.
-      const revision = (): string | undefined => {
-        // Workspace documents are small. Unsupported or oversized inputs
-        // invalidate conservatively instead of blocking on, or loading, them.
-        const limit = 1024 * 1024
-        let fd: number | undefined
-        try {
-          const candidate = fs.statSync(absolutePath, { bigint: true })
-          if (!candidate.isFile() || candidate.size > BigInt(limit)) return undefined
-          // A regular pathname may be swapped for a FIFO after stat. Opening
-          // nonblocking and checking the descriptor closes that race; stat
-          // follows symlinks so regular targets retain revision coalescing.
-          fd = fs.openSync(absolutePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
-          const before = fs.fstatSync(fd, { bigint: true })
-          if (!before.isFile() || before.size > BigInt(limit)) return undefined
-          const buffer = Buffer.alloc(Number(before.size) + 1)
-          const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
-          const after = fs.fstatSync(fd, { bigint: true })
-          const current = fs.statSync(absolutePath, { bigint: true })
-          if (
-            read !== Number(before.size) ||
-            after.size !== before.size ||
-            after.mtimeNs !== before.mtimeNs ||
-            after.ctimeNs !== before.ctimeNs ||
-            current.dev !== after.dev ||
-            current.ino !== after.ino ||
-            current.size !== after.size ||
-            current.mtimeNs !== after.mtimeNs ||
-            current.ctimeNs !== after.ctimeNs
-          )
-            return undefined
-          return createHash('sha256').update(buffer.subarray(0, read)).digest('hex')
-        } catch (error) {
-          const failure = error as NodeJS.ErrnoException
-          if (typeof failure.errno !== 'number') throw error
-          if (failure.code === 'ENOENT') return 'missing'
-          // An unreadable revision still invalidates; the next successful
-          // read must be delivered too, even if its bytes match the old ones.
-          return undefined
-        } finally {
-          if (fd !== undefined) fs.closeSync(fd)
-        }
-      }
+      const revision = (): string | undefined => fileRevision(absolutePath)
       let lastRevision = revision()
       // Watch the parent directory, not the file itself: editors and agents
       // replace files via atomic rename, which orphans a file-inode watcher
@@ -906,7 +920,13 @@ export class WorkspaceFiles {
           lastRevision = current
           // A timer queued before our write must not publish that write.
           if (this.recentWrites.has(absolutePath)) return
-          this.emit({ _tag: 'workspace_files.changed', path: absolutePath })
+          // With the revision it settled on (PRDCT-5399): the window keeps
+          // the last it heard, to tell at a reconnect whether it missed one.
+          this.emit({
+            _tag: 'workspace_files.changed',
+            path: absolutePath,
+            ...(current !== undefined ? { revision: current } : {})
+          })
         }, this.debounceMs)
       })
       const cleanup = (): void => {
@@ -930,6 +950,14 @@ export class WorkspaceFiles {
     if (!held) return
     held.delete(holder)
     if (held.size === 0) this.watchers.get(absolutePath)?.cleanup()
+  }
+
+  /** A watched file's revision now (PRDCT-5399, `fileRevision`), null for a
+   *  path nobody watches or a file whose revision cannot be told: the query
+   *  answers only for what a window holds a watch on. */
+  revisionOf(absolutePath: string): string | null {
+    if (!this.watchers.has(absolutePath)) return null
+    return fileRevision(absolutePath) ?? null
   }
 
   /** The paths watched right now (tests, and the shell's diagnostics). */

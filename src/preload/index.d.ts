@@ -580,6 +580,11 @@ export interface SessionRecord {
   permissionDefault?: string
   /** PRDCT-4540: the provider the process went to off its connection. */
   connectionLeftFor?: string
+  /** PRDCT-5399: the limit report still open on the tab, and the plan its
+   *  agent last wrote. A listing says both on every record, null for none;
+   *  a record without the key comes from a host that predates them. */
+  limitReported?: LimitReport | null
+  planFilePath?: string | null
   /** The thread a Codex chat tab resumes on relaunch. */
   codexThreadId?: string
   /** Lane D (PRDCT-4427): the OpenCode session an OpenCode chat tab resumes

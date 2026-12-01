@@ -226,6 +226,59 @@ it('discovers default on the server, stamps keyed roots and prunes vanished file
   ])
   expect(window.electronAPI.unwatchClaveFile).toHaveBeenCalledWith(stale.filePath)
 })
+// PRDCT-5399: a reconnect to the server reads no file that already backs a
+// pin of the workspace (its watch tells it again when its revision moved
+// while the window was away); reading it asked the trust question again for
+// an untrusted file at every reconnect. Files added are read, files gone pruned.
+it('a reconnect reads only the files added meanwhile, and prunes the files gone', async () => {
+  const ws = workspace.useWorkspaceStore.getState().serverWorkspaces.vps[0]
+  vi.mocked(window.electronAPI.readAutoDiscoverConfig).mockResolvedValue({
+    enabled: true
+  } as never)
+  const discovered = vi.fn(async () => [
+    { name: 'repo-a', path: file('/repo/a/default.clave'), rootDir: file('/repo/a') }
+  ])
+  window.electronAPI.discoverClaveFilesRecursive = discovered as never
+  await pinned.refreshWorkspacePins(ws)
+  const read = vi.mocked(window.electronAPI.readClaveFile)
+  expect(read.mock.calls.map((c) => c[0])).toEqual([
+    file('/repo/default.clave'),
+    file('/repo/a/default.clave')
+  ])
+  read.mockClear()
+  // Meanwhile a repo was added, and nothing else changed.
+  discovered.mockResolvedValue([
+    { name: 'repo-a', path: file('/repo/a/default.clave'), rootDir: file('/repo/a') },
+    { name: 'repo-b', path: file('/repo/b/default.clave'), rootDir: file('/repo/b') }
+  ])
+  await pinned.refreshWorkspacePins(ws, { readPinned: false })
+  expect(read.mock.calls.map((c) => c[0])).toEqual([file('/repo/b/default.clave')])
+  expect(pinned.usePinnedStore.getState().pinnedGroups.map((p) => p.filePath)).toEqual([
+    file('/repo/default.clave'),
+    file('/repo/a/default.clave'),
+    file('/repo/b/default.clave')
+  ])
+  read.mockClear()
+  // A repo gone meanwhile loses its pin; the others are still not read.
+  discovered.mockResolvedValue([
+    { name: 'repo-b', path: file('/repo/b/default.clave'), rootDir: file('/repo/b') }
+  ])
+  await pinned.refreshWorkspacePins(ws, { readPinned: false })
+  expect(read).not.toHaveBeenCalled()
+  expect(pinned.usePinnedStore.getState().pinnedGroups.map((p) => p.filePath)).toEqual([
+    file('/repo/default.clave'),
+    file('/repo/b/default.clave')
+  ])
+  // A file pinned in another workspace is no pin of this one: it is read.
+  pinned.usePinnedStore.setState((state) => ({
+    pinnedGroups: state.pinnedGroups.map((p) =>
+      p.filePath === file('/repo/default.clave') ? { ...p, workspaceId: 'elsewhere' } : p
+    )
+  }))
+  await pinned.refreshWorkspacePins(ws, { readPinned: false })
+  expect(read.mock.calls.map((c) => c[0])).toEqual([file('/repo/default.clave')])
+})
+
 it('uses the explicit server profile and prunes when it disappears', async () => {
   const ws = {
     ...workspace.useWorkspaceStore.getState().serverWorkspaces.vps[0],

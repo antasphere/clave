@@ -10,7 +10,8 @@ import {
 import { HARNESS_BY_ID, sanitizeHarnessSettings } from '../shared/harness'
 import { preferencesManager } from './preferences-manager'
 import { findExecutable } from './shell-launch'
-import { accountOverrides } from './restart-overrides'
+import { accountOverrides, restartMovesTab } from './restart-overrides'
+import { setPlanRecorder } from './plan-record'
 import { dismissSessionOffers } from './copy-offer-manager'
 import { terminalJournal } from './terminal-journal'
 import {
@@ -45,7 +46,7 @@ import { connectionVariableNames } from './connection-handover'
 import { ledgerLineForReport } from './connection-watch'
 import { lineageOf } from './sessions/lineage'
 import { limitLiftedBy, limitReportOf } from './sessions/limit-report'
-import type { LimitReport } from '../shared/limit-report'
+import { sanitizeLimitReport, type LimitReport } from '../shared/limit-report'
 import { runtimeChoices } from '../shared/runtime-choices'
 import { appliedStyleFile, decideLaunchStyle } from './writing-styles/launch'
 import { withOpencodeInstructions } from './clave-tools-launch'
@@ -180,6 +181,11 @@ sessionManager.registerAdapter(piChatAdapter)
 // PRDCT-4540: a Pi tab's own report of its connection (Clave's Pi extension,
 // read by the state folder's watch on the Mac and on a Clave server) goes on
 // the tab's record, which `clave_list` reads, and to the windows.
+// PRDCT-5399: a plan a terminal Claude tab writes goes on its record before
+// the windows are told, so a window away at the time shows its button.
+setPlanRecorder((id, planPath) => {
+  ptyBackend.setSessionPlanFile(id, planPath)
+})
 setConnectionReportListener((id, leftFor, at) => {
   ptyBackend.setSessionConnectionLeft(id, leftFor)
   sessionConnectionChanged(id, leftFor)
@@ -885,6 +891,15 @@ class PtyManager {
     // only there, so it must be carried over or the tab survives one restart
     // with its name and comes back as its folder at the next.
     const previous = options?.adoptSessionId ? ptyBackend.getSessionRecord(session.id) : null
+    // The open limit report the tab comes back with (PRDCT-5399): the one a
+    // restart decided (null when it moved the tab), else the record's, which
+    // a restore at launch brings back. Armed again in this process's memory,
+    // which the record outlives, so the first turn served closes both.
+    const report =
+      options?.limitReported !== undefined
+        ? sanitizeLimitReport(options.limitReported)
+        : sanitizeLimitReport(previous?.limitReported)
+    if (report) this.reported.add(session.id)
     ptyBackend.writeEventSessionRecord({
       adapterId,
       transport: 'events',
@@ -942,6 +957,9 @@ class PtyManager {
       work: sanitizeWork(options?.work) ?? sanitizeWork(previous?.work),
       // Which projects it works on (PRDCT-5179), the same way.
       projects: sanitizeTabProjects(options?.projects) ?? sanitizeTabProjects(previous?.projects),
+      // The open limit report (PRDCT-5399): a restart's word, else the
+      // record's (a restore). Nothing for a tab with none.
+      ...(report ? { limitReported: report } : {}),
       // The writing style the agent was given (PRDCT-5166), by its id, so the
       // tab keeps it at every later launch; nothing for a tab given none.
       ...(options?.writingStyle && options.writingStyleText
@@ -1046,12 +1064,17 @@ class PtyManager {
           // change resends it.
           if (last) this.openReports.set(id, last)
           this.reported.add(id)
+          // On the tab's record first (PRDCT-5399): a window away when the
+          // news goes out reads it there, and one reading the server right
+          // after it agrees with what it heard.
+          ptyBackend.setSessionLimitReported(id, report)
           for (const listener of this.limitListeners) listener(id, report)
         } else if (
           this.reported.has(id) &&
           limitLiftedBy(stream.event.provider, stream.event.payload)
         ) {
           this.reported.delete(id)
+          ptyBackend.setSessionLimitReported(id, null)
           for (const listener of this.clearedListeners) listener(id)
         }
       }
@@ -1311,6 +1334,19 @@ class PtyManager {
     // A move to another provider (PRDCT-4300): the same tab, the other
     // adapter, the conversation converted there or carried as a message.
     const switching = adapterId !== undefined && adapterId !== record?.adapterId
+    // The open limit report (PRDCT-5399): a move to another account or
+    // adapter closes it on the record now, the moment the window closes its
+    // own, or a read between the move and the first answer would put the
+    // « out » pill back; the memory above still waits for that answer, so
+    // the windows present still hear it close. A restart on the same
+    // account carries it, read now: the kill takes the record.
+    const limitReported = restartMovesTab(
+      { ...previous, adapterId: record?.adapterId },
+      account,
+      adapterId
+    )
+      ? null
+      : record?.limitReported
     const options: PtySpawnOptions = {
       ...previous,
       adoptSessionId: id,
@@ -1343,6 +1379,8 @@ class PtyManager {
       // Which projects it works on (PRDCT-5179): the record's, for the same
       // reason; a reading made since the spawn wrote the record alone.
       projects: ptyBackend.getSessionRecord(id)?.projects,
+      // The open limit report, as decided above (PRDCT-5399).
+      limitReported,
       // The writing style it was given (PRDCT-5166), read now for the same
       // reason; the spawn applies it again, never the machine's default.
       writingStyle: record ? record.writingStyle : previous.writingStyle,

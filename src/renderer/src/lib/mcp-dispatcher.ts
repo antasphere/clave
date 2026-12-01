@@ -310,6 +310,9 @@ function handleList(payload: { callerSessionId?: string; workspace?: string }): 
       account: listedAccount(s),
       // PRDCT-4540: a tab whose process left its connection says so.
       connectionLeft: sessionConnectionLeft(s),
+      // PRDCT-5399: the limit its CLI reported, open until a turn is served:
+      // a server tab's as its record keeps it, read at every snapshot.
+      limit: s.limitReported ?? null,
       groupId: groupOfSession(state.groups, s.id)?.id ?? null,
       view: s.view ? { url: s.view.url, title: s.view.title ?? null } : null,
       workspaceId: s.workspaceId ?? null,
