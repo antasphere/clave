@@ -1,18 +1,24 @@
 import { isChatProfileRef, resolveProfileRef } from '../../../shared/open-session-modes'
 import { isDefaultClaudeAlias } from '../../../shared/claude-models'
 import { isValidModelName } from '../../../shared/model-name'
-import type { LauncherFamily } from '../../../shared/agent-launch'
+import { profileModel, profileNamesModel, type LauncherFamily } from '../../../shared/agent-launch'
 import type { InteractionMode } from '../../../shared/harness'
-import { selectedChatProfile, selectedLaunchProfile } from '../store/launch-profile-store'
+import {
+  profilesFor,
+  selectedChatProfile,
+  selectedLaunchProfile
+} from '../store/launch-profile-store'
 
 /**
  * The model a launch will run, as far as this Mac knows before the spawn
  * (PRDCT-4302): what the pool judges each account by, so a Fable week spent
  * never costs a launch on Opus its account (`accountForLaunch`). A CHAT
- * launch starts on the model last picked in a chat composer of its adapter
- * (main's `chat-model-default.ts`, kept in the `chatModels` preference); a
- * terminal CLI starts on its own default, which this Mac cannot read, so
- * such a launch is judged on the shared caps alone.
+ * launch starts on the model its profile names itself (PRDCT-5505), else on
+ * the one last picked in a chat composer of its adapter (main's
+ * `chat-model-default.ts`, kept in the `chatModels` preference); a terminal
+ * CLI starts on its own default, which this Mac cannot read, so such a
+ * launch is judged on the shared caps alone, and so is a chat whose profile
+ * names a model Clave does not pass on (a Vertex id).
  */
 type PooledProvider = 'claude' | 'codex'
 
@@ -60,9 +66,16 @@ export async function rememberedLaunchModel(
   read: (adapterId: string) => Promise<string | null | undefined> = (adapterId) =>
     window.electronAPI?.launchRememberedModel?.(adapterId) ?? Promise.resolve(undefined)
 ): Promise<string | undefined> {
-  const profileId = launchProfileId ?? selectedLaunchProfile(provider, workspaceId).id
+  const selected =
+    launchProfileId === undefined ? selectedLaunchProfile(provider, workspaceId) : undefined
+  const profileId = launchProfileId ?? selected!.id
   const adapterId = chatAdapterOf(provider, profileId)
   if (!adapterId) return undefined
+  // The spawn's own rule (`pty-manager.ts`, PRDCT-5505): a profile that names
+  // a model starts on it, never on the last pick. The profile is the one the
+  // window holds by that id; one it does not hold is judged by the last pick.
+  const profile = selected ?? profilesFor(provider).find((p) => p.id === profileId)
+  if (profileNamesModel(profile)) return profileModel(profile)
   // One read, from main (PRDCT-4420): until 11 November 2026 this asked
   // `preferences:get`, which answers from `clave-preferences.json`, while the
   // composer's pick is written to `preferences.json`; the launch never knew

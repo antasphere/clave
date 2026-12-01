@@ -612,12 +612,14 @@ const CLAUDE_VARIABLE_LEVELS: ReadonlyMap<string, string> = new Map([
 
 /**
  * What a Claude profile's effort variable makes the CLI do, read as Claude
- * Code 2.1.333 reads it (its own code, read by the lane's verifier on 1
- * December 2026, PRDCT-5505): the value lowercased, one of its levels (or
- * `med`) runs the chat at that level whatever `--effort` says; `auto`,
- * `unset` or a number decide too, at no level Clave can name; any other
- * value is ignored, and `--effort` stays in charge. Undefined when the
- * command sets no variable, or one the CLI ignores.
+ * Code 2.1.333 reads it (PRDCT-5505; measured value by value on the CLI
+ * itself on 1 December 2026, through its own settings answer, the rows of
+ * `agent-launch.test.ts`): the value trimmed and lowercased, one of its
+ * levels (or `med`) runs the chat at that level whatever `--effort` says;
+ * `auto`, `unset` or anything that starts as a whole number (`5`, `-5`,
+ * `12abc`, `3.5`) decide too, at no level Clave can name; any other value,
+ * the empty one included, is ignored, and `--effort` stays in charge.
+ * Undefined when the command sets no variable, or one the CLI ignores.
  */
 function claudeEffortVariable(profile: LaunchProfile): { level: string | null } | undefined {
   const raw = commandVariable(profile, CLAUDE_EFFORT_VARIABLE)
@@ -625,8 +627,10 @@ function claudeEffortVariable(profile: LaunchProfile): { level: string | null } 
   const value = raw.trim().toLowerCase()
   const level = CLAUDE_VARIABLE_LEVELS.get(value)
   if (level) return { level }
-  if (value === 'auto' || value === 'unset' || /^\d+$/.test(value)) return { level: null }
-  return undefined
+  if (value === 'auto' || value === 'unset') return { level: null }
+  // The CLI's own number reading: `parseInt`, so a sign, a decimal part or
+  // trailing letters still make a number.
+  return Number.isInteger(parseInt(value, 10)) ? { level: null } : undefined
 }
 
 /**

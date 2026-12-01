@@ -957,6 +957,46 @@ describe("a Claude profile's effort variable, read as the CLI reads it (PRDCT-55
     expect(profileEffort(variable('minimal', ['--effort', 'low']))).toBe('low')
   })
 
+  // Every row was measured on Claude Code 2.1.333 itself on 1 December 2026,
+  // through its own settings answer with no message sent: the variable set
+  // to the value, `--effort` to the flag, and the level it said it applied
+  // (null: none). The lane's verifier read the CLI's code as not trimming the
+  // variable (round 2); the CLI trims it.
+  it('starts every chat on the level the CLI itself applies, value by value (measured)', () => {
+    const measured: Array<[value: string, flag: string, applied: string | null]> = [
+      ['low', 'high', 'low'],
+      ['medium', 'high', 'medium'],
+      ['high', 'low', 'high'],
+      ['max', 'low', 'max'],
+      ['xhigh', 'low', 'xhigh'],
+      ['HIGH', 'low', 'high'],
+      ['med', 'low', 'medium'],
+      [' high', 'max', 'high'],
+      ['high ', 'max', 'high'],
+      [' XHigh ', 'low', 'xhigh'],
+      ['auto', 'high', null],
+      ['unset', 'high', null],
+      [' auto', 'max', null],
+      ['unset ', 'max', null],
+      ['5', 'high', null],
+      [' 5', 'max', null],
+      ['-5', 'max', null],
+      ['+5', 'max', null],
+      ['12abc', 'max', null],
+      ['3.5', 'max', null],
+      ['1e3', 'max', null],
+      ['minimal', 'max', 'max'],
+      ['ultracode', 'max', 'max'],
+      ['', 'max', 'max'],
+      ['   ', 'max', 'max']
+    ]
+    for (const [value, flag, applied] of measured)
+      expect(
+        chatStartEffort({ named: flag, profile: variable(value), remembered: 'medium' }) ?? null,
+        JSON.stringify(value)
+      ).toBe(applied)
+  })
+
   it('knows a profile names a model even when Clave does not pass it on', () => {
     const named = (value: string): LaunchProfile => ({
       id: 'p',

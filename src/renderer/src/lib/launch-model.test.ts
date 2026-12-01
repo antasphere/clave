@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 
 const selected = vi.hoisted(() => ({ claude: 'claude-chat', codex: 'codex-terminal' }))
+/** The profiles the window holds, as the host lists them (chat forms too). */
+const held = vi.hoisted(() => ({ profiles: [] as Array<Record<string, unknown>> }))
 vi.mock('../store/launch-profile-store', () => ({
-  selectedLaunchProfile: (family: 'claude' | 'codex') => ({ id: selected[family] }),
-  selectedChatProfile: () => undefined
+  selectedLaunchProfile: (family: 'claude' | 'codex') =>
+    held.profiles.find((p) => p.id === selected[family]) ?? { id: selected[family] },
+  selectedChatProfile: () => undefined,
+  profilesFor: (family: string) => held.profiles.filter((p) => p.family === family)
 }))
 import { chatAdapterOf, localOpenProfileId, rememberedLaunchModel } from './launch-model'
 
@@ -97,5 +101,61 @@ describe('rememberedLaunchModel', () => {
       throw new Error('no preferences')
     })
     expect(await rememberedLaunchModel('claude', 'claude-chat', null, failing)).toBeUndefined()
+  })
+})
+
+// The lane's verifier, round 2 (R2-1): since PRDCT-5505 a chat starts on the
+// model its profile names, so the launcher judges the account by that model,
+// never by the last pick the spawn no longer uses for it.
+describe('rememberedLaunchModel for a chat profile that names its own model (PRDCT-5505)', () => {
+  const profile = (
+    id: string,
+    family: string,
+    command: string[],
+    additionalArgs: string[] = []
+  ): void => {
+    held.profiles.push({ id, name: id, family, command, additionalArgs })
+  }
+  const lastPick = (): ReturnType<typeof vi.fn> =>
+    vi.fn(async (adapterId: string) =>
+      adapterId === 'claude-chat' ? 'claude-opus-5-5' : 'gpt-remembered'
+    )
+
+  it('answers the model the profile names, named or selected, and never asks for the last pick', async () => {
+    held.profiles.length = 0
+    profile('chat:claude:fable', 'claude', ['env', 'ANTHROPIC_MODEL=claude-fable-5-1', 'claude'])
+    profile('chat:codex:a', 'codex', ['codex'], ['-c', 'model="gpt-a"'])
+    const read = lastPick()
+    expect(await rememberedLaunchModel('claude', 'chat:claude:fable', null, read)).toBe(
+      'claude-fable-5-1'
+    )
+    expect(await rememberedLaunchModel('codex', 'chat:codex:a', 'ws', read)).toBe('gpt-a')
+    selected.claude = 'chat:claude:fable'
+    try {
+      expect(await rememberedLaunchModel('claude', undefined, 'ws', read)).toBe('claude-fable-5-1')
+    } finally {
+      selected.claude = 'claude-chat'
+    }
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('answers nothing for one naming a model Clave does not pass on, and the last pick for one naming none', async () => {
+    held.profiles.length = 0
+    profile('chat:claude:vertex', 'claude', [
+      'env',
+      'ANTHROPIC_MODEL=claude-sonnet-4-5@20250929',
+      'claude'
+    ])
+    profile('chat:claude:plain', 'claude', ['claude'])
+    const read = lastPick()
+    expect(await rememberedLaunchModel('claude', 'chat:claude:vertex', null, read)).toBeUndefined()
+    expect(read).not.toHaveBeenCalled()
+    expect(await rememberedLaunchModel('claude', 'chat:claude:plain', null, read)).toBe(
+      'claude-opus-5-5'
+    )
+    // A chat profile the window does not hold is judged by the last pick, as before.
+    expect(await rememberedLaunchModel('claude', 'chat:claude:unknown', null, read)).toBe(
+      'claude-opus-5-5'
+    )
   })
 })
