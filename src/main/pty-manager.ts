@@ -5,6 +5,7 @@ import {
   chatStartEffort,
   isCodexRung,
   profileModel,
+  profileNamesModel,
   profileSetsPermissions,
   sanitizeCarriedLaunchProfile,
   type LauncherFamily
@@ -492,7 +493,9 @@ class PtyManager {
       options = { ...options, piSessionId: options.resumeSessionId, resumeSessionId: undefined }
     // A fresh chat that names no model starts on the one its profile names,
     // else the one last picked in a chat composer (#423, PRDCT-5505: the
-    // last pick, passed as the CLI's own flag, overrode a profile's model). A
+    // last pick, passed as the CLI's own flag, overrode a profile's model).
+    // A profile that names one Clave does not pass on (a Vertex id) gets no
+    // last pick either: the CLI reads the profile's own. A
     // restored or resumed tab keeps its own, and a launch that names a model
     // (MCP, a .clave file) gets exactly that.
     // A Pi or OpenCode chat on a stored connection is not: the connection
@@ -507,7 +510,9 @@ class PtyManager {
       !options?.model &&
       !options?.adoptSessionId &&
       !options?.resumeSessionId
-        ? (profileModel(ownProfile) ?? rememberedChatModel(adapter.id))
+        ? profileNamesModel(ownProfile)
+          ? profileModel(ownProfile)
+          : rememberedChatModel(adapter.id)
         : undefined
     if (startModel) options = { ...options, model: startModel }
     // The effort a chat starts on (#423, PRDCT-5505): the launch's (a

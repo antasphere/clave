@@ -599,27 +599,71 @@ function codexConfigValue(tokens: readonly string[], key: string): string | unde
  *  Code 2.1.333 runs at the variable's level whatever the flag says, read
  *  back through its own settings answer on 1 December 2026 (PRDCT-5505). */
 const CLAUDE_EFFORT_VARIABLE = 'CLAUDE_CODE_EFFORT_LEVEL'
+/** The levels Claude Code 2.1.333 takes from that variable, lowercased
+ *  first, `med` standing for medium. */
+const CLAUDE_VARIABLE_LEVELS: ReadonlyMap<string, string> = new Map([
+  ['low', 'low'],
+  ['medium', 'medium'],
+  ['med', 'medium'],
+  ['high', 'high'],
+  ['xhigh', 'xhigh'],
+  ['max', 'max']
+])
+
+/**
+ * What a Claude profile's effort variable makes the CLI do, read as Claude
+ * Code 2.1.333 reads it (its own code, read by the lane's verifier on 1
+ * December 2026, PRDCT-5505): the value lowercased, one of its levels (or
+ * `med`) runs the chat at that level whatever `--effort` says; `auto`,
+ * `unset` or a number decide too, at no level Clave can name; any other
+ * value is ignored, and `--effort` stays in charge. Undefined when the
+ * command sets no variable, or one the CLI ignores.
+ */
+function claudeEffortVariable(profile: LaunchProfile): { level: string | null } | undefined {
+  const raw = commandVariable(profile, CLAUDE_EFFORT_VARIABLE)
+  if (raw === undefined) return undefined
+  const value = raw.trim().toLowerCase()
+  const level = CLAUDE_VARIABLE_LEVELS.get(value)
+  if (level) return { level }
+  if (value === 'auto' || value === 'unset' || /^\d+$/.test(value)) return { level: null }
+  return undefined
+}
 
 /**
  * The reasoning effort a profile's own command starts its agent on (#423,
  * PRDCT-5505), read as the CLI reads it: Claude's `--effort <level>` or
- * `--effort=<level>` (the later one winning, as on the command line), and
- * over both the `CLAUDE_CODE_EFFORT_LEVEL` a wrapper in its command sets;
- * Codex's config override of `model_reasoning_effort`. Undefined when the
- * profile names none, or names something that is not a level.
+ * `--effort=<level>` (the later one winning, as on the command line), unless
+ * the `CLAUDE_CODE_EFFORT_LEVEL` a wrapper in its command sets decides
+ * (`claudeEffortVariable`); Codex's config override of
+ * `model_reasoning_effort`. Undefined when the profile names none, names
+ * something that is not a level, or leaves it to a variable at no level.
  */
 export function profileEffort(profile: LaunchProfile | undefined): string | undefined {
   if (profile?.family !== 'claude' && profile?.family !== 'codex') return undefined
   const tokens = [...profile.command, ...profile.additionalArgs]
   let value: string | undefined
   if (profile.family === 'claude') {
+    const variable = claudeEffortVariable(profile)
+    if (variable) return variable.level ?? undefined
     tokens.forEach((token, index) => {
       if (token === '--effort') value = tokens[index + 1]
       else if (token.startsWith('--effort=')) value = token.slice('--effort='.length)
     })
-    value = commandVariable(profile, CLAUDE_EFFORT_VARIABLE) ?? value
   } else value = codexConfigValue(tokens, 'model_reasoning_effort')
   return value !== undefined && isValidEffort(value) ? value : undefined
+}
+
+/** The model a profile's own command names, whatever it is: Claude's
+ *  `ANTHROPIC_MODEL` set by a wrapper in its command, Codex's config override
+ *  of `model`. Undefined when it names none (an empty value names none). */
+function profileModelValue(profile: LaunchProfile | undefined): string | undefined {
+  const value =
+    profile?.family === 'claude'
+      ? commandVariable(profile, 'ANTHROPIC_MODEL')
+      : profile?.family === 'codex'
+        ? codexConfigValue([...profile.command, ...profile.additionalArgs], 'model')
+        : undefined
+  return value?.trim() ? value.trim() : undefined
 }
 
 /**
@@ -628,16 +672,12 @@ export function profileEffort(profile: LaunchProfile | undefined): string | unde
  * Codex's `-m` are Clave's own flags, so a profile names its model in the
  * `ANTHROPIC_MODEL` a wrapper in its command sets (which the CLI's `--model`
  * beats), or in Codex's config override of `model`. Undefined when it names
- * none, or names something that is not a model name.
+ * none, or names one Clave does not pass on a command line (a Vertex id with
+ * its `@`, Claude's `default`): `profileNamesModel` says it named one all
+ * the same.
  */
 export function profileModel(profile: LaunchProfile | undefined): string | undefined {
-  if (!profile) return undefined
-  const value =
-    profile.family === 'claude'
-      ? commandVariable(profile, 'ANTHROPIC_MODEL')
-      : profile.family === 'codex'
-        ? codexConfigValue([...profile.command, ...profile.additionalArgs], 'model')
-        : undefined
+  const value = profileModelValue(profile)
   // Claude's `default` alias names no model: a chat launched on it reads
   // "Default" for good (PRDCT-4256), so it counts as none.
   return value !== undefined && isValidModelName(value) && !isDefaultClaudeAlias(value)
@@ -645,13 +685,22 @@ export function profileModel(profile: LaunchProfile | undefined): string | undef
     : undefined
 }
 
+/** Whether a profile's own command names a model at all, one Clave passes on
+ *  or not: the model last picked is then never added, since the CLI's flag
+ *  would beat the profile's own choice (the lane's verifier, round 1). */
+export function profileNamesModel(profile: LaunchProfile | undefined): boolean {
+  return profileModelValue(profile) !== undefined
+}
+
 /**
  * The effort a new chat starts on (#423, PRDCT-5505): the one its launch
  * names (a routine's, an agent's open, a restored tab's record), else its
  * profile's own, else the one last picked in a composer on its adapter. A
- * Claude profile's `CLAUDE_CODE_EFFORT_LEVEL` comes first all the same: the
- * CLI runs at it whatever `--effort` says, and Clave does not rewrite the
- * person's command, so the chat and its record say that level.
+ * Claude profile's `CLAUDE_CODE_EFFORT_LEVEL` decides first when the CLI
+ * takes it (`claudeEffortVariable`): the CLI then runs at it whatever
+ * `--effort` says, and Clave does not rewrite the person's command, so the
+ * chat and its record say that level, or none when it is a level Clave
+ * cannot name.
  */
 export function chatStartEffort(input: {
   named?: string
@@ -659,10 +708,8 @@ export function chatStartEffort(input: {
   remembered?: string
 }): string | undefined {
   const variable =
-    input.profile?.family === 'claude'
-      ? commandVariable(input.profile, CLAUDE_EFFORT_VARIABLE)
-      : undefined
-  if (variable !== undefined && isValidEffort(variable)) return variable
+    input.profile?.family === 'claude' ? claudeEffortVariable(input.profile) : undefined
+  if (variable) return variable.level ?? undefined
   return input.named ?? profileEffort(input.profile) ?? input.remembered
 }
 

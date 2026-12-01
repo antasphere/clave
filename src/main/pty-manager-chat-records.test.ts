@@ -755,8 +755,11 @@ describe('a chat starts on the effort last picked in a composer', () => {
 describe("a chat starts on its profile's own effort (#423, PRDCT-5505)", () => {
   const spawned = (adapter: {
     spawn: { mock: { calls: unknown[][] } }
-  }): { effort?: string; options: { effort?: string } } =>
-    adapter.spawn.mock.calls.at(-1)![0] as { effort?: string; options: { effort?: string } }
+  }): { effort?: string; options: { effort?: string; model?: string } } =>
+    adapter.spawn.mock.calls.at(-1)![0] as {
+      effort?: string
+      options: { effort?: string; model?: string }
+    }
   const recorded = (): Record<string, unknown> =>
     (
       mocks.backend.writeEventSessionRecord.mock.calls.at(-1) as unknown as [
@@ -859,6 +862,21 @@ describe("a chat starts on its profile's own effort (#423, PRDCT-5505)", () => {
       model: 'gpt-named'
     })
     expect(spawned(codex).options).toMatchObject({ model: 'gpt-named' })
+  })
+
+  // The lane's verifier, round 1 (F5, F6).
+  it("lets a named effort through when the profile's variable is a value the CLI ignores", async () => {
+    mocks.resolvedProfile = profile(['env', 'CLAUDE_CODE_EFFORT_LEVEL=minimal', 'claude'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', effort: 'max' })
+    expect(spawned(mocks.claude).options.effort).toBe('max')
+    expect(recorded()).toMatchObject({ effort: 'max' })
+  })
+
+  it('adds no last pick to a profile that names a model Clave does not pass on', async () => {
+    mocks.remembered.mockReturnValue('claude-opus-5-5')
+    mocks.resolvedProfile = profile(['env', 'ANTHROPIC_MODEL=claude-sonnet-4-5@20250929', 'claude'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.model).toBeUndefined()
   })
 
   it('writes the effort it starts on to the record from the first frame, the profile’s or the last pick', async () => {
