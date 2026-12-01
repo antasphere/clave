@@ -1261,7 +1261,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
     'clave_move_session',
     {
       description:
-        'Move an existing Clave tab into a group, or out of its group with "root" — and, with window, into another WINDOW (tmux-backed tabs only: the tab keeps its id and scrollback). Use this instead of closing and recreating a session. Note: moving the last tab out of a group deletes that group (including its quick-launch terminal configs).',
+        'Move an existing Clave tab, with the tabs nested under it, into a group, or out of its group with "root" — and, with window, into another WINDOW (tmux-backed tabs only: the tab keeps its id and scrollback; the tabs nested under it stay in their window). Use this instead of closing and recreating a session. Note: moving the last tab out of a group deletes that group (including its quick-launch terminal configs).',
       inputSchema: {
         sessionId: z.string().describe('Id of the session to move, or "mine" for the calling tab'),
         groupId: z

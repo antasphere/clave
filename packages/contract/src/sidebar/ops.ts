@@ -16,7 +16,13 @@
  *  here so a browser page reads it without the schemas (PRDCT-4236). */
 export const SERVER_LAYOUT_KEY = 'server'
 
-export { moveLayoutItems, type MovePosition, type OpsGroup, type OpsLayout } from './ops-move'
+export {
+  layoutRowIds,
+  moveLayoutItems,
+  type MovePosition,
+  type OpsGroup,
+  type OpsLayout
+} from './ops-move'
 export {
   absorbLayout,
   mergeLayoutForKeys,

@@ -17,6 +17,7 @@ export const AFTER_SPAWN = {
   name: 'was not renamed',
   place: 'was not placed in the sidebar',
   group: 'was not placed in its group',
+  nest: 'was not placed beside the tab it is nested under',
   size: 'its terminal could not be sized to start'
 } as const
 

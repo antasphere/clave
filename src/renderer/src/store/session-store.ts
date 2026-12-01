@@ -12,7 +12,7 @@ import { usePluginUIStore } from '../components/plugins/plugin-ui-store'
 import type { GitRangeDirection } from '../../../shared/git-range'
 import type { WorkAssignment } from '@clave/contract/work-rules'
 import type { TabProjects } from '@clave/contract/tab-projects-rules'
-import { nestedUnder, nestRefusal, type NestRecord } from '@clave/contract/nest-rules'
+import { nestedUnder, nestRefusal, withNested, type NestRecord } from '@clave/contract/nest-rules'
 import { nestApi } from '../lib/nest-api'
 import { NEST_SERVER_NOT_NAMED, NestRefused } from '../../../shared/nest-tools'
 import { SERVER_SILENT } from '../../../shared/helper-preferences'
@@ -1894,13 +1894,18 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   setFocusedSession: (id) => set(() => ({ focusedSessionId: id })),
 
-  createGroup: (sessionIds, name?, workspaceId?, options?) => {
+  createGroup: (requestedIds, name?, workspaceId?, options?) => {
     let created: string | undefined
     set((state) => {
+      // A tab goes into the group with the tabs nested under it, as a move
+      // takes them along (PRDCT-4997): left where they were, they would come
+      // out of the group as rows of their own each time it folds (PRDCT-5484).
+      const sessionIds = withNested(nestRecordsOf(state), requestedIds)
       const sidebarUndoStack = pushSidebarSnapshot(state.sidebarUndoStack, snapshotSidebar(state))
       groupCounter++
       const groupName = name || `Group ${groupCounter}`
-      const firstSession = state.sessions.find((s) => sessionIds.includes(s.id))
+      // The group's folder and home are read from a tab the caller named.
+      const firstSession = state.sessions.find((s) => requestedIds.includes(s.id))
       if (sessionIds.some((id) => ownerOf(id) !== ownerOf(firstSession?.id))) return {}
       const newGroup: SessionGroup = {
         id: resourceKey('group', ownerOf(firstSession?.id), `group-${Date.now()}-${groupCounter}`),
@@ -2184,16 +2189,9 @@ export const useSessionStore = create<SessionState>((set) => ({
       // one place per id, no group inside a group, only a group emptied by
       // this move is dropped. A no-op drop records no undo step.
       // A tab moves with the tabs nested under it (PRDCT-4997), so they stay
-      // right behind it wherever it lands; groups and file tabs move alone.
-      const records = nestRecordsOf(state)
-      const sessionIds = new Set(state.sessions.map((s) => s.id))
-      const ids: string[] = []
-      for (const itemId of itemIds) {
-        if (!ids.includes(itemId)) ids.push(itemId)
-        if (!sessionIds.has(itemId)) continue
-        for (const nested of nestedUnder(records, itemId))
-          if (!ids.includes(nested)) ids.push(nested)
-      }
+      // right behind it wherever it lands; groups and file tabs move alone,
+      // nothing being nested under them. The rule every road follows.
+      const ids = withNested(nestRecordsOf(state), itemIds)
       const next = moveLayoutItems(
         { groups: state.groups, displayOrder: getDisplayOrder(state) },
         ids,

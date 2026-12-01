@@ -154,3 +154,28 @@ export function nestedUnder(all: ReadonlyArray<NestRecord>, id: string): string[
   }
   return out
 }
+
+/**
+ * `ids`, each followed by the tabs nested under it, every id once: what moves
+ * when a tab is moved or put in a group. Every road that moves a tab takes its
+ * nest along, the sidebar's and the agents' alike (PRDCT-5484): a nested tab
+ * left behind is still drawn under its parent while the parent's row is in
+ * sight, then comes out as a row of its own, outside the parent's group, the
+ * moment that group folds. A road that reads the records of a whole server
+ * passes only the rows of the layout it moves in, so a tab nested from
+ * another window stays in that window.
+ */
+export function withNested(all: ReadonlyArray<NestRecord>, ids: ReadonlyArray<string>): string[] {
+  const out: string[] = []
+  const taken = new Set<string>()
+  const take = (id: string): void => {
+    if (taken.has(id)) return
+    taken.add(id)
+    out.push(id)
+  }
+  for (const id of ids) {
+    take(id)
+    for (const nested of nestedUnder(all, id)) take(nested)
+  }
+  return out
+}

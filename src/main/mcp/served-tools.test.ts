@@ -282,6 +282,35 @@ describe('serveCommand', () => {
       )
     })
 
+    it('takes the tabs nested under the tab along, those its window holds only (PRDCT-5484)', async () => {
+      // s1 stands at the top level with a tab nested under it, nested again
+      // under that one; a tab of the other window is nested under s1 too.
+      const h = setup({
+        layouts: [
+          {
+            ...layout('wA', [group('g1', { name: 'Build', workspaceId: 'ws1' })]),
+            displayOrder: ['g1', 's1', 'kid', 'other', 'grandkid']
+          },
+          { ...layout('wB', []), displayOrder: ['far-kid'] }
+        ],
+        sessions: ['s1', 'kid', 'grandkid', 'other', 'far-kid'].map((id) => session(id)),
+        records: {
+          s1: record('s1', { workspaceId: 'ws1' }),
+          kid: record('kid', { workspaceId: 'ws1', spawnedBy: 's1' }),
+          grandkid: record('grandkid', { workspaceId: 'ws1', spawnedBy: 'kid' }),
+          other: record('other', { workspaceId: 'ws1' }),
+          'far-kid': record('far-kid', { workspaceId: 'ws1', spawnedBy: 's1' })
+        }
+      })
+      const s1 = { sessionId: 's1' }
+      expect(await move(h, { ...s1, groupId: 'Build' })).toEqual({ ...s1, groupId: 'g1' })
+      expect(await move(h, { ...s1, groupId: 'root' })).toEqual({ ...s1, groupId: null })
+      expect(h.argsOf('sidebar.moveItems')).toEqual([
+        { windowKey: 'wA', itemIds: ['s1', 'kid', 'grandkid'], targetId: 'g1', position: 'inside' },
+        { windowKey: 'wA', itemIds: ['s1', 'kid', 'grandkid'], targetId: null, position: 'after' }
+      ])
+    })
+
     it('leaves a cross-workspace placement to the window', async () => {
       const h = setup(world())
       expect(await move(h, { sessionId: 's1', groupId: 'g2' })).toBe(NOT_SERVED)

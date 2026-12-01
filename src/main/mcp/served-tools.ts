@@ -30,6 +30,7 @@ import {
   getSession,
   groupOfSession,
   groupOptions,
+  layoutNestRecords,
   modeOf,
   resolveGroupRef,
   resolveWorkspace,
@@ -41,6 +42,7 @@ import {
 import { sessionTools } from './served-session-tools'
 import { workTools } from './served-work-tools'
 import { nestTools } from './served-nest-tools'
+import { withNested } from '@clave/contract/nest-rules'
 import { isServerTabRef } from './session-targets'
 import { ATTACHED_COMMANDS, attachedShell } from './served-attached'
 import {
@@ -200,24 +202,29 @@ async function moveSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
   }
 
   const groupRef = str(p.groupId) ?? ''
+  // The renderer resolved the group in the window the session lives in.
+  const layout = await ctx.api.sidebar.getLayout(placeKey)
+  // The tab moves with the tabs nested under it, as the sidebar's own move
+  // takes them (PRDCT-4997): left behind, they would come out of the group
+  // as rows of their own each time it folds (PRDCT-5484). Only those this
+  // window's layout holds: a tab moved here from another window comes alone.
+  const itemIds = withNested(layoutNestRecords(ctx, layout), [id])
   if (groupRef === 'root') {
     await ctx.api.sidebar.moveItems({
       windowKey: placeKey,
-      itemIds: [id],
+      itemIds,
       targetId: null,
       position: 'after'
     })
     return { sessionId: id, groupId: null }
   }
-  // The renderer resolved the group in the window the session lives in.
-  const layout = await ctx.api.sidebar.getLayout(placeKey)
   const { group } = resolveGroupRef([layout], placeKey, groupRef, groupOptions(ctx))
   const recordWs = ctx.shell.record(id)?.workspaceId ?? null
   // Aligning a tab's workspace to its group's is the window's work still.
   if (!moved && (group.workspaceId ?? null) !== recordWs) return NOT_SERVED
   await ctx.api.sidebar.moveItems({
     windowKey: placeKey,
-    itemIds: [id],
+    itemIds,
     targetId: group.id,
     position: 'inside'
   })

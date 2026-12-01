@@ -20,6 +20,7 @@ import type {
 } from '@clave/server'
 import { RoutineReportRefusal } from '../routines/service'
 import { SERVER_LAYOUT_KEY } from '@clave/contract/sidebar'
+import { layoutRowIds } from '@clave/contract/sidebar/ops'
 import type { SidebarLayouts } from '@clave/server/sidebar-layouts'
 import { BUILT_IN_LAUNCH_PROFILES, type LauncherFamily } from '../../shared/agent-launch'
 import {
@@ -92,7 +93,7 @@ import {
 } from './session-targets'
 import { planResumeFromRecords } from './conversation-history'
 import type { ServerEvent } from '@clave/contract/events'
-import { nestedUnder } from '@clave/contract/nest-rules'
+import { nestedUnder, withNested, type NestRecord } from '@clave/contract/nest-rules'
 import {
   ATTACH_SESSION_ARGS,
   ATTACH_SESSION_DESCRIPTION,
@@ -296,6 +297,27 @@ function buildServer(
     groups()
       .get(SERVER_LAYOUT_KEY)
       .groups.some((g) => g.id === groupId && g.sessionIds.includes(id))
+  /** The group the sidebar shows a tab in, or null at the top level. */
+  const groupHolding = (id: string): string | null =>
+    groups()
+      .get(SERVER_LAYOUT_KEY)
+      .groups.find((g) => g.sessionIds.includes(id))?.id ?? null
+  /** The rows of this server's sidebar as the nesting rule reads them: what a
+   *  tab moved there takes along (`withNested`, PRDCT-5484). A host with no
+   *  records gives no links, and a tab then moves alone. */
+  const rowRecords = (): NestRecord[] => {
+    let records: readonly SessionRecord[] = []
+    try {
+      records = sessions.listAdoptableRecords()
+    } catch {
+      // A host with no records: nothing is nested.
+    }
+    const under = new Map(records.map((r) => [r.id, r.spawnedBy ?? null]))
+    return layoutRowIds(groups().get(SERVER_LAYOUT_KEY)).map((id) => ({
+      id,
+      under: under.get(id) ?? null
+    }))
+  }
   const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
   /** A tab's record, as this host keeps it; undefined when it keeps none. */
   const recordOf = (id: string): SessionRecord | undefined => {
@@ -992,6 +1014,20 @@ function buildServer(
         }
         if (holds(groupId, info.id)) placed = groupId
         else warnings.push(`Group "${groupId}" no longer exists; the tab is at the top level.`)
+      } else if (args.attachToParent && sidebar) {
+        // Opened nested, the tab lands right after its caller, inside the
+        // caller's group when it has one, as a nesting by drag places it
+        // (PRDCT-4997): at the top of the sidebar it would come out of that
+        // group as a row of its own each time the group folds (PRDCT-5484).
+        // A caller the sidebar does not show leaves it where the start put it.
+        try {
+          if (layoutRowIds(sidebar.get(SERVER_LAYOUT_KEY)).includes(sessionId)) {
+            sidebar.moveItems(SERVER_LAYOUT_KEY, [info.id], sessionId, 'after')
+            placed = groupHolding(info.id)
+          }
+        } catch {
+          // The tab exists; where its row sits is left as it was.
+        }
       }
       // A terminal starts its process at its first size; no window gives it one here.
       if (sessions.get(info.id)?.transport === 'pty')
@@ -1126,7 +1162,8 @@ function buildServer(
   server.registerTool(
     'clave_move_session',
     {
-      description: "Move a session into a group of this server's sidebar.",
+      description:
+        "Move a session, with the tabs nested under it, into a group of this server's sidebar.",
       inputSchema: {
         sessionId: z.string().describe('Id of the session to move, or "mine" for the calling tab'),
         groupId: z.string().describe('Group id from clave_create_group')
@@ -1135,7 +1172,10 @@ function buildServer(
     async (args) => {
       const id = known(args.sessionId)
       const groupId = knownGroup(args.groupId)
-      groups().moveItems(SERVER_LAYOUT_KEY, [id], groupId, 'inside')
+      // With the tabs nested under it, as the sidebar's own move takes them
+      // (PRDCT-4997): left behind, they would come out of the group as rows of
+      // their own each time it folds (PRDCT-5484).
+      groups().moveItems(SERVER_LAYOUT_KEY, withNested(rowRecords(), [id]), groupId, 'inside')
       if (!holds(groupId, id)) throw new Error(`Unknown group "${groupId}".`)
       return text({ sessionId: id, groupId })
     }
