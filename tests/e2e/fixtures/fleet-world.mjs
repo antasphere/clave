@@ -203,6 +203,11 @@ export async function fleetWorld(
   keychain?.create()
   const codexStubDir = codexStub ? seedCodexStub(fixturePath(`${run}-codex-stub`)) : null
   const options = {
+    // How long a daemon may take to announce itself: about 8 s on a machine at
+    // a load average of 45, past the harness's default 15 s at 70 (measured
+    // on 1 December 2026, two of four starts timed out). A daemon that exits
+    // still fails at once ("exited before readiness").
+    timeoutMs: 45_000,
     env: {
       SHELL: '/bin/sh',
       ...(keychain && { CLAVE_KEYCHAIN_FILE: keychain.file }),
