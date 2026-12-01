@@ -184,11 +184,16 @@ export function setupSpawnFlags(
   // A profile that sets its own permissions keeps them: no default rung
   // travels with it (verifier, round 2). The profile is the one named, else
   // the family's selected one.
+  // A Clave server applies its own default rung and keeps its own profile's
+  // permissions when the launch names none (`pty-manager.ts`): this Mac's
+  // rung, judged against this Mac's profiles, never travels to it (#423,
+  // PRDCT-5505). The model picked still does.
   const profile =
-    (launchProfileId && profilesFor(setup.kind).find((p) => p.id === launchProfileId)) ||
-    selectedLaunchProfile(setup.kind, workspaceId)
+    !toServer &&
+    ((launchProfileId && profilesFor(setup.kind).find((p) => p.id === launchProfileId)) ||
+      selectedLaunchProfile(setup.kind, workspaceId))
   const rung =
-    setup.dangerousMode || (profile && profileSetsPermissions(profile))
+    toServer || setup.dangerousMode || (profile && profileSetsPermissions(profile))
       ? undefined
       : permissionRungFor(useLaunchSettingsStore.getState().harnesses, setup.kind)
   return {
