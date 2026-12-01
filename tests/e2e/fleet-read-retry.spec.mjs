@@ -73,6 +73,7 @@ export async function run(t) {
       }
     }
     refusal.stop()
+    const stoppedAt = Date.now()
     const refused = refusal.count - before
     assert.equal(await row.count(), 0, 'the window has not read the new tab while refused')
     // From here on nothing is sent to the server.
@@ -80,6 +81,7 @@ export async function run(t) {
       () => true,
       () => false
     )
+    const shownAfterMs = shown ? Date.now() - stoppedAt : null
     const entries = [...observer.entries]
     const lastRefusal = entries.findLastIndex(
       (e) => readsTabs(e.method, e.path) && e.status === 503
@@ -89,16 +91,19 @@ export async function run(t) {
     )
     const between = read < 0 ? entries.slice(lastRefusal + 1) : entries.slice(lastRefusal + 1, read)
     const writes = between.filter((e) => !READS.has(e.method))
+    const observed = {
+      shown,
+      shownAfterMs,
+      refused,
+      lastRefusal,
+      read,
+      between: between.map((e) => `${e.method} ${e.path} ${e.status}`)
+    }
+    console.log(JSON.stringify({ readRetry: observed }))
     t.check(
       "a read of the server's tabs that failed is read again by itself, and the tab started meanwhile shows",
       shown && lastRefusal >= 0 && read > lastRefusal && writes.length === 0,
-      {
-        shown,
-        refused,
-        lastRefusal,
-        read,
-        between: between.map((e) => `${e.method} ${e.path} ${e.status}`)
-      }
+      observed
     )
     assert.deepEqual(mac.errors, [])
   } finally {
