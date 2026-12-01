@@ -2116,3 +2116,162 @@ describe("clave_launch_options and clave_open_session agree on a server's stored
     expect(fleetProviderConnections).toHaveBeenCalledTimes(1)
   })
 })
+
+/* Valentin's report #423 (PRDCT-5504): his Mac's clave_list named no
+   workspace for any tab of his server, while the server stamps each with its
+   own; and he saw a Codex tab missing and no group on the server's tabs.
+   The snapshot below is what the preload hands the window for such a server:
+   the ids keyed by the server, the records' workspace keyed the same way, a
+   Codex chat started from the phone at the top level and a Claude chat in a
+   group of the server's layout. */
+describe('clave_list lists a server’s tabs as the server has them (#423, PRDCT-5504)', () => {
+  // A server of its own for each test: the fleet store keeps what it last
+  // took from a server (its layout's revision), which a reset of the session
+  // store does not take back.
+  let serial = 0
+  let server = ''
+  let ws = ''
+  let phone = ''
+  let grouped = ''
+  let group = ''
+  const dispatch = async (
+    command: string,
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; result?: unknown; error?: string }> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ ok: boolean; result?: unknown; error?: string }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: command, command, payload })
+    try {
+      return await response
+    } finally {
+      unsubscribe()
+    }
+  }
+  const record = (id: string, adapterId: string, provider: string): Record<string, unknown> => ({
+    id,
+    kind: 'chat',
+    cwd: '/home/ubuntu',
+    name: null,
+    createdAt: 1,
+    alive: true,
+    windowKey: 'server',
+    adapterId,
+    provider,
+    workspaceId: ws
+  })
+  beforeEach(async () => {
+    server = `srv-nitnelav-${++serial}`
+    ws = resourceKey('workspace', server, 'ubuntu-ws')
+    phone = resourceKey('session', server, 'phone-codex')
+    grouped = resourceKey('session', server, 'grouped-claude')
+    group = resourceKey('group', server, 'g-1')
+    const { applyFleetSnapshot } = await import('../store/fleet-store')
+    useWorkspaceStore.setState({
+      workspaces: [{ id: 'mac-ws', name: 'Mac', rootDir: '/Users/me', createdAt: 1 }] as never,
+      serverWorkspaces: {
+        [server]: [{ id: ws, name: 'Ubuntu', rootDir: '/home/ubuntu', createdAt: 1 }] as never
+      },
+      activeWorkspaceId: null
+    })
+    useSessionStore.setState({ sessions: [], groups: [], displayOrder: [] } as never)
+    applyFleetSnapshot({
+      serverId: server,
+      sessions: [
+        {
+          id: phone,
+          provider: 'codex',
+          transport: 'events',
+          cwd: '/home/ubuntu',
+          windowKey: 'server',
+          state: 'idle',
+          createdAt: 1,
+          adapterId: 'codex-chat',
+          title: 'ubuntu'
+        },
+        {
+          id: grouped,
+          provider: 'claude',
+          transport: 'events',
+          cwd: '/home/ubuntu',
+          windowKey: 'server',
+          state: 'idle',
+          createdAt: 2,
+          adapterId: 'claude-chat',
+          title: 'memoire'
+        }
+      ],
+      records: [
+        record(phone, 'codex-chat', 'codex'),
+        record(grouped, 'claude-chat', 'claude')
+      ] as never,
+      layout: {
+        windowKey: 'server',
+        revision: 1,
+        groups: [
+          {
+            id: group,
+            name: 'Memoire',
+            cwd: '/home/ubuntu',
+            sessionIds: [grouped],
+            terminals: [],
+            collapsed: false
+          }
+        ],
+        displayOrder: [phone, group]
+      }
+    } as never)
+  })
+  afterEach(() => {
+    useSessionStore.setState({ sessions: [], groups: [], displayOrder: [] } as never)
+  })
+
+  const listed = async (): Promise<Array<Record<string, unknown>>> => {
+    const answer = (await dispatch('list', {})) as {
+      result: { sessions: Array<Record<string, unknown>>; groups: Array<Record<string, unknown>> }
+    }
+    return answer.result.sessions
+  }
+
+  it('names the server workspace of each server tab, as it names a workspace of this Mac', async () => {
+    const rows = await listed()
+    expect(rows.find((s) => s.id === phone)).toMatchObject({
+      workspaceId: ws,
+      workspaceName: 'Ubuntu'
+    })
+    expect(rows.find((s) => s.id === grouped)).toMatchObject({
+      workspaceId: ws,
+      workspaceName: 'Ubuntu'
+    })
+  })
+
+  it('names the server workspace of a server group too', async () => {
+    useSessionStore.setState((state) => ({
+      groups: state.groups.map((g) => (g.id === group ? { ...g, workspaceId: ws } : g))
+    }))
+    const answer = (await dispatch('list', {})) as {
+      result: { groups: Array<Record<string, unknown>> }
+    }
+    expect(answer.result.groups.find((g) => g.id === group)).toMatchObject({
+      workspaceId: ws,
+      workspaceName: 'Ubuntu'
+    })
+  })
+
+  it('lists the Codex tab the phone started (#423: one was missing)', async () => {
+    const rows = await listed()
+    expect(rows.find((s) => s.id === phone)).toMatchObject({ mode: 'codex', alive: true })
+  })
+
+  it('names the group of a server tab in a group, and none for one at the top level (#423)', async () => {
+    const rows = await listed()
+    expect(rows.find((s) => s.id === grouped)?.groupId).toBe(group)
+    expect(rows.find((s) => s.id === phone)?.groupId).toBeNull()
+  })
+})

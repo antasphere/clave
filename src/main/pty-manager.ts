@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
   buildAgentArgv,
+  chatStartEffort,
   isCodexRung,
+  profileModel,
+  profileNamesModel,
   profileSetsPermissions,
   sanitizeCarriedLaunchProfile,
   type LauncherFamily
@@ -488,29 +491,43 @@ class PtyManager {
       !piSessionWritten(options.resumeSessionId, cwd, piSessionLookupEnv(options.connectionId))
     )
       options = { ...options, piSessionId: options.resumeSessionId, resumeSessionId: undefined }
-    // A fresh chat that names no model starts on the one last picked in a
-    // chat composer. A restored or resumed tab keeps its own, and a launch
-    // that names a model (MCP, a .clave file) gets exactly that.
+    // A fresh chat that names no model starts on the one its profile names,
+    // else the one last picked in a chat composer (#423, PRDCT-5505: the
+    // last pick, passed as the CLI's own flag, overrode a profile's model).
+    // A profile that names one Clave does not pass on (a Vertex id) gets no
+    // last pick either: the CLI reads the profile's own. A
+    // restored or resumed tab keeps its own, and a launch that names a model
+    // (MCP, a .clave file) gets exactly that.
     // A Pi or OpenCode chat on a stored connection is not: the connection
     // decides what an open naming no model starts on, as its terminal does
     // (`providerInjectionForSpawn`, PRDCT-4496), never a model last picked on
     // another provider.
     const onConnection =
       !!options?.connectionId && (adapter.id === 'pi-chat' || adapter.id === 'opencode-chat')
-    const remembered =
+    const startModel =
       events &&
       !onConnection &&
       !options?.model &&
       !options?.adoptSessionId &&
       !options?.resumeSessionId
-        ? rememberedChatModel(adapter.id)
+        ? profileNamesModel(ownProfile)
+          ? profileModel(ownProfile)
+          : rememberedChatModel(adapter.id)
         : undefined
-    if (remembered) options = { ...options, model: remembered }
-    // The effort last picked goes with every chat, a restored one included:
-    // the record does not keep the one a tab ran at, and the last pick is
-    // what the reader would pick again.
-    // A launch that names an effort (a routine, ADR 0004) gets exactly that.
-    const effort = isEvents ? (options?.effort ?? rememberedChatEffort(adapter.id)) : undefined
+    if (startModel) options = { ...options, model: startModel }
+    // The effort a chat starts on (#423, PRDCT-5505): the launch's (a
+    // routine's, an agent's open, a restored tab's record), else its
+    // profile's own, else the one last picked in a composer, which until
+    // then came after the profile's own `--effort` and won. The record says
+    // it from the first frame; the provider's own word overwrites it.
+    const effort = isEvents
+      ? chatStartEffort({
+          named: options?.effort,
+          profile: ownProfile,
+          remembered: rememberedChatEffort(adapter.id)
+        })
+      : undefined
+    if (isEvents && effort !== options?.effort) options = { ...options, effort }
     const session: PtySession = isEvents
       ? {
           // A restored chat tab keeps its id, as a restored terminal does: the

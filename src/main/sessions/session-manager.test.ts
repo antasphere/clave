@@ -437,6 +437,34 @@ describe('SessionManager', () => {
     expect(manager.current('absent')).toEqual([])
   })
 
+  it('tells a subscriber the effort and the permission mode the provider last said (#423, PRDCT-5505)', async () => {
+    // A view opened late on a long chat reads a page that no longer holds the
+    // words the provider said at its start: it was told the model, never the
+    // effort nor the mode, and showed none until the next change.
+    const { manager, adapter } = fixture()
+    await manager.create(session('a'))
+    const said = (type: string): unknown =>
+      manager.current('a').find((event) => event.type === type)
+    // Nothing said yet: nothing told, as for the model.
+    expect(said('effort')).toBeUndefined()
+    expect(said('permission_mode')).toBeUndefined()
+    const modes = [
+      { id: 'default', label: 'Ask' },
+      { id: 'plan', label: 'Plan' }
+    ]
+    adapter.inject('a', { kind: 'event', event: { type: 'effort', effort: 'high' } })
+    adapter.inject('a', {
+      kind: 'event',
+      event: { type: 'permission_mode', mode: 'default', modes }
+    })
+    adapter.inject('a', { kind: 'event', event: { type: 'permission_mode', mode: 'plan', modes } })
+    expect(said('effort')).toEqual({ type: 'effort', effort: 'high' })
+    expect(said('permission_mode')).toEqual({ type: 'permission_mode', mode: 'plan', modes })
+    // A model that takes no effort says none, and none is told.
+    adapter.inject('a', { kind: 'event', event: { type: 'effort', effort: null } })
+    expect(said('effort')).toEqual({ type: 'effort', effort: null })
+  })
+
   it('tells the calls with the host’s clock, which a view reads their times against (PRDCT-5397)', async () => {
     vi.useFakeTimers({ now: 42_000 })
     try {

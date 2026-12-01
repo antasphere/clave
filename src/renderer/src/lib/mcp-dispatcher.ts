@@ -123,9 +123,11 @@ function resolveWorkspace(ref: string): Workspace {
   return ws
 }
 
+/** A workspace's name, of this Mac or of a Clave server: a server tab is
+ *  stamped with its server's workspace, which the local list never holds
+ *  (Valentin's report #423, PRDCT-5504: every server tab listed none). */
 function workspaceNameOf(id: string | null | undefined): string | null {
-  if (!id) return null
-  return useWorkspaceStore.getState().workspaces.find((w) => w.id === id)?.name ?? null
+  return getWorkspaceById(id)?.name ?? null
 }
 
 /** Workspace to stamp on something an agent creates: an explicit `workspace`

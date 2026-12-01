@@ -1608,3 +1608,71 @@ describe('a reconnect brings back what the agent did while the view was away', (
     expect(h.state().returned).toEqual(handBack.type === 'waiting_messages' && handBack.returned)
   })
 })
+
+// Valentin's report #423 (PRDCT-5505): a view opened late on a long chat
+// reads a page that no longer holds the provider's words at its start, so
+// the subscribe tells it the model, the effort and the permission mode as
+// they stand. A word told at the subscribe is the session's at that moment:
+// one the view heard after it, held by the snapshot, is newer and stands.
+describe('a view opened late learns the effort, the mode and the model (#423, PRDCT-5505)', () => {
+  const item = (sequence: number, event: SessionEvent): TimelinePage['items'][number] => ({
+    event,
+    position: position(sequence)
+  })
+  const at = (items: TimelinePage['items'], sequence: number): TimelinePage => ({
+    items,
+    before: null,
+    cursor: position(sequence),
+    truncated: false
+  })
+  const modes = [
+    { id: 'default', label: 'Ask' },
+    { id: 'plan', label: 'Plan' }
+  ]
+  const said: SessionEvent = { type: 'user_message', text: 'same' }
+
+  it('takes them from the subscribe when the page holds none of them', async () => {
+    const snapshot = deferred<TimelinePage | null>()
+    const h = setup(vi.fn(() => snapshot.promise))
+    h.reader.start()
+    h.reader.stream({
+      kind: 'event',
+      event: { type: 'session_meta', model: 'claude-opus-5-5', providerSessionId: null }
+    })
+    h.reader.stream({ kind: 'event', event: { type: 'effort', effort: 'high' } })
+    h.reader.stream({ kind: 'event', event: { type: 'permission_mode', mode: 'plan', modes } })
+    snapshot.resolve(at([item(400, said)], 400))
+    await settle()
+    expect(h.state().model).toBe('claude-opus-5-5')
+    expect(h.state().effort).toBe('high')
+    expect(h.state().permissionMode).toEqual({ mode: 'plan', modes })
+  })
+
+  it('keeps the newer word the snapshot holds over the subscribe’s, for each of the three', async () => {
+    const snapshot = deferred<TimelinePage | null>()
+    const h = setup(vi.fn(() => snapshot.promise))
+    h.reader.start()
+    // The subscribe's word, then a change heard after it, which the snapshot holds.
+    h.reader.stream({
+      kind: 'event',
+      event: { type: 'session_meta', model: 'claude-opus-5-5', providerSessionId: null }
+    })
+    h.reader.stream({ kind: 'event', event: { type: 'effort', effort: 'low' } })
+    h.reader.stream({ kind: 'event', event: { type: 'permission_mode', mode: 'default', modes } })
+    const meta: SessionEvent = {
+      type: 'session_meta',
+      model: 'claude-sonnet-5-5',
+      providerSessionId: null
+    }
+    const effort: SessionEvent = { type: 'effort', effort: 'high' }
+    const mode: SessionEvent = { type: 'permission_mode', mode: 'plan', modes }
+    h.reader.stream({ kind: 'event', event: meta, position: position(2) })
+    h.reader.stream({ kind: 'event', event: effort, position: position(3) })
+    h.reader.stream({ kind: 'event', event: mode, position: position(4) })
+    snapshot.resolve(at([item(1, said), item(2, meta), item(3, effort), item(4, mode)], 4))
+    await settle()
+    expect(h.state().model).toBe('claude-sonnet-5-5')
+    expect(h.state().effort).toBe('high')
+    expect(h.state().permissionMode?.mode).toBe('plan')
+  })
+})

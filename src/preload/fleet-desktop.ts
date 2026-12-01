@@ -67,6 +67,11 @@ const noop = (): void => {}
  *  by itself (`createFleetClient`'s `retryMs`): until PRDCT-4165 a first
  *  attempt that failed at boot stood for the life of the window. */
 const CONNECT_RETRY_MS = 20_000
+/** How long after a failed read of a server's tabs the window reads it again
+ *  by itself, the first time and at most (PRDCT-5504): the wait doubles from
+ *  one to the other while the reads keep failing. */
+const SNAPSHOT_RETRY_FIRST_MS = 2_000
+const SNAPSHOT_RETRY_LAST_MS = 60_000
 const LOGGED_STATES: ReadonlySet<ServerConnectionStatus['state']> = new Set([
   'connected',
   'offline',
@@ -139,8 +144,34 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
   const chains = new Map<string, Promise<void>>()
   const attachmentSessions = new Map<string, string>()
   const generations = new Map<string, number>()
+  // A read of a server's tabs that fails is read again by itself (PRDCT-5504,
+  // Valentin's report #423): a window that kept what it had until the
+  // server's next event showed a quiet server's tabs out of date for good,
+  // a tab started from the phone missing, a finished turn still working.
+  // One timer per server, 2 s after the first failure and twice as long
+  // after each retry that fails too, up to once a minute; a read that lands
+  // ends it, and so does whatever ends the connection it was for
+  // (`invalidate`), since a connection that comes back reads anew.
+  const retries = new Map<string, { timer?: ReturnType<typeof setTimeout>; wait: number }>()
+  const forgetRetry = (serverId: string): void => {
+    const retry = retries.get(serverId)
+    if (retry?.timer !== undefined) clearTimeout(retry.timer)
+    retries.delete(serverId)
+  }
+  const retryLater = (serverId: string): void => {
+    const retry = retries.get(serverId) ?? { wait: SNAPSHOT_RETRY_FIRST_MS }
+    retries.set(serverId, retry)
+    if (retry.timer !== undefined) return
+    const wait = retry.wait
+    retry.wait = Math.min(wait * 2, SNAPSHOT_RETRY_LAST_MS)
+    retry.timer = setTimeout(() => {
+      retry.timer = undefined
+      refresh(serverId)
+    }, wait)
+  }
   const invalidate = (serverId: string): void => {
     generations.set(serverId, (generations.get(serverId) ?? 0) + 1)
+    forgetRetry(serverId)
     pendingSnapshots.delete(serverId)
     queuedSnapshots.delete(serverId)
     for (const [id, held] of streamRefs)
@@ -289,6 +320,19 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       return result
     })()
     pendingSnapshots.set(serverId, read)
+    // A read that landed ends the retries; one that failed for this very
+    // connection is tried again. A read cancelled because a newer one or a
+    // disconnect replaced it is not: the newer read stands for it.
+    void read.then(
+      () => forgetRetry(serverId),
+      () => {
+        if (
+          generation === (generations.get(serverId) ?? 0) &&
+          connections.some((c) => c.id === serverId && c.enabled)
+        )
+          retryLater(serverId)
+      }
+    )
     void read
       .finally(() => {
         if (pendingSnapshots.get(serverId) !== read) return

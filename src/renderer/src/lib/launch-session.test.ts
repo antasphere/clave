@@ -473,6 +473,24 @@ describe('launches in a server workspace (#241)', () => {
     f.fleetStart.mockClear()
   })
 
+  it('starts on the server with the model picked and no rung of this Mac (#423, PRDCT-5505)', async () => {
+    withServer()
+    f.fleetStart.mockClear()
+    useLaunchSettingsStore.setState({ harnesses: { claude: { permissionDefault: 'plan' } } })
+    try {
+      await launchSession({
+        setup: { kind: 'claude', dangerousMode: false, model: 'claude-sonnet-5-5' },
+        cwd: { kind: 'workspace-root' }
+      })
+      const options = f.fleetStart.mock.calls[0][2]
+      expect(options).toMatchObject({ model: 'claude-sonnet-5-5', dangerousMode: false })
+      expect(options).not.toHaveProperty('permissionMode')
+    } finally {
+      useLaunchSettingsStore.setState({ harnesses: {} })
+      f.fleetStart.mockClear()
+    }
+  })
+
   it('starts on the server at the workspace root with the launch profile, never a Mac account', async () => {
     withServer()
     const id = await launchSession({ setup, cwd: { kind: 'workspace-root' }, remember: true })
@@ -732,6 +750,34 @@ describe('setupSpawnFlags', () => {
     expect(setupSpawnFlags(setup, 'planned')).toEqual({ model: 'claude-opus-5-5' })
     expect(setupSpawnFlags({ ...setup, dangerousMode: true }, 'planned')).toEqual({
       model: 'claude-opus-5-5'
+    })
+  })
+})
+
+describe('a desktop launch on a Clave server leaves the permissions to the server (#423, PRDCT-5505)', () => {
+  // This Mac's rung, judged against this Mac's profile, overrode the
+  // server's own default and its profile's own permissions: the server
+  // applies both itself when the launch names no rung. The model picked
+  // still travels, and so does a launch that skips the permissions.
+  afterEach(() => {
+    useLaunchSettingsStore.setState({ harnesses: {} })
+  })
+  it('sends a server no rung of this Mac, for Claude and for Codex, and the model picked', () => {
+    useLaunchSettingsStore.setState({
+      harnesses: {
+        claude: { permissionDefault: 'acceptEdits' },
+        codex: { permissionDefault: 'danger-full-access' }
+      }
+    })
+    const claude = { kind: 'claude' as const, dangerousMode: false, model: 'claude-opus-5-5' }
+    expect(setupSpawnFlags(claude, undefined, null, true)).toEqual({ model: 'claude-opus-5-5' })
+    expect(setupSpawnFlags({ kind: 'codex', dangerousMode: false }, undefined, null, true)).toEqual(
+      {}
+    )
+    // On this Mac the rung still goes with the launch.
+    expect(setupSpawnFlags(claude, undefined, null)).toEqual({
+      model: 'claude-opus-5-5',
+      permissionMode: 'acceptEdits'
     })
   })
 })

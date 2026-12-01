@@ -145,11 +145,20 @@ function seedCodexStub(dir) {
  * variables to its environment (a Mac's own transcripts root, distinct from
  * the daemons'). `codexStub` puts a stand-in `codex` on the daemons' PATH for
  * the API-key login. `env` adds variables to the daemons' environment (a
- * spec's own transcripts root).
+ * spec's own transcripts root). `preferences` is the daemons' own
+ * `preferences.json`, there before they start (a server's permission
+ * default, PRDCT-5505); never the Mac's.
  */
 export async function fleetWorld(
   label,
-  { gitRepo = false, count = 2, serverArgs = [], codexStub = false, env = {} } = {}
+  {
+    gitRepo = false,
+    count = 2,
+    serverArgs = [],
+    codexStub = false,
+    env = {},
+    preferences = null
+  } = {}
 ) {
   const run = `${label}-${randomUUID()}`
   const servers = []
@@ -178,6 +187,12 @@ export async function fleetWorld(
   }
   const seed = fixturePath(`${run}-settings`)
   seedProfiles(seed)
+  // One of the harness's seeded documents: each daemon's data folder gets a
+  // copy before it starts (`seedServerDataDir`). The Macs never read the seed.
+  if (preferences)
+    writeFileSync(path.join(seed, 'preferences.json'), JSON.stringify(preferences), {
+      mode: 0o600
+    })
   // The daemons file their secrets (a Claude token set on the server) in a
   // keychain file of the run's own on macOS (PRDCT-3259), never in the
   // developer's login keychain; created before they start, deleted at close.
@@ -188,6 +203,11 @@ export async function fleetWorld(
   keychain?.create()
   const codexStubDir = codexStub ? seedCodexStub(fixturePath(`${run}-codex-stub`)) : null
   const options = {
+    // How long a daemon may take to announce itself: about 8 s on a machine at
+    // a load average of 45, past the harness's default 15 s at 70 (measured
+    // on 1 December 2026, two of four starts timed out). A daemon that exits
+    // still fails at once ("exited before readiness").
+    timeoutMs: 45_000,
     env: {
       SHELL: '/bin/sh',
       ...(keychain && { CLAVE_KEYCHAIN_FILE: keychain.file }),
