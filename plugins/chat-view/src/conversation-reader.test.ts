@@ -1635,7 +1635,10 @@ describe('a view opened late learns the effort, the mode and the model (#423, PR
     const snapshot = deferred<TimelinePage | null>()
     const h = setup(vi.fn(() => snapshot.promise))
     h.reader.start()
-    h.reader.stream({ kind: 'event', event: { type: 'session_meta', model: 'claude-opus-5-5', providerSessionId: null } })
+    h.reader.stream({
+      kind: 'event',
+      event: { type: 'session_meta', model: 'claude-opus-5-5', providerSessionId: null }
+    })
     h.reader.stream({ kind: 'event', event: { type: 'effort', effort: 'high' } })
     h.reader.stream({ kind: 'event', event: { type: 'permission_mode', mode: 'plan', modes } })
     snapshot.resolve(at([item(400, said)], 400))
@@ -1650,10 +1653,17 @@ describe('a view opened late learns the effort, the mode and the model (#423, PR
     const h = setup(vi.fn(() => snapshot.promise))
     h.reader.start()
     // The subscribe's word, then a change heard after it, which the snapshot holds.
-    h.reader.stream({ kind: 'event', event: { type: 'session_meta', model: 'claude-opus-5-5', providerSessionId: null } })
+    h.reader.stream({
+      kind: 'event',
+      event: { type: 'session_meta', model: 'claude-opus-5-5', providerSessionId: null }
+    })
     h.reader.stream({ kind: 'event', event: { type: 'effort', effort: 'low' } })
     h.reader.stream({ kind: 'event', event: { type: 'permission_mode', mode: 'default', modes } })
-    const meta: SessionEvent = { type: 'session_meta', model: 'claude-sonnet-5-5', providerSessionId: null }
+    const meta: SessionEvent = {
+      type: 'session_meta',
+      model: 'claude-sonnet-5-5',
+      providerSessionId: null
+    }
     const effort: SessionEvent = { type: 'effort', effort: 'high' }
     const mode: SessionEvent = { type: 'permission_mode', mode: 'plan', modes }
     h.reader.stream({ kind: 'event', event: meta, position: position(2) })

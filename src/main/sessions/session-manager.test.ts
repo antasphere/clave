@@ -443,7 +443,8 @@ describe('SessionManager', () => {
     // effort nor the mode, and showed none until the next change.
     const { manager, adapter } = fixture()
     await manager.create(session('a'))
-    const said = (type: string): unknown => manager.current('a').find((event) => event.type === type)
+    const said = (type: string): unknown =>
+      manager.current('a').find((event) => event.type === type)
     // Nothing said yet: nothing told, as for the model.
     expect(said('effort')).toBeUndefined()
     expect(said('permission_mode')).toBeUndefined()
@@ -452,7 +453,10 @@ describe('SessionManager', () => {
       { id: 'plan', label: 'Plan' }
     ]
     adapter.inject('a', { kind: 'event', event: { type: 'effort', effort: 'high' } })
-    adapter.inject('a', { kind: 'event', event: { type: 'permission_mode', mode: 'default', modes } })
+    adapter.inject('a', {
+      kind: 'event',
+      event: { type: 'permission_mode', mode: 'default', modes }
+    })
     adapter.inject('a', { kind: 'event', event: { type: 'permission_mode', mode: 'plan', modes } })
     expect(said('effort')).toEqual({ type: 'effort', effort: 'high' })
     expect(said('permission_mode')).toEqual({ type: 'permission_mode', mode: 'plan', modes })

@@ -758,7 +758,11 @@ describe("a chat starts on its profile's own effort (#423, PRDCT-5505)", () => {
   }): { effort?: string; options: { effort?: string } } =>
     adapter.spawn.mock.calls.at(-1)![0] as { effort?: string; options: { effort?: string } }
   const recorded = (): Record<string, unknown> =>
-    (mocks.backend.writeEventSessionRecord.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]
+    (
+      mocks.backend.writeEventSessionRecord.mock.calls.at(-1) as unknown as [
+        Record<string, unknown>
+      ]
+    )[0]
   const profile = (command: string[], additionalArgs: string[] = []): Record<string, unknown> => ({
     id: 'claude-chat',
     name: 'Claude (chat)',
@@ -814,7 +818,10 @@ describe("a chat starts on its profile's own effort (#423, PRDCT-5505)", () => {
     // Claude Code runs at CLAUDE_CODE_EFFORT_LEVEL whatever --effort says
     // (2.1.333, read back through its settings answer): the chat and its
     // record name the level the CLI runs at.
-    mocks.resolvedProfile = profile(['env', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude'], ['--effort', 'high'])
+    mocks.resolvedProfile = profile(
+      ['env', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude'],
+      ['--effort', 'high']
+    )
     await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', effort: 'max' })
     expect(spawned(mocks.claude).options.effort).toBe('low')
     expect(recorded()).toMatchObject({ effort: 'low' })

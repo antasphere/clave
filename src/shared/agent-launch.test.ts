@@ -861,11 +861,13 @@ describe('the effort and the model a profile names itself (#423, PRDCT-5505)', (
     expect(profileEffort(claude(['claude'], ['--effort=xhigh']))).toBe('xhigh')
     expect(profileEffort(claude(['claude', '--effort', 'low'], ['--effort', 'max']))).toBe('max')
     expect(
-      profileEffort(claude(['env', 'CLAUDE_CODE_EFFORT_LEVEL=medium', 'claude'], ['--effort', 'max']))
+      profileEffort(
+        claude(['env', 'CLAUDE_CODE_EFFORT_LEVEL=medium', 'claude'], ['--effort', 'max'])
+      )
     ).toBe('medium')
-    expect(profileEffort(claude(['/usr/bin/env', 'A=1', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude']))).toBe(
-      'low'
-    )
+    expect(
+      profileEffort(claude(['/usr/bin/env', 'A=1', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude']))
+    ).toBe('low')
   })
 
   it('takes no word past the program for a variable, nor a value that is not a level', () => {

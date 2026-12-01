@@ -43,7 +43,17 @@ import type { SessionStream } from '@clave/contract/sessions'
 let sequence = 0
 type Event = Extract<SessionStream, { kind: 'event' }>['event']
 
-function chat(adapterId = 'claude-chat', provider = 'claude') {
+function chat(
+  adapterId = 'claude-chat',
+  provider = 'claude'
+): {
+  id: string
+  host: ReturnType<typeof createSessionHost>
+  manager: SessionManager
+  adapter: EchoAdapter
+  write: ReturnType<typeof vi.spyOn>
+  say: (event: Event) => void
+} {
   const manager = new SessionManager()
   const adapter = new EchoAdapter()
   const id = `pick-${++sequence}`
@@ -93,7 +103,10 @@ describe('a model picked in a composer is the next chat’s default once the ses
     })
     expect(mocks.rememberChatModel).not.toHaveBeenCalled()
     c.say(meta('claude-opus-5-5'))
-    expect(mocks.rememberChatModel).toHaveBeenCalledExactlyOnceWith('claude-chat', 'claude-opus-5-5')
+    expect(mocks.rememberChatModel).toHaveBeenCalledExactlyOnceWith(
+      'claude-chat',
+      'claude-opus-5-5'
+    )
     // Said again later (a settings read), it is not remembered twice.
     c.say(meta('claude-opus-5-5'))
     expect(mocks.rememberChatModel).toHaveBeenCalledTimes(1)
@@ -103,7 +116,10 @@ describe('a model picked in a composer is the next chat’s default once the ses
     const c = chat()
     await c.host.write(c.id, { type: 'set_model', model: 'claude-fable-5-1' })
     c.say(meta('claude-fable-5-1[1m]'))
-    expect(mocks.rememberChatModel).toHaveBeenCalledExactlyOnceWith('claude-chat', 'claude-fable-5-1')
+    expect(mocks.rememberChatModel).toHaveBeenCalledExactlyOnceWith(
+      'claude-chat',
+      'claude-fable-5-1'
+    )
   })
 
   it('is not remembered when the provider refuses it, even if its name comes back later', async () => {
@@ -136,7 +152,10 @@ describe('a model picked in a composer is the next chat’s default once the ses
     await c.host.write(c.id, { type: 'set_model', model: 'claude-opus-5-5' })
     await vi.advanceTimersByTimeAsync(59_999)
     c.say(meta('claude-opus-5-5'))
-    expect(mocks.rememberChatModel).toHaveBeenCalledExactlyOnceWith('claude-chat', 'claude-opus-5-5')
+    expect(mocks.rememberChatModel).toHaveBeenCalledExactlyOnceWith(
+      'claude-chat',
+      'claude-opus-5-5'
+    )
   })
 
   it('is replaced by a newer pick: only the newer is remembered, the older’s answer is not taken', async () => {
@@ -172,7 +191,10 @@ describe('a model picked in a composer is the next chat’s default once the ses
   it('is not remembered when the session ends before it says it', async () => {
     const c = chat()
     await c.host.write(c.id, { type: 'set_model', model: 'claude-opus-5-5' })
-    c.adapter.inject(c.id, { kind: 'event', event: { type: 'state_change', state: 'ended' } } as never)
+    c.adapter.inject(c.id, {
+      kind: 'event',
+      event: { type: 'state_change', state: 'ended' }
+    } as never)
     // The process's exit, as the manager hears it.
     ;(c.adapter as unknown as { emitter(h: { id: string }): { emit(e: string, v: unknown): void } })
       .emitter({ id: c.id })
@@ -253,7 +275,10 @@ describe('an effort picked in a composer is the next chat’s default once the s
     await c.host.write(c.id, { type: 'set_effort', effort: 'high' })
     c.say(meta('claude-opus-5-5'))
     c.say(effort('high'))
-    expect(mocks.rememberChatModel).toHaveBeenCalledExactlyOnceWith('claude-chat', 'claude-opus-5-5')
+    expect(mocks.rememberChatModel).toHaveBeenCalledExactlyOnceWith(
+      'claude-chat',
+      'claude-opus-5-5'
+    )
     expect(mocks.rememberChatEffort).toHaveBeenCalledExactlyOnceWith('claude-chat', 'high')
   })
 })
