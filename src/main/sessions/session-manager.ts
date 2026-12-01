@@ -42,6 +42,12 @@ interface Entry {
    *  said it (OpenCode and Pi say it once, at the handshake) still names the
    *  model. */
   meta: Extract<SessionEvent, { type: 'session_meta' }> | null
+  /** The provider's last word on the reasoning effort and on the permission
+   *  mode, held the way `meta` is (#423, PRDCT-5505): a view opened late on
+   *  a long chat reads a page that no longer holds the words said at its
+   *  start, and showed neither until the next change. */
+  effort: Extract<SessionEvent, { type: 'effort' }> | null
+  mode: Extract<SessionEvent, { type: 'permission_mode' }> | null
   /** The messages the agent has not taken yet, as the adapter last listed
    *  them (PRDCT-4566), without what it handed back: held the way
    *  `background` is, so a view that opens while one waits shows it. */
@@ -171,6 +177,8 @@ export class SessionManager {
       background: [],
       timeline: this.timelineOf(parsed, () => adapter.history?.(handle) ?? []),
       meta: null,
+      effort: null,
+      mode: null,
       waiting: null,
       takes: null,
       calls: []
@@ -200,6 +208,9 @@ export class SessionManager {
             entry.background = stream.event.tasks
           if (stream.kind === 'event' && stream.event.type === 'session_meta')
             entry.meta = stream.event
+          if (stream.kind === 'event' && stream.event.type === 'effort') entry.effort = stream.event
+          if (stream.kind === 'event' && stream.event.type === 'permission_mode')
+            entry.mode = stream.event
           if (stream.kind === 'event' && stream.event.type === 'waiting_messages') {
             entry.takes = stream.event.takes
             entry.waiting = stream.event.messages.length
@@ -520,14 +531,15 @@ export class SessionManager {
   /**
    * What the session holds now, as the frames a view that subscribes is told
    * before any of the session's own: what still runs in the background, the
-   * model once the provider has said one, the messages still waiting for the
-   * agent, and the calls the turn is still waiting on. A view keeps each as a snapshot that replaces the last, so
+   * model, the effort and the permission mode once the provider has said
+   * each (PRDCT-5505), the messages still waiting for the agent, and the
+   * calls the turn is still waiting on. A view keeps each as a snapshot that replaces the last, so
    * each is told whole and the empty ones too: a view subscribing again after
    * its connection dropped must learn that what it last saw has ended, and
    * an empty list told is the only word that says so (PRDCT-5396, a
    * background agent's card « quiet » for an hour; PRDCT-5397, a message the
-   * agent took still shown as waiting). The model alone is told only once
-   * said: until then the view has none to replace. The session's state is
+   * agent took still shown as waiting). The model, the effort and the mode are
+   * told only once said: until then the view has none to replace. The session's state is
    * the server-owned host's word at the same moment (`server-owned-host.ts`),
    * the questions still open the request-aware host's. Empty for a session
    * this manager does not hold.
@@ -539,6 +551,10 @@ export class SessionManager {
     return [
       { type: 'background_tasks', tasks: [...entry.background] },
       ...(entry.meta ? [{ ...entry.meta }] : []),
+      ...(entry.effort ? [{ ...entry.effort }] : []),
+      ...(entry.mode
+        ? [{ ...entry.mode, modes: entry.mode.modes.map((option) => ({ ...option })) }]
+        : []),
       {
         type: 'waiting_messages',
         messages: waiting ? [...waiting.messages] : [],

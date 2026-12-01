@@ -42,7 +42,8 @@ export const HANDOFF_MAX_BYTES = 1024 * 1024
 type Waiting = Extract<HistoryItem['event'], { type: 'waiting_messages' }>
 
 /** What the subscribe told of the session's current state (the calls the
- *  turn waits on, what runs in the background, what waits for the agent),
+ *  turn waits on, what runs in the background, what waits for the agent, the
+ *  model, the effort and the permission mode),
  *  brought up to the snapshot's cursor by the frames this view heard after it
  *  that the snapshot covers (PRDCT-5397): a call answered or started, a list
  *  changed, between the subscribe and the snapshot. Those frames are folded
@@ -55,7 +56,16 @@ function freshen(frame: Frame, heard: readonly Frame[]): Frame {
     for (const later of heard) calls = reduceOpenCalls(calls, later.event, event.now)
     return calls === event.calls ? frame : { ...frame, event: { ...event, calls: [...calls] } }
   }
-  if (event.type !== 'background_tasks' && event.type !== 'waiting_messages') return frame
+  // The model, the effort and the permission mode a late view is told
+  // (PRDCT-5505) are words like these: a newer one the snapshot holds stands.
+  if (
+    event.type !== 'background_tasks' &&
+    event.type !== 'waiting_messages' &&
+    event.type !== 'session_meta' &&
+    event.type !== 'effort' &&
+    event.type !== 'permission_mode'
+  )
+    return frame
   const newer = heard.findLast((later) => later.event.type === event.type)?.event
   if (!newer) return frame
   // A list's hand-back is replayed on its own (`handBacks`), never twice.
