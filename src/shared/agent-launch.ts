@@ -1,6 +1,7 @@
 import { CODEX_TITLE_CONFIG } from './codex-state'
 import { HARNESS_BY_ID } from './harness'
 import { isValidEffort } from './effort'
+import { isValidModelName } from './model-name'
 import { antigravityModeArgv, antigravityProfileFlags } from './antigravity-mode'
 
 export type LauncherFamily = 'claude' | 'antigravity' | 'codex' | 'pi' | 'opencode'
@@ -547,6 +548,117 @@ export function claudeProfilePermissions(profile: LaunchProfile): {
     bypassAvailable:
       mode === 'bypassPermissions' || tokens.includes('--allow-dangerously-skip-permissions')
   }
+}
+
+/** The value the words before a command's program give one variable of its
+ *  environment: the `NAME=value` assignments of a wrapper (`env NAME=value
+ *  claude`, or the assignments alone, which the login shell a launch runs
+ *  through reads the same way), the later winning. Nothing past the first
+ *  word that is neither the leading `env` nor an assignment is read: that
+ *  word is the program, and what follows it its arguments. */
+function commandVariable(profile: LaunchProfile, name: string): string | undefined {
+  let value: string | undefined
+  for (const [index, token] of profile.command.entries()) {
+    if (index === 0 && (token === 'env' || token.endsWith('/env'))) continue
+    const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(token)
+    if (!assignment) break
+    if (assignment[1] === name) value = assignment[2]
+  }
+  return value
+}
+
+/** The value a Codex profile's config overrides give one key, the later
+ *  winning, as the CLI takes them: `-c key=value`, `--config key=value`,
+ *  `--config=key=value`, and the attached `-ckey=value` and `-c=key=value`.
+ *  A quoted TOML string comes without its quotes. */
+function codexConfigValue(tokens: readonly string[], key: string): string | undefined {
+  let value: string | undefined
+  tokens.forEach((token, index) => {
+    const setting =
+      token === '-c' || token === '--config'
+        ? tokens[index + 1]
+        : token.startsWith('--config=')
+          ? token.slice('--config='.length)
+          : token.startsWith('-c=')
+            ? token.slice('-c='.length)
+            : /^-c[^-]/.test(token)
+              ? token.slice('-c'.length)
+              : undefined
+    const equals = setting?.indexOf('=') ?? -1
+    if (setting === undefined || equals < 0 || setting.slice(0, equals).trim() !== key) return
+    value = setting
+      .slice(equals + 1)
+      .trim()
+      .replace(/^(["'])([\s\S]*)\1$/, '$2')
+  })
+  return value
+}
+
+/** Claude Code's effort variable, which wins over its `--effort` flag: Claude
+ *  Code 2.1.333 runs at the variable's level whatever the flag says, read
+ *  back through its own settings answer on 1 December 2026 (PRDCT-5505). */
+const CLAUDE_EFFORT_VARIABLE = 'CLAUDE_CODE_EFFORT_LEVEL'
+
+/**
+ * The reasoning effort a profile's own command starts its agent on (#423,
+ * PRDCT-5505), read as the CLI reads it: Claude's `--effort <level>` or
+ * `--effort=<level>` (the later one winning, as on the command line), and
+ * over both the `CLAUDE_CODE_EFFORT_LEVEL` a wrapper in its command sets;
+ * Codex's config override of `model_reasoning_effort`. Undefined when the
+ * profile names none, or names something that is not a level.
+ */
+export function profileEffort(profile: LaunchProfile | undefined): string | undefined {
+  if (profile?.family !== 'claude' && profile?.family !== 'codex') return undefined
+  const tokens = [...profile.command, ...profile.additionalArgs]
+  let value: string | undefined
+  if (profile.family === 'claude') {
+    tokens.forEach((token, index) => {
+      if (token === '--effort') value = tokens[index + 1]
+      else if (token.startsWith('--effort=')) value = token.slice('--effort='.length)
+    })
+    value = commandVariable(profile, CLAUDE_EFFORT_VARIABLE) ?? value
+  } else value = codexConfigValue(tokens, 'model_reasoning_effort')
+  return value !== undefined && isValidEffort(value) ? value : undefined
+}
+
+/**
+ * The model a profile's own command starts its agent on (#423 criterion 3,
+ * PRDCT-5505; pull request #424's verifier, round 1): Claude's `--model` and
+ * Codex's `-m` are Clave's own flags, so a profile names its model in the
+ * `ANTHROPIC_MODEL` a wrapper in its command sets (which the CLI's `--model`
+ * beats), or in Codex's config override of `model`. Undefined when it names
+ * none, or names something that is not a model name.
+ */
+export function profileModel(profile: LaunchProfile | undefined): string | undefined {
+  if (!profile) return undefined
+  const value =
+    profile.family === 'claude'
+      ? commandVariable(profile, 'ANTHROPIC_MODEL')
+      : profile.family === 'codex'
+        ? codexConfigValue([...profile.command, ...profile.additionalArgs], 'model')
+        : undefined
+  return value !== undefined && isValidModelName(value) ? value : undefined
+}
+
+/**
+ * The effort a new chat starts on (#423, PRDCT-5505): the one its launch
+ * names (a routine's, an agent's open, a restored tab's record), else its
+ * profile's own, else the one last picked in a composer on its adapter. A
+ * Claude profile's `CLAUDE_CODE_EFFORT_LEVEL` comes first all the same: the
+ * CLI runs at it whatever `--effort` says, and Clave does not rewrite the
+ * person's command, so the chat and its record say that level.
+ */
+export function chatStartEffort(input: {
+  named?: string
+  profile?: LaunchProfile
+  remembered?: string
+}): string | undefined {
+  const variable =
+    input.profile?.family === 'claude'
+      ? commandVariable(input.profile, CLAUDE_EFFORT_VARIABLE)
+      : undefined
+  if (variable !== undefined && isValidEffort(variable)) return variable
+  return input.named ?? profileEffort(input.profile) ?? input.remembered
 }
 
 /** Whether a profile's own flags set its permissions (Claude's

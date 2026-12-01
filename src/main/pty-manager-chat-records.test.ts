@@ -748,6 +748,122 @@ describe('a chat starts on the effort last picked in a composer', () => {
   })
 })
 
+// Valentin's report #423 (PRDCT-5505): a chat started on the effort last
+// picked in another chat, appended after its profile's own and so winning
+// over it. Its own comes first now, the launch's still before both, and the
+// record says from the first frame the level the chat starts on.
+describe("a chat starts on its profile's own effort (#423, PRDCT-5505)", () => {
+  const spawned = (adapter: {
+    spawn: { mock: { calls: unknown[][] } }
+  }): { effort?: string; options: { effort?: string } } =>
+    adapter.spawn.mock.calls.at(-1)![0] as { effort?: string; options: { effort?: string } }
+  const recorded = (): Record<string, unknown> =>
+    (mocks.backend.writeEventSessionRecord.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0]
+  const profile = (command: string[], additionalArgs: string[] = []): Record<string, unknown> => ({
+    id: 'claude-chat',
+    name: 'Claude (chat)',
+    family: command.includes('codex') ? 'codex' : 'claude',
+    command,
+    additionalArgs
+  })
+  afterEach(() => {
+    mocks.resolvedProfile = null
+  })
+
+  it("wins over the effort last picked, in Claude's --effort and --effort=", async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    mocks.resolvedProfile = profile(['claude'], ['--effort', 'low'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('low')
+    mocks.resolvedProfile = profile(['claude'], ['--effort=medium'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('medium')
+  })
+
+  it('wins over the effort last picked, in the variable an env wrapper sets for Claude', async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    mocks.resolvedProfile = profile(['env', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('low')
+  })
+
+  it("wins over the effort last picked, in Codex's model_reasoning_effort", async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    const codex = { ...mocks.claude, id: 'codex-chat', provider: 'codex' }
+    mocks.manager.getAdapter.mockReturnValue(codex)
+    for (const args of [
+      ['-c', 'model_reasoning_effort="low"'],
+      ['--config', 'model_reasoning_effort=low'],
+      ['--config=model_reasoning_effort="low"'],
+      ['-cmodel_reasoning_effort="low"']
+    ]) {
+      mocks.resolvedProfile = { ...profile(['codex'], args), id: 'codex-chat' }
+      await ptyManager.spawn('/project', { launchProfileId: 'codex-chat', codexMode: true })
+      expect(spawned(codex).options.effort, args.join(' ')).toBe('low')
+    }
+  })
+
+  it('loses to an effort the launch names', async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    mocks.resolvedProfile = profile(['claude'], ['--effort', 'low'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', effort: 'max' })
+    expect(spawned(mocks.claude).options.effort).toBe('max')
+  })
+
+  it("keeps the level of a Claude profile's variable even over a named effort, as the CLI does, and says it", async () => {
+    // Claude Code runs at CLAUDE_CODE_EFFORT_LEVEL whatever --effort says
+    // (2.1.333, read back through its settings answer): the chat and its
+    // record name the level the CLI runs at.
+    mocks.resolvedProfile = profile(['env', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude'], ['--effort', 'high'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', effort: 'max' })
+    expect(spawned(mocks.claude).options.effort).toBe('low')
+    expect(recorded()).toMatchObject({ effort: 'low' })
+  })
+
+  it('leaves the last pick for a profile that names no effort, or one that is not a level', async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    mocks.resolvedProfile = profile(['claude'], ['--effort', 'Max!'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('high')
+    mocks.resolvedProfile = profile(['claude'], ['--verbose'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('high')
+  })
+
+  // The same precedence for the model (#423 criterion 3; pull request #424's
+  // verifier, round 1, V3): Claude's --model and Codex's -m are Clave's own
+  // flags, so a profile names its model in Claude's ANTHROPIC_MODEL, which
+  // the CLI's --model beats, or in Codex's config override.
+  it('starts on the model its profile names, which the model last picked does not override', async () => {
+    mocks.remembered.mockReturnValue('claude-opus-5-5')
+    mocks.resolvedProfile = profile(['env', 'ANTHROPIC_MODEL=claude-haiku-4-5', 'claude'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options).toMatchObject({ model: 'claude-haiku-4-5' })
+    const codex = { ...mocks.claude, id: 'codex-chat', provider: 'codex' }
+    mocks.manager.getAdapter.mockReturnValue(codex)
+    mocks.remembered.mockReturnValue('gpt-remembered')
+    mocks.resolvedProfile = { ...profile(['codex'], ['-c', 'model="gpt-a"']), id: 'codex-chat' }
+    await ptyManager.spawn('/project', { launchProfileId: 'codex-chat', codexMode: true })
+    expect(spawned(codex).options).toMatchObject({ model: 'gpt-a' })
+    // A model the launch names still wins.
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'codex-chat',
+      codexMode: true,
+      model: 'gpt-named'
+    })
+    expect(spawned(codex).options).toMatchObject({ model: 'gpt-named' })
+  })
+
+  it('writes the effort it starts on to the record from the first frame, the profile’s or the last pick', async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(recorded()).toMatchObject({ effort: 'high' })
+    mocks.resolvedProfile = profile(['claude'], ['--effort', 'low'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(recorded()).toMatchObject({ effort: 'low' })
+  })
+})
+
 // PRDCT-4191: a chat moved to another mode, model or effort came back from a
 // Resume in the ones it was launched with. The provider's acknowledgements
 // are written back to the record, and a restart reads them from there.

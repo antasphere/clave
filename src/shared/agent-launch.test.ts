@@ -6,10 +6,13 @@ import {
   AGENT_CAPABILITIES,
   buildAgentArgv,
   capturesExchange,
+  chatStartEffort,
   exchangeCaptureRefusal,
   chatProfileSource,
   codexProfilePolicy,
   codexRungPolicy,
+  profileEffort,
+  profileModel,
   resolveLaunchProfile,
   sanitizeCarriedLaunchProfile,
   sanitizeLaunchProfilePreferences,
@@ -834,5 +837,81 @@ describe('capturesExchange', () => {
     expect(exchangeCaptureRefusal('opencode')).toBe(
       'OpenCode exchange capture is not supported yet'
     )
+  })
+})
+
+describe('the effort and the model a profile names itself (#423, PRDCT-5505)', () => {
+  const claude = (command: string[], additionalArgs: string[] = []): LaunchProfile => ({
+    id: 'p',
+    name: 'P',
+    family: 'claude',
+    command,
+    additionalArgs
+  })
+  const codex = (additionalArgs: string[]): LaunchProfile => ({
+    id: 'p',
+    name: 'P',
+    family: 'codex',
+    command: ['codex'],
+    additionalArgs
+  })
+
+  it("reads Claude's --effort in both spellings, the later winning, and a variable its wrapper sets over both", () => {
+    expect(profileEffort(claude(['claude'], ['--effort', 'low']))).toBe('low')
+    expect(profileEffort(claude(['claude'], ['--effort=xhigh']))).toBe('xhigh')
+    expect(profileEffort(claude(['claude', '--effort', 'low'], ['--effort', 'max']))).toBe('max')
+    expect(
+      profileEffort(claude(['env', 'CLAUDE_CODE_EFFORT_LEVEL=medium', 'claude'], ['--effort', 'max']))
+    ).toBe('medium')
+    expect(profileEffort(claude(['/usr/bin/env', 'A=1', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude']))).toBe(
+      'low'
+    )
+  })
+
+  it('takes no word past the program for a variable, nor a value that is not a level', () => {
+    // An argument of the program is the program's, not its environment.
+    expect(profileEffort(claude(['claude', 'CLAUDE_CODE_EFFORT_LEVEL=low']))).toBeUndefined()
+    expect(profileEffort(claude(['env', 'claude', 'CLAUDE_CODE_EFFORT_LEVEL=low']))).toBeUndefined()
+    expect(profileEffort(claude(['claude'], ['--effort', 'Max!']))).toBeUndefined()
+    expect(profileEffort(claude(['claude'], ['--verbose']))).toBeUndefined()
+    expect(profileEffort(undefined)).toBeUndefined()
+  })
+
+  it("reads Codex's model_reasoning_effort in every spelling its CLI takes, quoted or not, the later winning", () => {
+    for (const args of [
+      ['-c', 'model_reasoning_effort="low"'],
+      ['-c', "model_reasoning_effort='low'"],
+      ['--config', 'model_reasoning_effort=low'],
+      ['--config=model_reasoning_effort = "low"'],
+      ['-cmodel_reasoning_effort="low"'],
+      ['-c=model_reasoning_effort=low'],
+      ['-c', 'model_reasoning_effort="high"', '-c', 'model_reasoning_effort="low"']
+    ])
+      expect(profileEffort(codex(args)), args.join(' ')).toBe('low')
+    // Another key, or a key that only ends the same way, names no effort.
+    expect(profileEffort(codex(['-c', 'model="gpt-a"']))).toBeUndefined()
+    expect(profileEffort(codex(['-c', 'plan_model_reasoning_effort=low']))).toBeUndefined()
+  })
+
+  it("reads the model in Claude's ANTHROPIC_MODEL and Codex's config, and none for another harness", () => {
+    expect(profileModel(claude(['env', 'ANTHROPIC_MODEL=claude-haiku-4-5', 'claude']))).toBe(
+      'claude-haiku-4-5'
+    )
+    expect(profileModel(claude(['claude', 'ANTHROPIC_MODEL=claude-haiku-4-5']))).toBeUndefined()
+    expect(profileModel(codex(['-c', 'model="gpt-a"']))).toBe('gpt-a')
+    expect(profileModel(codex(['-c', 'model="not a model"']))).toBeUndefined()
+    expect(
+      profileModel({ id: 'p', name: 'P', family: 'pi', command: ['pi'], additionalArgs: [] })
+    ).toBeUndefined()
+  })
+
+  it('starts a chat on the named effort, else the profile’s, else the last pick, a Claude variable first', () => {
+    const flag = claude(['claude'], ['--effort', 'low'])
+    const variable = claude(['env', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude'])
+    expect(chatStartEffort({ named: 'max', profile: flag, remembered: 'high' })).toBe('max')
+    expect(chatStartEffort({ profile: flag, remembered: 'high' })).toBe('low')
+    expect(chatStartEffort({ profile: claude(['claude']), remembered: 'high' })).toBe('high')
+    expect(chatStartEffort({ named: 'max', profile: variable, remembered: 'high' })).toBe('low')
+    expect(chatStartEffort({})).toBeUndefined()
   })
 })
