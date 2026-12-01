@@ -11,10 +11,10 @@ export type RowMenuEvent = Pick<React.MouseEvent, 'preventDefault' | 'clientX' |
 export interface SidebarTabItemProps {
   /** Unique identifier for this item */
   id: string
-  /** Display name */
+  /** Display name. The row carries no tooltip (PRDCT-5472): a folder or a
+   *  path popping up under the pointer was drawn over the rows below it and
+   *  over the foot panel, on every hover down the list. */
   name: string
-  /** Tooltip text */
-  title?: string
   /** Whether this item is currently selected */
   isSelected: boolean
   onClick: (modifiers: { metaKey: boolean; shiftKey: boolean }) => void
@@ -61,7 +61,6 @@ export interface SidebarTabItemProps {
 export function SidebarTabItem({
   id,
   name,
-  title,
   isSelected,
   onClick,
   onContextMenu,
@@ -142,7 +141,6 @@ export function SidebarTabItem({
         onClick={handleClick}
         onContextMenu={onContextMenu}
         onKeyDown={handleKeyDown}
-        title={title}
         data-drop-onto={dropOnto ? 'true' : undefined}
         // A selected row carries its fill at the top level and in a group
         // alike; only a group selected whole shows it on the card instead.

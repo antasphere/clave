@@ -35,19 +35,11 @@ function FileTabItemImpl({
   const removeFileTab = useSessionStore((s) => s.removeFileTab)
 
   const isDiff = fileTab.kind === 'diff'
-  const titleSuffix = isDiff
-    ? fileTab.diff?.type === 'commit'
-      ? ` (diff @ ${fileTab.diff.hash?.slice(0, 7) ?? 'commit'})`
-      : fileTab.diff?.staged
-        ? ' (staged diff)'
-        : ' (diff)'
-    : ''
 
   return (
     <SidebarTabItem
       id={fileTab.id}
       name={fileTab.name}
-      title={`${fileTab.filePath.replace(/^\/Users\/[^/]+/, '~')}${titleSuffix}`}
       isSelected={isSelected}
       onClick={onClick}
       onContextMenu={onContextMenu}

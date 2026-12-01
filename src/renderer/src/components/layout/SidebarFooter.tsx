@@ -48,6 +48,7 @@ import { useClaudeProfileStore } from '../../store/claude-profile-store'
 import { useCodexAccountStore } from '../../store/codex-account-store'
 import { PiLogo } from '../icons/cli-logos'
 import { formatDuration } from '../work-tracker/utils'
+import { limitOutWords } from '../../lib/limit-report-words'
 import { ReleaseNotesBadge } from '../help/ReleaseNotesBadge'
 import { UserIconDisplay } from '../ui/UserIconDisplay'
 import { BrandField } from '../ui/BrandField'
@@ -177,6 +178,7 @@ function UsageLine({
   const left = Math.max(0, Math.round(100 - w.usedPercentage))
   const reset = formatReset(w.resetsAt)
   const out = windowExhausted(w)
+  const outWords = out ? limitOutWords(null, w) : null
   // The service's verdict first where it disagrees with the raw percentage:
   // it is plan-aware and a bare number is not.
   const rank = { normal: 0, warning: 1, critical: 2 }
@@ -220,10 +222,27 @@ function UsageLine({
           style={{ width: `${Math.max(3, left)}%` }}
         />
       </span>
-      <span className={cn('text-[11px] font-medium tabular-nums flex-shrink-0', tone)}>
-        {out ? capOutLabel(w) : `${left}% left`}
+      {/* Drawn short when out, as the pane header's pill (PRDCT-5393): « Overall
+          out · 22h 39m », "back in " kept for screen readers and in the
+          tooltip. It gives way last, cut with an ellipsis, so it is never
+          drawn under the chat button beside it (PRDCT-5472). */}
+      <span className={cn('text-[11px] font-medium tabular-nums min-w-0 truncate', tone)}>
+        {outWords ? (
+          <>
+            {outWords.out}
+            {outWords.when && (
+              <>
+                {' · '}
+                <span className="sr-only">{outWords.back}</span>
+                {outWords.when}
+              </>
+            )}
+          </>
+        ) : (
+          `${left}% left`
+        )}
       </span>
-      <span className="text-[11px] text-text-tertiary truncate">
+      <span className="text-[11px] text-text-tertiary truncate shrink-[999]">
         ·{' '}
         {provider === 'codex'
           ? 'Codex'
