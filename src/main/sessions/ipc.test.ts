@@ -542,9 +542,15 @@ it('remembers a composer model pick for the next chat, only once the session too
   sessionManager.adopt(session, adapter.prepare(session), adapter)
   const event = { sender: { id: 102 } }
   mocks.rememberChatModel.mockClear()
-  mocks.handlers.get('sessions:write')(event, id, { type: 'set_model', model: 'opus' })
-  expect(mocks.rememberChatModel).toHaveBeenCalledWith('echo', 'opus')
-  mocks.handlers.get('sessions:write')(event, id, { type: 'set_model', model: null })
+  // The echo fixture answers a model it lists by naming it: remembered then.
+  await mocks.handlers.get('sessions:write')(event, id, { type: 'set_model', model: 'echo-2' })
+  expect(mocks.rememberChatModel).toHaveBeenCalledWith('echo', 'echo-2')
+  // A name it does not list is answered with the model it falls back to,
+  // which is not the pick: nothing remembered (#423, PRDCT-5505).
+  mocks.rememberChatModel.mockClear()
+  await mocks.handlers.get('sessions:write')(event, id, { type: 'set_model', model: 'opus' })
+  expect(mocks.rememberChatModel).not.toHaveBeenCalled()
+  await mocks.handlers.get('sessions:write')(event, id, { type: 'set_model', model: null })
   expect(mocks.rememberChatModel).toHaveBeenLastCalledWith('echo', null)
   mocks.rememberChatModel.mockClear()
   vi.spyOn(adapter, 'write').mockImplementationOnce(() => {
@@ -576,12 +582,15 @@ it('remembers a composer effort pick for the next chat, only once the session to
   const event = { sender: { id: 103 } }
   mocks.rememberChatEffort.mockClear()
   const order: string[] = []
-  const write = vi.spyOn(adapter, 'write').mockImplementationOnce(() => {
+  const echoWrite = adapter.write.bind(adapter)
+  const write = vi.spyOn(adapter, 'write').mockImplementationOnce((handle, input) => {
     order.push('write')
+    echoWrite(handle, input)
   })
   mocks.rememberChatEffort.mockImplementationOnce(() => order.push('remember'))
   await mocks.handlers.get('sessions:write')(event, id, { type: 'set_effort', effort: 'high' })
   expect(write).toHaveBeenCalledWith(expect.anything(), { type: 'set_effort', effort: 'high' })
+  // Remembered on the session's word that it runs at it (#423, PRDCT-5505).
   expect(mocks.rememberChatEffort).toHaveBeenCalledWith('echo', 'high')
   expect(order).toEqual(['write', 'remember'])
   // A level the session refuses is not remembered, nor one the schema refuses.

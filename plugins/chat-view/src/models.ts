@@ -1,13 +1,10 @@
 import type { EffortOption, ModelOption } from '../../../src/shared/session-model'
 import { claudeModelName, earlierClaudeIds } from '../../../src/shared/claude-models'
+import { sameModelId } from '../../../src/shared/model-name'
 
-// The provider may report a dated id (claude-haiku-4-5-20251001) or one with
-// its context size (claude-fable-5-1[1m]) where the menu lists the plain one.
-// Those two aside, ids must be EQUAL: a prefix match took Fable 5.1
-// (claude-fable-5-1) for Fable 5 (claude-fable-5).
-const plain = (id: string): string => id.replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '')
-/** Whether two ids name one model, a context suffix or a date stamp aside. */
-export const sameId = (reported: string, id: string): boolean => plain(reported) === plain(id)
+/** Whether two ids name one model, a context suffix or a date stamp aside
+ *  (`sameModelId`, the rule the host remembers a pick by, PRDCT-5505). */
+export const sameId = sameModelId
 // No model reported yet matches no row: the chip waits for the provider's
 // word (the Claude adapter asks it at ready, PRDCT-4256) rather than claiming
 // a default it cannot name.

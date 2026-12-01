@@ -39,6 +39,7 @@ import { type SessionManager, sessionManager } from './session-manager'
 import { preparePrompt } from './attachments'
 import * as titleGenerator from '../title-generator'
 import { rememberChatEffort, rememberChatModel } from './chat-model-default'
+import { sameModelId } from '../../shared/model-name'
 import { rememberChatView } from './chat-view-default'
 import {
   type SessionInfoResult,
@@ -48,6 +49,13 @@ import {
   writeTerminal
 } from './lifecycle'
 import { type SessionRecordsSource, sessionRecords } from './records'
+
+type SessionEvent = Extract<SessionStream, { kind: 'event' }>['event']
+
+/** How long a pick written to a session waits for the session's word that it
+ *  runs on it before it is let go, unremembered (PRDCT-5505). A Claude CLI
+ *  started by the switch itself answers within seconds. */
+const PICK_WORD_MS = 60_000
 
 /** Built-in adapters whose `provider_event` is the CLI's own frame, verbatim. */
 const RAW_WIRE_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex'])
@@ -127,6 +135,61 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
   /** The key of the window the session's record names, for the per-window
    *  arm of its news when no server publishes them. */
   const windowOf = (id: string): string | null => manager.get(id)?.windowKey ?? null
+  // A model or an effort picked in a composer becomes the next chat's
+  // default once the session says it runs on it, never before (Valentin's
+  // report #423, PRDCT-5505): remembered as it was written, a pick the
+  // provider refused, or applied as another level (Claude Code acknowledges
+  // any effort and runs at what the model takes), became the default all the
+  // same. The word is the session's own on its stream, naming the very
+  // value: an error first, the end of the session or a minute of silence
+  // leaves the default as it was, and a newer pick of the same kind on the
+  // same tab replaces one still waiting, so the older's answer is not taken
+  // for it. Listening starts before the write: some adapters answer inside it.
+  const waitingPicks = new Map<string, () => void>()
+  const rememberOnWord = (
+    id: string,
+    kind: 'model' | 'effort',
+    names: (event: SessionEvent) => boolean,
+    remember: () => void
+  ): (() => void) => {
+    const key = `${id}\u0000${kind}`
+    waitingPicks.get(key)?.()
+    let offStream = (): void => {}
+    let offExit = (): void => {}
+    const letGo = (): void => {
+      offStream()
+      offExit()
+      clearTimeout(timer)
+      if (waitingPicks.get(key) === letGo) waitingPicks.delete(key)
+    }
+    const timer = setTimeout(letGo, PICK_WORD_MS)
+    timer.unref?.()
+    waitingPicks.set(key, letGo)
+    offExit = manager.subscribeExit(id, letGo)
+    offStream = manager.subscribe(id, (stream) => {
+      if (stream.kind !== 'event') return
+      if (stream.event.type === 'error') letGo()
+      else if (names(stream.event)) {
+        letGo()
+        remember()
+      }
+    })
+    return letGo
+  }
+  /** The write itself, awaited: a write that fails at once or later reaches
+   *  the caller, and its pick is never remembered. */
+  const writeOrLetGo = async (
+    id: string,
+    value: SessionInput,
+    letGo: (() => void) | undefined
+  ): Promise<void> => {
+    try {
+      await manager.write(id, value)
+    } catch (error) {
+      letGo?.()
+      throw error
+    }
+  }
   const host: SessionHostService = {
     list: (windowKey) => manager.list(windowKey).map(project),
     get: (id) => {
@@ -163,23 +226,42 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       }
       const value = input as SessionInput
       if (value.type === 'set_model') {
-        // The composer's pick is the next chat's default too. Remembered only
-        // once the session took the switch: a refused name throws before this.
-        // A move the policy makes at a cap says `remember: false` (PRDCT-4302):
-        // Opus at the Fable cap is this tab's way on, not the person's pick.
-        manager.write(id, value)
+        // The composer's pick is the next chat's default too, once the
+        // session says it runs on it (`rememberOnWord`). A move the policy
+        // makes at a cap says `remember: false` (PRDCT-4302): Opus at the
+        // Fable cap is this tab's way on, not the person's pick.
         const { adapterId, provider } = manager.get(id) ?? {}
         // An OpenCode or Pi pick stays the tab's (PRDCT-4427): its models are
         // its connection's provider's, which the next chat may not run on.
         const own = provider === 'opencode' || provider === 'pi'
-        if (adapterId && !own && value.remember !== false) rememberChatModel(adapterId, value.model)
-        return
+        const picked = value.model
+        const letGo =
+          adapterId && !own && value.remember !== false
+            ? rememberOnWord(
+                id,
+                'model',
+                // Back to the provider's default names no model to wait for:
+                // the session's next word on its model, whichever, answers it.
+                (event) =>
+                  event.type === 'session_meta' &&
+                  (picked === null || (event.model !== null && sameModelId(event.model, picked))),
+                () => rememberChatModel(adapterId, picked)
+              )
+            : undefined
+        return writeOrLetGo(id, value, letGo)
       }
       if (value.type === 'set_effort') {
-        manager.write(id, value)
         const adapterId = manager.get(id)?.adapterId
-        if (adapterId) rememberChatEffort(adapterId, value.effort)
-        return
+        const picked = value.effort
+        const letGo = adapterId
+          ? rememberOnWord(
+              id,
+              'effort',
+              (event) => event.type === 'effort' && event.effort === picked,
+              () => rememberChatEffort(adapterId, picked)
+            )
+          : undefined
+        return writeOrLetGo(id, value, letGo)
       }
       if (value.type !== 'user_message') return manager.write(id, value)
       // A chat tab is named by its first message, and this is where that
