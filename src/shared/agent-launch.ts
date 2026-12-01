@@ -2,6 +2,7 @@ import { CODEX_TITLE_CONFIG } from './codex-state'
 import { HARNESS_BY_ID } from './harness'
 import { isValidEffort } from './effort'
 import { isValidModelName } from './model-name'
+import { isDefaultClaudeAlias } from './claude-models'
 import { antigravityModeArgv, antigravityProfileFlags } from './antigravity-mode'
 
 export type LauncherFamily = 'claude' | 'antigravity' | 'codex' | 'pi' | 'opencode'
@@ -637,7 +638,11 @@ export function profileModel(profile: LaunchProfile | undefined): string | undef
       : profile.family === 'codex'
         ? codexConfigValue([...profile.command, ...profile.additionalArgs], 'model')
         : undefined
-  return value !== undefined && isValidModelName(value) ? value : undefined
+  // Claude's `default` alias names no model: a chat launched on it reads
+  // "Default" for good (PRDCT-4256), so it counts as none.
+  return value !== undefined && isValidModelName(value) && !isDefaultClaudeAlias(value)
+    ? value
+    : undefined
 }
 
 /**

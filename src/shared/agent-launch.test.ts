@@ -902,6 +902,8 @@ describe('the effort and the model a profile names itself (#423, PRDCT-5505)', (
     expect(profileModel(claude(['claude', 'ANTHROPIC_MODEL=claude-haiku-4-5']))).toBeUndefined()
     expect(profileModel(codex(['-c', 'model="gpt-a"']))).toBe('gpt-a')
     expect(profileModel(codex(['-c', 'model="not a model"']))).toBeUndefined()
+    // Claude's default alias names no model.
+    expect(profileModel(claude(['env', 'ANTHROPIC_MODEL=default', 'claude']))).toBeUndefined()
     expect(
       profileModel({ id: 'p', name: 'P', family: 'pi', command: ['pi'], additionalArgs: [] })
     ).toBeUndefined()
