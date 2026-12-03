@@ -5,7 +5,13 @@
  * (each change acknowledged by the stand-in CLI, so written back on the
  * record as a real chat writes it), hands over: its successor starts in
  * `plan` at `high`, not skipping permissions. A chat that still skips gives
- * a successor that skips. Proven on the Mac's served tools, on a Clave
+ * a successor that skips. The way back to the skip mode is read on the
+ * RECORD for a chat (`dangerousMode`: bypass available, what a Resume and
+ * the next successor inherit): kept for a successor of a chat that left
+ * skipping, absent otherwise, and absent when the call names a mode or the
+ * skip flag. The CLI's flag for it is the chat view's own (every chat not
+ * started in bypass carries it), checked once per setting so a change to
+ * that rule shows. Proven on the Mac's served tools, on a Clave
  * server's own tools, and on the window's road for a tab of the Mac and a tab
  * of a connected server.
  *
@@ -16,7 +22,9 @@
  *
  * Fails if: a successor starts on its predecessor's launch flags rather than
  * on what it ran at, skips permissions after its predecessor left bypass,
- * loses the effort, or is given a view other than the rule's.
+ * loses the effort, keeps or loses the way back on its record against the
+ * rule, is given a view other than the rule's, or a chat not started in
+ * bypass stops carrying the chat view's way-back flag.
  *
  * Agents are stand-ins: `fixtures/claude-settings-stub.mjs` (answers the
  * mode and effort changes as Claude Code does, logs each process's argv in
@@ -175,6 +183,9 @@ export async function run(t) {
       record: rec?.dangerousMode === true
     })
     const settle = () => new Promise((r) => setTimeout(r, 1500))
+    /** The successors that start in a mode short of bypass with no way back
+     *  on their record: what their CLI was started with. */
+    const notInBypass = []
     /** A chat launched with the skip flag whose person then chose plan (and
      *  High, when `effort`): each change acknowledged by the CLI. */
     const skipThenPlan = async (name, effort) => {
@@ -273,12 +284,7 @@ export async function run(t) {
         false,
         { record: h.rec }
       )
-      eq(
-        `${label}: with no way back on the CLI (no --allow-dangerously-skip-permissions)`,
-        wayBack(h.argv, h.rec).cliFlag,
-        false,
-        { argv: h.argv }
-      )
+      notInBypass.push(h.argv)
     }
 
     // A call that names a mode or the skip flag inherits none of the three.
@@ -297,12 +303,7 @@ export async function run(t) {
         false,
         { record: h.rec }
       )
-      eq(
-        `${label}: without the way back on the CLI (no --allow-dangerously-skip-permissions)`,
-        wayBack(h.argv, h.rec).cliFlag,
-        false,
-        { argv: h.argv }
-      )
+      notInBypass.push(h.argv)
     }
     {
       const D = await skipThenPlan('Lane · Default')
@@ -319,12 +320,7 @@ export async function run(t) {
         false,
         { record: h.rec }
       )
-      eq(
-        `${label}: and without the way back on the CLI (no --allow-dangerously-skip-permissions)`,
-        wayBack(h.argv, h.rec).cliFlag,
-        false,
-        { argv: h.argv }
-      )
+      notInBypass.push(h.argv)
     }
     {
       const B = await skipThenPlan('Lane · Skip again')
@@ -336,6 +332,18 @@ export async function run(t) {
         { argv: h.argv, record: h.rec, got: h.got }
       )
     }
+
+    // The chat view's own rule, not the handover's: every Claude chat that
+    // does not start in bypass is given the CLI's flag that makes the switch
+    // to bypass possible (`claude-adapter.ts`, « Every chat can reach bypass
+    // from its mode menu »), whatever its predecessor was. Kept visible so a
+    // change to that rule shows here.
+    eq(
+      `${label}: chat view rule (not the handover's): a chat not started in bypass carries ${ALLOW}`,
+      notInBypass.map((argv) => !!argv && argv.includes(ALLOW)),
+      [true, true, true],
+      { argvs: notInBypass }
+    )
 
     // A chat that still skips permissions gives a successor that skips.
     {
