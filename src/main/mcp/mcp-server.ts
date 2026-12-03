@@ -120,6 +120,7 @@ import {
   ATTACH_SESSION_DESCRIPTION,
   ATTACH_SESSION_TOOL
 } from '../../shared/nest-tools'
+import { SET_WORK_DESCRIPTION } from '../../shared/handover-tools'
 
 const MCP_PATH = '/mcp'
 
@@ -1432,8 +1433,9 @@ function buildServer(callerSessionId: string | undefined): McpServer {
   server.registerTool(
     'clave_set_work',
     {
-      description:
-        'Say which wave or lane a tab works on and its role, so the sidebar shows one stable entry per lane with its current lead, its verifier and its history, instead of one row per session. Use it when you coordinate a wave or lead a lane: for yourself ("mine", the default) or for any other tab of this Mac or of a connected Clave server. A unit is a stable key you choose (a workstream stem, a run and lane id) with a short label; a lane may name its wave. Roles: coordinator (holds a wave), lead (holds a lane), verifier, worker. A role someone else holds is refused unless replace is true; to pass your own role to a successor use clave_hand_over. action "complete" marks your assignment done, "leave" removes it. clave_list shows every tab\'s assignment as work.',
+      // One wording on every road (PRDCT-5678): a Clave server's own tools
+      // show the same.
+      description: SET_WORK_DESCRIPTION,
       inputSchema: {
         sessionId: z
           .string()

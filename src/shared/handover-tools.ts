@@ -1,0 +1,143 @@
+import type { HandoverPlan } from '@clave/contract/handover-rules'
+import type { LauncherFamily } from './agent-launch'
+
+/**
+ * What a handover (PRDCT-5678) asks for and answers, the same way on every
+ * road: the Mac's served tools (`src/main/mcp/served-session-tools.ts`,
+ * `served-work-tools.ts`), a Clave server's own (`standalone-mcp.ts`) and the
+ * window's (`mcp-dispatcher.ts`). Each road keeps its own reach check, its own
+ * calls to `PreviewHandOver` and `HandOverSession` and its own layout; this
+ * file holds the words every road shows an agent (`clave_open_session`'s
+ * `handover`, `clave_hand_over`, `clave_set_work`), the refusals of the open
+ * call, the arguments a successor inherits from the tab it takes over from,
+ * and the answer. A bad argument is an error in words, before any call.
+ */
+
+export const HANDOVER_ARG_DESCRIPTION =
+  'Open the new tab as the successor of a tab ("hand over", "open my successor", "continue in a fresh tab"): "mine" for your own tab, or a tab\'s session id. The new tab takes that tab\'s name and its place in the sidebar; that tab and the earlier sessions folded under it are nested under the new one and renamed (k/N) <name>; "parent" from the new tab reaches the tab the old one answered, and the tabs the old one opened answer the new one. Folder, harness, model, launch profile, permission flags and writing style default to that tab\'s when you omit them; the connection never does. Not with attachToParent: true, groupId or resume. The answer\'s handover says what was renamed, nested and re-parented.'
+
+export const HAND_OVER_DESCRIPTION =
+  'Hand a tab\'s role over to a successor tab that exists ("hand over to that tab", "make it my successor"), or take over a role handed to you. A tab that works on no wave or lane hands over at once: pass to: the successor\'s session id, and it takes the tab\'s name and its place in the sidebar, the tab and its earlier sessions nested under it as (k/N) <name>, "parent" re-pointed both ways. To open the successor and hand over in one call, use clave_open_session with handover instead. A tab that holds a role in a wave or lane offers it: the successor shows as taking over and the holder keeps the role until the successor passes accept: true; cancel: true withdraws the offer. sessionId names the tab that hands over, accepts or cancels ("mine", the default, or any tab\'s session id).'
+
+export const SET_WORK_DESCRIPTION =
+  'Say which wave or lane a tab works on and its role, so the sidebar shows one stable entry per lane with its current lead, its verifier and its history, instead of one row per session. Use it when you coordinate a wave or lead a lane: for yourself ("mine", the default) or for any other tab of this Mac or of a connected Clave server. A unit is a stable key you choose (a workstream stem, a run and lane id) with a short label; a lane may name its wave. Roles: coordinator (holds a wave), lead (holds a lane), verifier, worker. A role someone else holds is refused unless replace is true; to pass your own role to a successor use clave_hand_over. action "complete" marks your assignment done, "leave" removes it. clave_list shows every tab\'s assignment as work.'
+
+/** The refusals of an open that names a `handover`, in the order they are
+ *  checked: each argument the successor's place or its new conversation
+ *  rules out. */
+export const HANDOVER_WITH_ATTACH =
+  'handover and attachToParent: true do not go together: a successor is never nested under the tab it takes over from'
+export const HANDOVER_WITH_GROUP =
+  'handover and groupId do not go together: the successor takes the place of the tab it takes over from'
+export const HANDOVER_WITH_RESUME =
+  'handover and resume do not go together: a successor starts a new conversation'
+
+/** Why an open with `handover` cannot be made with the other arguments it
+ *  carries, or null when it can. */
+export function handoverOpenRefusal(args: {
+  attachToParent?: boolean | undefined
+  groupId?: string | undefined
+  resume?: string | undefined
+}): string | null {
+  if (args.attachToParent === true) return HANDOVER_WITH_ATTACH
+  if (args.groupId !== undefined) return HANDOVER_WITH_GROUP
+  if (args.resume !== undefined) return HANDOVER_WITH_RESUME
+  return null
+}
+
+/** The predecessor's launch, as its record says it. `mode` is the record's
+ *  (`claude-agents` included); `style` its writing style. */
+export interface HandoverSource {
+  cwd: string
+  mode: string
+  model?: string | undefined
+  profile?: string | undefined
+  dangerous?: boolean | undefined
+  permissionMode?: string | undefined
+  effort?: string | undefined
+  style?: string | undefined
+}
+
+/** The arguments of `clave_open_session` a successor inherits. */
+export interface InheritableOpenArgs {
+  cwd?: string | undefined
+  mode?: string | undefined
+  model?: string | undefined
+  profile?: string | undefined
+  chat?: boolean | undefined
+  dangerous?: boolean | undefined
+  permissionMode?: string | undefined
+  effort?: string | undefined
+  style?: string | undefined
+}
+
+/** A mode as the open reads it: the agents' view of Claude is Claude, and
+ *  the old name of Antigravity is Antigravity. */
+const openMode = (mode: string): string =>
+  mode === 'claude-agents' ? 'claude' : mode === 'gemini' ? 'antigravity' : mode
+
+/**
+ * The arguments an open with `handover` runs on: the call's own, each one it
+ * omits taken from the predecessor's record. The folder, the harness and the
+ * writing style always (a terminal takes no style). The model, the skip flag,
+ * the permission mode and the effort only when the harness is the
+ * predecessor's own, since they are that harness's values. The launch
+ * profile only when the call names neither a profile nor `chat` and the
+ * profile is of that harness (`profileFamily`), the rule a remembered
+ * conversation follows on a Clave server. The connection never: a successor
+ * opens where the pool says, the predecessor's connection being the one it
+ * ran out on.
+ */
+export function inheritedOpenArgs<T extends InheritableOpenArgs>(
+  args: T,
+  from: HandoverSource,
+  profileFamily: (id: string) => LauncherFamily | undefined
+): T {
+  const own = openMode(from.mode)
+  const mode = args.mode !== undefined ? args.mode : own
+  const same = openMode(mode) === own
+  const agent = own !== 'terminal'
+  const next: T = { ...args, cwd: args.cwd ?? from.cwd, mode }
+  if (args.style === undefined && openMode(mode) !== 'terminal' && from.style !== undefined)
+    next.style = from.style
+  if (!same || !agent) return next
+  if (args.model === undefined && from.model !== undefined) next.model = from.model
+  if (args.dangerous === undefined && from.dangerous !== undefined) next.dangerous = from.dangerous
+  if (args.permissionMode === undefined && from.permissionMode !== undefined)
+    next.permissionMode = from.permissionMode
+  if (args.effort === undefined && from.effort !== undefined) next.effort = from.effort
+  if (
+    args.profile === undefined &&
+    args.chat === undefined &&
+    from.profile !== undefined &&
+    profileFamily(from.profile) === own
+  )
+    next.profile = from.profile
+  return next
+}
+
+/** The open's (and `clave_hand_over`'s) answer about the handover: who was
+ *  taken over from, the name the successor holds, what was renamed and
+ *  nested, and the tab "parent" reaches from the successor now. */
+export function handoverAnswer(
+  plan: Pick<HandoverPlan, 'from' | 'name' | 'kind' | 'changed' | 'renamed' | 'nested'>,
+  parentId: string | null
+): {
+  from: string
+  name: string
+  kind: 'fold' | 'role'
+  changed: boolean
+  renamed: { sessionId: string; name: string }[]
+  nested: string[]
+  parentId: string | null
+} {
+  return {
+    from: plan.from,
+    name: plan.name,
+    kind: plan.kind,
+    changed: plan.changed,
+    renamed: plan.renamed.map((r) => ({ sessionId: r.id, name: r.name })),
+    nested: plan.nested.map((n) => n.id),
+    parentId
+  }
+}

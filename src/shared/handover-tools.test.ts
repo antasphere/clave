@@ -1,0 +1,181 @@
+import { describe, expect, it } from 'vitest'
+import type { LauncherFamily } from './agent-launch'
+import {
+  HANDOVER_WITH_ATTACH,
+  HANDOVER_WITH_GROUP,
+  HANDOVER_WITH_RESUME,
+  handoverAnswer,
+  handoverOpenRefusal,
+  inheritedOpenArgs,
+  type HandoverSource,
+  type InheritableOpenArgs
+} from './handover-tools'
+
+const families: Record<string, LauncherFamily> = {
+  'claude-chat': 'claude',
+  'claude-fable': 'claude',
+  'codex-chat': 'codex'
+}
+const profileFamily = (id: string): LauncherFamily | undefined => families[id]
+/** The open's arguments as a road passes them, the connection among them. */
+type Args = InheritableOpenArgs & { account?: string }
+const inherit = (args: Args, from: HandoverSource, family: typeof profileFamily): Args =>
+  inheritedOpenArgs(args, from, family)
+
+const claude: HandoverSource = {
+  cwd: '/work/invoices',
+  mode: 'claude',
+  model: 'claude-opus-5-5',
+  profile: 'claude-chat',
+  dangerous: true,
+  permissionMode: 'acceptEdits',
+  effort: 'high',
+  style: 'quiet'
+}
+
+describe('the refusals of an open with handover', () => {
+  it('refuses attachToParent, then groupId, then resume, in that order', () => {
+    expect(handoverOpenRefusal({ attachToParent: true, groupId: 'g', resume: 'r' })).toBe(
+      HANDOVER_WITH_ATTACH
+    )
+    expect(handoverOpenRefusal({ groupId: 'g', resume: 'r' })).toBe(HANDOVER_WITH_GROUP)
+    expect(handoverOpenRefusal({ resume: 'r' })).toBe(HANDOVER_WITH_RESUME)
+    expect(handoverOpenRefusal({ attachToParent: false })).toBeNull()
+    expect(handoverOpenRefusal({})).toBeNull()
+  })
+
+  it('says each in its own words', () => {
+    expect(HANDOVER_WITH_ATTACH).toBe(
+      'handover and attachToParent: true do not go together: a successor is never nested under the tab it takes over from'
+    )
+    expect(HANDOVER_WITH_GROUP).toBe(
+      'handover and groupId do not go together: the successor takes the place of the tab it takes over from'
+    )
+    expect(HANDOVER_WITH_RESUME).toBe(
+      'handover and resume do not go together: a successor starts a new conversation'
+    )
+  })
+})
+
+describe('the arguments a successor inherits', () => {
+  it('takes every launch field the call omits from the predecessor of its own harness', () => {
+    expect(inherit({}, claude, profileFamily)).toEqual({
+      cwd: '/work/invoices',
+      mode: 'claude',
+      model: 'claude-opus-5-5',
+      profile: 'claude-chat',
+      dangerous: true,
+      permissionMode: 'acceptEdits',
+      effort: 'high',
+      style: 'quiet'
+    })
+  })
+
+  it('keeps every field the call passes', () => {
+    const args = {
+      cwd: '/work/other',
+      mode: 'claude',
+      model: 'claude-sonnet-5',
+      profile: 'claude-fable',
+      dangerous: false,
+      permissionMode: 'plan',
+      effort: 'low',
+      style: 'brief'
+    }
+    expect(inherit(args, claude, profileFamily)).toEqual(args)
+  })
+
+  it('never takes the connection', () => {
+    const args = inherit({ account: 'any' }, claude, profileFamily)
+    expect(args.account).toBe('any')
+    expect(inherit({}, claude, profileFamily)).not.toHaveProperty('account')
+  })
+
+  it('takes the folder and the style, never the harness’s values, on another harness', () => {
+    expect(inherit({ mode: 'codex' }, claude, profileFamily)).toEqual({
+      cwd: '/work/invoices',
+      mode: 'codex',
+      style: 'quiet'
+    })
+  })
+
+  it('reads the agents’ view of Claude as Claude, and gemini as antigravity', () => {
+    expect(inherit({}, { ...claude, mode: 'claude-agents' }, profileFamily)).toEqual({
+      cwd: '/work/invoices',
+      mode: 'claude',
+      model: 'claude-opus-5-5',
+      profile: 'claude-chat',
+      dangerous: true,
+      permissionMode: 'acceptEdits',
+      effort: 'high',
+      style: 'quiet'
+    })
+    const antigravity: HandoverSource = { cwd: '/w', mode: 'antigravity', model: 'gemini-3' }
+    expect(inherit({ mode: 'gemini' }, antigravity, profileFamily)).toEqual({
+      cwd: '/w',
+      mode: 'gemini',
+      model: 'gemini-3'
+    })
+  })
+
+  it('takes the profile only when the call names neither a profile nor chat, and of the harness', () => {
+    expect(inherit({ chat: true }, claude, profileFamily).profile).toBeUndefined()
+    expect(inherit({ chat: false }, claude, profileFamily).profile).toBeUndefined()
+    expect(inherit({ profile: 'claude-fable' }, claude, profileFamily).profile).toBe('claude-fable')
+    expect(inherit({}, { ...claude, profile: 'codex-chat' }, profileFamily).profile).toBeUndefined()
+    expect(
+      inherit({}, { ...claude, profile: 'gone-profile' }, profileFamily).profile
+    ).toBeUndefined()
+  })
+
+  it('gives a terminal its folder and its mode, and no style', () => {
+    const terminal: HandoverSource = { cwd: '/w', mode: 'terminal', style: 'quiet' }
+    expect(inherit({}, terminal, profileFamily)).toEqual({ cwd: '/w', mode: 'terminal' })
+    expect(inherit({ mode: 'terminal' }, claude, profileFamily)).toEqual({
+      cwd: '/work/invoices',
+      mode: 'terminal'
+    })
+  })
+
+  it('takes nothing the predecessor’s record does not say', () => {
+    expect(inherit({}, { cwd: '/w', mode: 'codex' }, profileFamily)).toEqual({
+      cwd: '/w',
+      mode: 'codex'
+    })
+  })
+})
+
+describe('the answer about the handover', () => {
+  it('names what was renamed and nested, and the successor’s parent', () => {
+    expect(
+      handoverAnswer(
+        {
+          from: 'f',
+          name: 'Lane · Invoice export',
+          kind: 'fold',
+          changed: true,
+          renamed: [
+            { id: 'f', name: '(1/2) Lane · Invoice export' },
+            { id: 't', name: 'Lane · Invoice export' }
+          ],
+          nested: [
+            { id: 't', under: 'w' },
+            { id: 'f', under: 't' }
+          ]
+        },
+        'o'
+      )
+    ).toEqual({
+      from: 'f',
+      name: 'Lane · Invoice export',
+      kind: 'fold',
+      changed: true,
+      renamed: [
+        { sessionId: 'f', name: '(1/2) Lane · Invoice export' },
+        { sessionId: 't', name: 'Lane · Invoice export' }
+      ],
+      nested: ['t', 'f'],
+      parentId: 'o'
+    })
+  })
+})
