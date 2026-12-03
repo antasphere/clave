@@ -626,7 +626,7 @@ export async function run(t) {
             name
           })
         )?.sessionId
-      const a = await openOn('Lane · Invoice export · gen 1')
+      const a = await openOn('(1/2) Lane · Invoice export')
       const b = await openOn('Lane · Invoice export')
       const c = await openOn('Verifier · round 2')
       const raw = (key) => key.slice(owned('session', owner.id, '').length)

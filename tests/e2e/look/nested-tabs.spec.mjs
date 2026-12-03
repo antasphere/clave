@@ -161,8 +161,8 @@ exec /bin/sh "$@"
     // Two lanes as a person meets them after two handovers each: the tab
     // that works, the two it took over from, a terminal serving its page.
     const lead = await open('Lane · Invoice export')
-    const gen1 = await open('Lane · Invoice export · gen 1')
-    const gen2 = await open('Lane · Invoice export · gen 2')
+    const rank1 = await open('(1/3) Lane · Invoice export')
+    const rank2 = await open('(2/3) Lane · Invoice export')
     const page = await open('Page · invoice export (port 4795)', 'terminal')
     const docs = await open('Release notes')
     const ledger = await open('Lane · Ledger connector')
@@ -181,7 +181,7 @@ exec /bin/sh "$@"
     await win.waitForTimeout(400)
     await shot('01-nothing-nested-dark')
 
-    for (const id of [gen1, gen2, page]) assert.deepEqual(await nest(id, lead), { ok: true })
+    for (const id of [rank1, rank2, page]) assert.deepEqual(await nest(id, lead), { ok: true })
     for (const id of [verifier, helper]) assert.deepEqual(await nest(id, ledger), { ok: true })
     await unfold(lead, false)
     await unfold(ledger, false)
@@ -195,7 +195,7 @@ exec /bin/sh "$@"
     }
 
     // 03: a nested tab waits on the person, another works: the folded counts say so.
-    await say(gen2, '[ ! ] Action Required | codex', 'blocked')
+    await say(rank2, '[ ! ] Action Required | codex', 'blocked')
     await say(verifier, 'codex | Working', 'working')
     for (const name of THEMES) {
       await theme(name)
@@ -207,7 +207,7 @@ exec /bin/sh "$@"
     await unfold(lead, true)
     await unfold(ledger, true)
     await win.waitForTimeout(450)
-    await win.locator(row(gen1)).locator('.sidebar-item').click()
+    await win.locator(row(rank1)).locator('.sidebar-item').click()
     await win.mouse.move(900, 500)
     await win.waitForTimeout(300)
     for (const name of THEMES) {
@@ -215,10 +215,10 @@ exec /bin/sh "$@"
       await win.waitForTimeout(350)
       await shot(`04-unfolded-${name}`)
     }
-    await say(gen2, 'codex | Ready', 'idle')
+    await say(rank2, 'codex | Ready', 'idle')
     await say(verifier, 'codex | Ready', 'idle')
     // The two that just finished are read, so nothing is left to signal.
-    for (const id of [gen2, verifier, docs]) {
+    for (const id of [rank2, verifier, docs]) {
       await win.locator(row(id)).locator('.sidebar-item').click()
       await win.waitForTimeout(200)
     }
@@ -269,7 +269,7 @@ exec /bin/sh "$@"
       '07-drag-between-two-tabs'
     )
     await hold(
-      await centerOf(row(gen2)),
+      await centerOf(row(rank2)),
       await centerOf(row(docs), 0.12),
       '08-drag-a-nested-tab-out'
     )
@@ -294,7 +294,7 @@ exec /bin/sh "$@"
     // directly: the real refusals need a tab that keeps no record).
     for (const [id, name] of [
       [docs, '11-refusal-under-a-row'],
-      [gen1, '11-refusal-under-a-nested-row']
+      [rank1, '11-refusal-under-a-nested-row']
     ]) {
       await store(
         (s, a) =>
