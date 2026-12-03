@@ -2880,7 +2880,11 @@ export const useSessionStore = create<SessionState>((set) => ({
     const session = useSessionStore.getState().sessions.find((s) => s.id === id)
     if (!session || session.userRenamed) return
     const next = name.trim() || session.name
-    persistSessionName(id, next, session.folderName, false)
+    // An automatic title never sends a reset (PRDCT-5678): « no name » with
+    // `userRenamed: false` is what a person's reset sends, and the record
+    // would clear a name a rename or a handover gave, which this window may
+    // not have heard of yet. The folder's name is shown, nothing is kept.
+    if (next !== session.folderName) persistSessionName(id, next, session.folderName, false)
     set((state) => ({
       sessions: state.sessions.map((s) => (s.id === id ? { ...s, name: next } : s))
     }))
