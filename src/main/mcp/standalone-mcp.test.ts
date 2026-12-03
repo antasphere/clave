@@ -481,7 +481,7 @@ async function sessionFixture(
       if (!session) throw new Error('Unknown session.')
       const renamed = { ...session, title: name }
       sessions.set(id, renamed)
-      return renamed
+      return { session: renamed, chain: [] }
     },
     resize: (id, cols, rows) => {
       resized.push([id, cols, rows])
@@ -1271,6 +1271,52 @@ describe('standalone MCP messaging: the shared target rule (PRDCT-4192)', () => 
       )
     ).toMatchObject({ delivered: true, sessionId: 'caller' })
     expect(typed.map(([id]) => id)).toEqual(['caller'])
+  }, 15_000)
+
+  it('reads the record before its memory: the opener the record names wins, a record that names nobody has none (PRDCT-5678)', async () => {
+    // A handover made by another caller re-pointed K's record to B; this
+    // listener's memory, which no event reached, still says A. T's record
+    // names nobody while the memory says R.
+    const { connectAs, sessions, typed, followOpener, client } = await messagingFixture({
+      records: [record('K', { openedBy: 'B' }), record('A'), record('B'), record('T'), record('R')]
+    })
+    for (const id of ['K', 'A', 'B', 'T', 'R', 'X']) sessions.set(id, tab(id))
+    followOpener('K', 'A')
+    followOpener('T', 'R')
+    // X keeps no record here: the memory speaks for it.
+    followOpener('X', 'A')
+    const listed = payload(await client.callTool({ name: 'clave_list', arguments: {} }))
+      .sessions as Array<{ id: string; parentId?: string }>
+    const parentOf = (id: string): string | undefined => listed.find((s) => s.id === id)?.parentId
+    expect([parentOf('K'), parentOf('T'), parentOf('X')]).toEqual(['B', undefined, 'A'])
+    const k = await connectAs('K')
+    expect(
+      payload(
+        await k.callTool({
+          name: 'clave_send_to_session',
+          arguments: { sessionId: 'parent', message: 'done' }
+        })
+      )
+    ).toMatchObject({ delivered: true, sessionId: 'B' })
+    const t = await connectAs('T')
+    expect(
+      errorText(
+        await t.callTool({
+          name: 'clave_send_to_session',
+          arguments: { sessionId: 'parent', message: 'done' }
+        })
+      )
+    ).toContain('This session has no live parent')
+    const x = await connectAs('X')
+    expect(
+      payload(
+        await x.callTool({
+          name: 'clave_send_to_session',
+          arguments: { sessionId: 'parent', message: 'done' }
+        })
+      )
+    ).toMatchObject({ delivered: true, sessionId: 'A' })
+    expect(typed.map(([id]) => id)).toEqual(['B', 'A'])
   }, 15_000)
 
   it('refuses a plain terminal it opened, typing nothing, and messages a tab it is not related to', async () => {
@@ -2254,7 +2300,10 @@ describe('standalone MCP: the launcher’s choices (PRDCT-4485)', () => {
           claudeProfileId: undefined,
           codexAccountId: 'key',
           model: 'gpt-6.1-sol',
-          launchProfileId: 'chat:codex:yolo'
+          launchProfileId: 'chat:codex:yolo',
+          // What the open writes on the record (PRDCT-4192), read first since
+          // PRDCT-5678.
+          openedBy: 'caller'
         }
       ]
     })
@@ -2999,14 +3048,14 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
 
   it('answers "parent" from its own memory of the openers once the tab handed over', async () => {
     const { f, openers } = await handoverFixture()
-    // Records that say no link at all: what clave_list answers is the
-    // listener's own memory, which the handover must keep in line.
+    // A tab this listener keeps no record of: what clave_list answers for it
+    // is the listener's own memory, which the handover must keep in line (the
+    // record speaks for every other tab, PRDCT-5678).
     const host = f.host as { listAdoptableRecords: SessionHostService['listAdoptableRecords'] }
     const listed = host.listAdoptableRecords.bind(f.host)
-    host.listAdoptableRecords = (ids) =>
-      listed(ids).map((r) => ({ ...r, openedBy: undefined, spawnedBy: undefined }))
-    // A tab the caller opened, whose record then forgets its opener: only the
-    // memory still says the caller opened it.
+    host.listAdoptableRecords = (ids) => listed(ids).filter((r) => r.id !== 'started-1')
+    // A tab the caller opened, whose record is not there: only the memory
+    // says the caller opened it.
     payload(await open(f.client, { cwd: f.directory }))
     const parents = async (): Promise<Map<string, string | undefined>> => {
       const { sessions } = payload(
@@ -3028,15 +3077,16 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     const host = f.host as { listAdoptableRecords: SessionHostService['listAdoptableRecords'] }
     const listed = host.listAdoptableRecords.bind(f.host)
     host.listAdoptableRecords = (ids) =>
-      listed(ids).map((r) => ({ ...r, openedBy: undefined, spawnedBy: undefined }))
+      listed(ids).filter((r) => r.id !== 'started-1' && r.id !== 'started-2')
     const parents = async (): Promise<Map<string, string | undefined>> => {
       const { sessions } = payload(
         await f.client.callTool({ name: 'clave_list', arguments: {} })
       ) as { sessions: Array<{ id: string; parentId?: string }> }
       return new Map(sessions.map((s) => [s.id, s.parentId]))
     }
-    // The caller opens a tab, which opens another; the records forget both
-    // openers, so only the listener's memory links them.
+    // The caller opens a tab, which opens another; this listener keeps no
+    // record of either, so only its memory links them (PRDCT-5678: the memory
+    // speaks for a tab no record names).
     payload(await open(f.client, { cwd: f.directory }))
     const first = await f.connectAs('started-1')
     payload(await open(first, { cwd: f.directory }))
@@ -3089,8 +3139,12 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(errorText(await open(f.client, { handover: 'mine', resume: 'abc' }))).toContain(
       'handover and resume do not go together'
     )
+    // The successor's words, before this server's « not available » of a workspace.
+    expect(errorText(await open(f.client, { handover: 'mine', workspace: 'Other' }))).toContain(
+      'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
+    )
     expect(errorText(await open(f.client, { handover: 'ghost' }))).toContain(
-      'Unknown session "ghost".'
+      'No tab of this server has the id "ghost": a tab hands over to a tab of its own machine'
     )
     expect(f.started).toHaveLength(0)
   }, 15_000)
@@ -3233,6 +3287,32 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(again).toMatchObject({ groupId, handover: { changed: false } })
     expect(moved).toEqual([])
     expect(groupOf(f.sidebar, groupId)).toEqual(rows)
+  }, 15_000)
+
+  it('says a handover goes to a tab of this machine when it names an id the server does not hold', async () => {
+    const { f, links, published } = await handoverFixture()
+    const linksBefore = new Map(links)
+    const notHere = (id: string): string =>
+      `No tab of this server has the id "${id}": a tab hands over to a tab of its own machine`
+    expect(errorText(await open(f.client, { handover: 'elsewhere-1' }))).toContain(
+      notHere('elsewhere-1')
+    )
+    expect(
+      errorText(
+        await f.client.callTool({ name: 'clave_hand_over', arguments: { to: 'elsewhere-2' } })
+      )
+    ).toContain(notHere('elsewhere-2'))
+    expect(
+      errorText(
+        await f.client.callTool({
+          name: 'clave_hand_over',
+          arguments: { sessionId: 'elsewhere-3', to: 'other' }
+        })
+      )
+    ).toContain(notHere('elsewhere-3'))
+    expect(f.started).toHaveLength(0)
+    expect(links).toEqual(linksBefore)
+    expect(published).toEqual([])
   }, 15_000)
 
   it('clave_hand_over folds a plain tab at once, the subject named by sessionId', async () => {

@@ -2,7 +2,7 @@ import { workspaceForPath } from '../../../shared/workspace-types'
 import { sessionConnectionLeft } from './session-connection'
 import { launchModeFields } from '../../../shared/runtime-choices'
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
-import { useFleetStore } from '../store/fleet-store'
+import { fleetSidebarSaved, useFleetStore } from '../store/fleet-store'
 import { allWorkspaces } from '../store/workspace-store'
 import { resolveSessionTarget } from './mcp-session-target'
 import {
@@ -30,6 +30,7 @@ import {
   useSessionStore,
   fileTabDedupKey,
   getDisplayOrder,
+  localSidebarSaved,
   inActiveWorkspace
 } from '../store/session-store'
 import { layoutRowIds } from '@clave/contract/sidebar/ops'
@@ -513,7 +514,8 @@ const messagingParents = new Map<string, string>()
 // Main's own memory of the opens (`sessions/lineage.ts`), read once at
 // init (PRDCT-4193): a tab this Mac opened on a Clave server is known
 // there alone, and a window reload emptied the map above, so a coordinator
-// was "not related" to every server lane it had opened.
+// was "not related" to every server lane it had opened. Read for those tabs
+// alone (`seededParentOf`, PRDCT-5678).
 const persistedParents = new Map<string, string>()
 /** The server said a tab's opener changed (`session.opener_changed`,
  *  PRDCT-5678): the window's own memory of the opens follows, whoever made
@@ -524,9 +526,19 @@ export function followOpener(id: string, openedBy: string | null): void {
   persistedParents.delete(id)
   if (openedBy && openedBy !== id) messagingParents.set(id, openedBy)
 }
+/** Main's seeded memory of a tab, read only for a tab of another machine
+ *  (PRDCT-5678): a tab of this Mac has its record, which every handover
+ *  re-points in every server mode, while the seed is a copy main keeps of its
+ *  own memory, which a handover made by another caller leaves behind. */
+const seededParentOf = (id: string): string | undefined =>
+  ownerOf(id) !== LOCAL_SERVER_ID ? persistedParents.get(id) : undefined
+/** The tab "parent" reaches from a tab: this window's live memory of the
+ *  opens first (fresher than the store's copy of the record), then, for a tab
+ *  of another machine, main's seeded memory, then the record's opener, then
+ *  the tab it is nested under (PRDCT-5678). */
 const messagingParentOf = (session: Session): string | undefined =>
   messagingParents.get(session.id) ??
-  persistedParents.get(session.id) ??
+  seededParentOf(session.id) ??
   session.openedBy ??
   session.spawnedBy
 /** `{ parentId }` for a tab some tab opened, nothing otherwise. */
@@ -879,7 +891,8 @@ async function openSuccessor(payload: OpenSessionPayload): Promise<unknown> {
   const refused = handoverOpenRefusal({
     attachToParent: payload.attachToParent === true,
     groupId: payload.groupId,
-    resume: payload.resumeSessionId
+    resume: payload.resumeSessionId,
+    workspace: payload.workspace
   })
   if (refused) throw new Error(refused)
   const from = resolveTargetSession(ownSessionRef(payload.handover!, caller, 'handover'), caller)
@@ -938,7 +951,7 @@ async function openSuccessor(payload: OpenSessionPayload): Promise<unknown> {
     return withWarnings(answer, warnings)
   }
   followPlan(from.id, opened.sessionId, plan)
-  const groupId = placeHandover(from.id, opened.sessionId, plan) ?? answer.groupId
+  const groupId = (await placeHandover(from.id, opened.sessionId, plan)) ?? answer.groupId
   const parent = parentAfter(opened.sessionId, plan, {
     openedBy: preview.openedBy ?? undefined,
     spawnedBy: preview.under ?? undefined
@@ -976,7 +989,7 @@ function followPlan(from: string, to: string, plan: HandoverPlan): void {
   if (!plan.changed) return
   for (const o of plan.openers) followOpener(o.id, o.openedBy)
   const remembered = (id: string): string | undefined =>
-    messagingParents.get(id) ?? persistedParents.get(id)
+    messagingParents.get(id) ?? seededParentOf(id)
   if (remembered(to) === from) followOpener(to, remembered(from) ?? null)
   for (const map of [messagingParents, persistedParents])
     for (const [child, parent] of map) if (parent === from && child !== to) map.set(child, to)
@@ -995,7 +1008,7 @@ function parentAfter(
   const nest = plan.nested.find((n) => n.id === id)
   return (
     messagingParents.get(id) ??
-    persistedParents.get(id) ??
+    seededParentOf(id) ??
     (opener ? opener.openedBy : (held?.openedBy ?? base?.openedBy)) ??
     (nest ? nest.under : (held?.spawnedBy ?? base?.spawnedBy)) ??
     null
@@ -1008,9 +1021,39 @@ function parentAfter(
  * under it against `from` (`plan.placeSuccessor`), then, for a fold, the
  * folded rows with the tabs nested under them right after `to`, the links as
  * the plan leaves them. Best effort: a placement that fails leaves the rows
- * where they were. Answers the group `to` sits in.
+ * where they were. Answers the group `to` sits in, once the rows are stored
+ * (`placedAndStored`).
  */
-function placeHandover(from: string, to: string, plan: HandoverPlan): string | null {
+async function placeHandover(from: string, to: string, plan: HandoverPlan): Promise<string | null> {
+  const groupId = placeHandoverRows(from, to, plan)
+  if (plan.changed) await placedAndStored(ownerOf(to))
+  return groupId
+}
+
+/** How long a handover's answer waits for its rows to be stored. */
+const PLACEMENT_SAVE_WAIT_MS = 5_000
+
+/**
+ * The window saves its sidebar one save at a time, and an edit made while
+ * one is out waits for the answer (`sidebar-save-pipeline.ts`): the two moves
+ * of a handover leave the first one's layout on the server until the second
+ * save lands, so a read of the server's layout as the tool answered found
+ * the successor, then `(2/3)` before `(1/3)` (PRDCT-5678). The answer waits
+ * for the saves of the machine the rows belong to, bounded: a save that never
+ * answers leaves the rows where the window put them, as before.
+ */
+async function placedAndStored(owner: string): Promise<void> {
+  const saved = owner === LOCAL_SERVER_ID ? localSidebarSaved() : fleetSidebarSaved(owner)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    saved,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PLACEMENT_SAVE_WAIT_MS)
+    })
+  ]).finally(() => clearTimeout(timer))
+}
+
+function placeHandoverRows(from: string, to: string, plan: HandoverPlan): string | null {
   // A handover already made moves no row: the rows are where it put them.
   if (!plan.changed) return groupOfSession(useSessionStore.getState().groups, to)?.id ?? null
   try {
@@ -1612,7 +1655,7 @@ async function handleHandOver(payload: Record<string, unknown>): Promise<unknown
     if (ownerOf(successor.id) !== ownerOf(subject.id)) throw new Error(HANDOVER_DIFFERENT_MACHINES)
     const plan = await handoverApi.handOver(subject.id, successor.id)
     followPlan(subject.id, successor.id, plan)
-    const groupId = placeHandover(subject.id, successor.id, plan)
+    const groupId = await placeHandover(subject.id, successor.id, plan)
     return {
       sessionId: subject.id,
       to: successor.id,

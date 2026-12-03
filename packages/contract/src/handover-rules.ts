@@ -289,9 +289,12 @@ export function handoverPlan(
       'The two tabs are in different windows: move the successor into the other window first, then hand over'
     )
 
-  // Already made: the same call again answers the facts as they stand.
-  const folded = numbered(holder.name)
-  if (holder.under === to && folded && folded.base === successor.name)
+  // Already made: the same call again answers the facts as they stand. A
+  // tab folded under `to` (nested under it, its name numbered) is never
+  // numbered again, whatever name it is numbered under: a rename of `to`
+  // renames its chain (`chainRenames`), and a name a person gave one of them
+  // is theirs.
+  if (holder.under === to && numbered(holder.name))
     return unchanged(from, to, 'fold', successor.name)
   const mine = successor.work
   const theirs = holder.work
@@ -371,6 +374,42 @@ function foldPlan(
     fold: [...earlier.map((e) => e.record.id), from.id, ...others.map((r) => r.id)],
     placeSuccessor: 'before'
   }
+}
+
+/**
+ * The names a rename of the tab `id` from `from` to `to` carries along
+ * (PRDCT-5678): the chain is read by name (`earlierOf`, the « already handed
+ * over » refusal, `takeoverRenames`), so a rename of the tab that holds it
+ * renames, in the same act, the sessions numbered under its old name, and the
+ * sidebar shows one name per chain. Those are the tabs nested directly under
+ * `id`, not hidden, named `(k/N) <from>`, and, when `id` holds a role now, the
+ * tabs superseded in that role of the same unit and named so; each becomes
+ * `(k/N) <to>`, its rank and count kept. A tab numbered under another name is
+ * never touched. Nothing when the name does not change or `to` is empty.
+ */
+export function chainRenames(
+  all: ReadonlyArray<HandoverRecord>,
+  id: string,
+  from: string,
+  to: string
+): { id: string; name: string }[] {
+  if (from === to || to.trim() === '') return []
+  const holder = all.find((r) => r.id === id)
+  const role = holder?.work?.standing === 'current' ? holder.work : null
+  const out: { id: string; name: string }[] = []
+  for (const r of all) {
+    if (r.id === id) continue
+    const n = numbered(r.name)
+    if (!n || n.base !== from) continue
+    const folded = r.under === id && !r.hidden
+    const superseded =
+      role !== null &&
+      r.work?.standing === 'superseded' &&
+      r.work.unit === role.unit &&
+      r.work.role === role.role
+    if (folded || superseded) out.push({ id: r.id, name: numberedName(n.rank, n.total, to) })
+  }
+  return out
 }
 
 /** A fact a handover tells the windows, as the server's events spell it. */

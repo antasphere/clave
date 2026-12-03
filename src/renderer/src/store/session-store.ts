@@ -757,6 +757,13 @@ export function setSidebarBase(snapshot: SidebarLayoutSnapshot): void {
   })
 }
 
+/** Resolves once every edit of this Mac's sidebar made so far is saved (or
+ *  refused) on the server (PRDCT-5678): a road that places rows answers
+ *  only once they are stored. */
+export function localSidebarSaved(): Promise<void> {
+  return savePipeline.settled()
+}
+
 /** Tests only. */
 export function sidebarRevisionForTests(): number {
   return savePipeline.revision()

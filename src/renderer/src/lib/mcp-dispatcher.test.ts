@@ -27,6 +27,7 @@ import {
   HANDOVER_WITH_ATTACH,
   HANDOVER_WITH_GROUP,
   HANDOVER_WITH_RESUME,
+  HANDOVER_WITH_WORKSPACE,
   handoverRefusalMessage
 } from '../../../shared/handover-tools'
 import { ownerOf } from './fleet-identity'
@@ -2318,12 +2319,40 @@ describe('the window’s memory of the opens follows the server’s opener event
       ],
       groups: []
     })
-    // Main's memory says the lead opened it, which wins over the record.
-    expect((await listParents({ 'heir-5678': 'lead-5678' })).get('heir-5678')).toBe('lead-5678')
+    // Main's seeded memory says the lead opened it: a tab of this Mac reads
+    // its record instead, which every handover re-points.
+    expect((await listParents({ 'heir-5678': 'lead-5678' })).get('heir-5678')).toBe('record-opener')
     followOpener('heir-5678', 'coord-5678')
     expect((await listParents({})).get('heir-5678')).toBe('coord-5678')
     followOpener('heir-5678', null)
     expect((await listParents({})).get('heir-5678')).toBe('record-opener')
+  })
+
+  it('never reads main’s seeded memory for a tab of this Mac: the record answers', async () => {
+    useSessionStore.setState({
+      sessions: [
+        { id: 'k-5678', cwd: '/repo', sessionType: 'local', openedBy: 'b-5678' } as never,
+        { id: 't-5678', cwd: '/repo', sessionType: 'local' } as never
+      ],
+      groups: []
+    })
+    const parents = await listParents({ 'k-5678': 'a-5678', 't-5678': 'r-5678' })
+    expect(parents.get('k-5678')).toBe('b-5678')
+    expect(parents.get('t-5678')).toBeUndefined()
+    followOpener('k-5678', null)
+    followOpener('t-5678', null)
+  })
+
+  it('still reads main’s seeded memory for a tab of another machine', async () => {
+    const k = resourceKey('session', 'srv-5678', 'k')
+    const a = resourceKey('session', 'srv-5678', 'a')
+    const b = resourceKey('session', 'srv-5678', 'b')
+    useSessionStore.setState({
+      sessions: [{ id: k, cwd: '/repo', sessionType: 'local', openedBy: b } as never],
+      groups: []
+    })
+    expect((await listParents({ [k]: a })).get(k)).toBe(a)
+    followOpener(k, null)
   })
 })
 
@@ -2665,11 +2694,12 @@ describe('a handover on the window road (PRDCT-5678)', () => {
     })
   })
 
-  it('refuses attachToParent, groupId and resume, and another machine, starting nothing', async () => {
+  it('refuses attachToParent, groupId, resume and workspace, and another machine, starting nothing', async () => {
     for (const [extra, words] of [
       [{ attachToParent: true }, HANDOVER_WITH_ATTACH],
       [{ groupId: 'g1' }, HANDOVER_WITH_GROUP],
       [{ resumeSessionId: 'conv-1' }, HANDOVER_WITH_RESUME],
+      [{ workspace: 'Other' }, HANDOVER_WITH_WORKSPACE],
       [{ server: 'local' }, HANDOVER_DIFFERENT_MACHINES]
     ] as const) {
       const handover = 'server' in extra ? srv('caller') : 'mine'
@@ -2746,6 +2776,106 @@ describe('a handover on the window road (PRDCT-5678)', () => {
     expect(rows()).toEqual(['other', 'caller', 'helper'])
     expect(useSessionStore.getState().sidebarUndoStack).toEqual([])
   })
+  it('answers a second handover of a server tab once the server stores the rows in rank order', async () => {
+    // A connected server whose layout this window saves through its pipeline,
+    // each save answered a moment later, as a real server's is.
+    const { startDesktopFleet, applyFleetSnapshot } = await import('../store/fleet-store')
+    const s9 = (id: string): string => resourceKey('session', 'srv-9', id)
+    const g9 = resourceKey('group', 'srv-9', 'wave')
+    let revision = 1
+    const stored: string[][] = []
+    const fleetSaveLayout = vi.fn(
+      async (_server: string, layout: { groups: Array<{ id: string; sessionIds: string[] }> }) => {
+        await new Promise((r) => setTimeout(r, 20))
+        stored.push([...(layout.groups.find((g) => g.id === g9)?.sessionIds ?? [])])
+        return { revision: ++revision }
+      }
+    )
+    Object.assign(globals.window.electronAPI, {
+      fleetSaveLayout,
+      fleetList: vi.fn(async () => []),
+      onFleetSnapshot: vi.fn(() => () => {}),
+      onFleetRequests: vi.fn(() => () => {}),
+      onFleetStatus: vi.fn(() => () => {}),
+      onFleetConnectionsChanged: vi.fn(() => () => {})
+    })
+    startDesktopFleet()
+    useFleetStore.setState((s) => ({
+      statuses: { ...s.statuses, 'srv-9': { serverId: 'srv-9', state: 'connected' } as never }
+    }))
+    const chat = (id: string): Record<string, unknown> => ({
+      id: s9(id),
+      provider: 'codex',
+      transport: 'events',
+      cwd: '/lane',
+      windowKey: 'server',
+      state: 'idle',
+      createdAt: 1,
+      adapterId: 'codex-chat',
+      title: id
+    })
+    applyFleetSnapshot({
+      serverId: 'srv-9',
+      sessions: ['first', 'second', 'third', 'lane'].map(chat),
+      records: [],
+      layout: {
+        windowKey: 'server',
+        revision: 1,
+        groups: [
+          {
+            id: g9,
+            name: 'Wave',
+            cwd: null,
+            sessionIds: [s9('first'), s9('lane'), s9('second'), s9('third')],
+            terminals: [],
+            collapsed: false
+          }
+        ],
+        displayOrder: [g9]
+      }
+    } as never)
+    const fold = (from: string, to: string, earlier: string[]): unknown => ({
+      from,
+      to,
+      kind: 'fold',
+      name: 'Wave',
+      changed: true,
+      renamed: [],
+      nested: [...earlier, from].map((id) => ({ id, under: to })),
+      openers: [],
+      work: [],
+      fold: [...earlier, from],
+      placeSuccessor: 'before'
+    })
+    try {
+      sessionsHandOver.mockImplementationOnce(async (from: string, to: string) =>
+        fold(from, to, [])
+      )
+      await dispatch('handOver', {
+        callerSessionId: s9('first'),
+        sessionId: 'mine',
+        to: s9('second')
+      })
+      expect(stored.at(-1)).toEqual([s9('second'), s9('first'), s9('lane'), s9('third')])
+      sessionsHandOver.mockImplementationOnce(async (from: string, to: string) =>
+        fold(from, to, [s9('first')])
+      )
+      const answer = await dispatch('handOver', {
+        callerSessionId: s9('second'),
+        sessionId: 'mine',
+        to: s9('third')
+      })
+      expect(answer).toMatchObject({ ok: true })
+      // As the tool answers, the server already holds the newest, then (1/3),
+      // then (2/3): never the first move's layout alone.
+      expect(stored.at(-1)).toEqual([s9('third'), s9('first'), s9('second'), s9('lane')])
+    } finally {
+      useFleetStore.setState((s) => ({
+        statuses: { ...s.statuses, 'srv-9': { serverId: 'srv-9', state: 'disconnected' } as never }
+      }))
+    }
+  })
+
   it('moves no row when the handover was already made, and still says the group', async () => {
     await dispatch('handOver', { callerSessionId: 'other', sessionId: 'caller', to: 'mine' })
     const rowsBefore = rows()

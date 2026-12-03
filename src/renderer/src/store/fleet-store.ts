@@ -145,6 +145,12 @@ function pipeline(serverId: string): SavePipeline<LayoutSnapshot> {
   pipelines.set(serverId, p)
   return p
 }
+/** Resolves once every edit of a server's sidebar made so far is saved (or
+ *  refused) on that server (PRDCT-5678); at once for a server this window
+ *  saves nothing to. */
+export function fleetSidebarSaved(serverId: string): Promise<void> {
+  return pipelines.get(serverId)?.settled() ?? Promise.resolve()
+}
 /**
  * A server's sessions as a snapshot lists them. A snapshot is read at every
  * connection (the catch-up after a socket died) and at every `session.*`

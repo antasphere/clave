@@ -33,6 +33,7 @@ import {
 } from '@clave/contract/work-rules'
 import { applyNest, type NestResult } from '@clave/contract/nest-rules'
 import {
+  chainRenames,
   handoverOpeners,
   handoverPlan,
   handoverPreview,
@@ -48,7 +49,7 @@ import {
   type ClientFrame
 } from '@clave/contract/push'
 import { Either } from 'effect'
-import type { SessionHostService, StartInput, Unsubscribe } from './ports'
+import type { RenameOutcome, SessionHostService, StartInput, Unsubscribe } from './ports'
 
 export const aSession = (id: string, windowKey = 'w1'): Session => ({
   id,
@@ -237,13 +238,20 @@ export class FakeSource implements SessionHostService {
     submitted: true,
     draftHandling: 'none'
   }
-  rename = (id: string, name: string): Session => {
+  rename = (id: string, name: string): RenameOutcome => {
     const session = this.sessions.get(id)
     if (!session) throw new Error(`Unknown session: ${id}`)
     this.renames.push({ id, name })
     const next = { ...session, title: name.trim() || session.title }
+    // The chain the rename carries (PRDCT-5678), read before the tab's own
+    // name is written, as the app's host reads it.
+    const chain = chainRenames(this.handoverRecords(), id, session.title, next.title)
     this.sessions.set(id, next)
-    return next
+    for (const r of chain) {
+      const renamed = this.sessions.get(r.id)
+      if (renamed) this.sessions.set(r.id, { ...renamed, title: r.name })
+    }
+    return { session: next, chain }
   }
   setPage = (id: string, page: SessionPage | null): void => {
     if (!this.sessions.has(id)) throw new Error(`Unknown session: ${id}`)
@@ -251,8 +259,23 @@ export class FakeSource implements SessionHostService {
   }
   // ── Wave 6, lane A: what the window keeps on a record ──
   readonly kept: Array<{ id: string; fields: SessionRecordFields }> = []
-  keepOnRecord = (id: string, fields: SessionRecordFields): void => {
+  keepOnRecord = (
+    id: string,
+    fields: SessionRecordFields
+  ): ReadonlyArray<{ id: string; name: string }> => {
     this.kept.push({ id, fields })
+    // A person's rename carries the chain, as the app's host carries it
+    // (PRDCT-5678); an automatic title carries nothing.
+    const session = this.sessions.get(id)
+    if (!session || !fields.name?.userRenamed) return []
+    const after = fields.name.displayName?.trim() || session.title
+    const chain = chainRenames(this.handoverRecords(), id, session.title, after)
+    this.sessions.set(id, { ...session, title: after })
+    for (const r of chain) {
+      const renamed = this.sessions.get(r.id)
+      if (renamed) this.sessions.set(r.id, { ...renamed, title: r.name })
+    }
+    return chain
   }
   // ── PRDCT-4123: which work a session does, kept by hand ──
   /** Each live session's assignment, as its record would keep it; the rule

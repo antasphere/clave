@@ -44,6 +44,11 @@ export interface SavePipeline<S> {
   /** The revision the boot read came back with. */
   setRevision: (revision: number) => void
   inFlight: () => boolean
+  /** Resolves once no save is out and none waits behind it: every edit made
+   *  before the call has been answered by the server (PRDCT-5678: a
+   *  handover's two moves are stored when the tool answers). At once when
+   *  nothing is out. */
+  settled: () => Promise<void>
 }
 
 export function createSavePipeline<D, S extends { revision: number }>(
@@ -53,6 +58,13 @@ export function createSavePipeline<D, S extends { revision: number }>(
   let inFlight = false
   let queued = false
   let held: S | null = null
+  let waiting: Array<() => void> = []
+  const release = (): void => {
+    if (inFlight) return
+    const done = waiting
+    waiting = []
+    for (const resolve of done) resolve()
+  }
 
   const applyIfNewer = (snapshot: S): void => {
     if (snapshot.revision <= revision) return
@@ -96,6 +108,7 @@ export function createSavePipeline<D, S extends { revision: number }>(
           queued = false
           flush()
         }
+        release()
       })
   }
 
@@ -119,6 +132,8 @@ export function createSavePipeline<D, S extends { revision: number }>(
     setRevision: (next) => {
       revision = next
     },
-    inFlight: () => inFlight
+    inFlight: () => inFlight,
+    settled: () =>
+      inFlight ? new Promise<void>((resolve) => waiting.push(resolve)) : Promise.resolve()
   }
 }

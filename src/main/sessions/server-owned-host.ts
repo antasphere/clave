@@ -384,6 +384,7 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
       requireLive(id)
       const renamed = base.rename(id, name)
       conversations?.observe(id)
+      for (const r of renamed.chain) conversations?.observe(r.id)
       return renamed
     },
     setPage: (id, page) => {
@@ -395,8 +396,11 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
     // History is told now. Left to the next list, a second `/clear` before it
     // would replace the record's conversation unseen, and that one is lost.
     keepOnRecord: (id, fields) => {
-      base.keepOnRecord(id, fields)
+      const chain = base.keepOnRecord(id, fields)
       if (fields.claudeSessionId) conversations?.observe(id)
+      // The sessions a person's rename carried (PRDCT-5678), told as `rename` tells them.
+      for (const r of chain) conversations?.observe(r.id)
+      return chain
     },
     // A session's work is its record's (PRDCT-4123), so a stopped session's
     // can change too: no requireLive. Its Resume carries the work on, the

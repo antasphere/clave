@@ -39,7 +39,7 @@ import {
   workspaceForSpawn,
   workspaceNameOf
 } from './served-core'
-import { sessionTools } from './served-session-tools'
+import { parentOfSession, sessionTools } from './served-session-tools'
 import { workTools } from './served-work-tools'
 import { nestTools } from './served-nest-tools'
 import { withNested } from '@clave/contract/nest-rules'
@@ -381,12 +381,12 @@ async function list(ctx: Ctx, key: string, p: Payload): Promise<unknown> {
     .map(({ s, record }) => ({
       id: s.id,
       // The tab "parent" reaches from it, as the daemon's road and the
-      // window's say (PRDCT-4507): main's lineage, else the opener the record
-      // keeps, else the tab it is nested under. That last one was missing on
-      // this road alone, so the same tab had a parent in one listing and none
-      // in another (PRDCT-4997); the messaging tools always had it
-      // (`parentOfSession`).
-      ...parentIdOf(ctx.shell.parentOf(s.id) ?? record?.openedBy ?? record?.spawnedBy),
+      // window's say (PRDCT-4507), by the messaging tools' own rule
+      // (`parentOfSession`, PRDCT-5678): the record's opener, else the tab it
+      // is nested under, main's lineage only for a tab with no record here.
+      // One rule, so the same tab never has a parent in one listing and
+      // another in a message (PRDCT-4997).
+      ...parentIdOf(parentOfSession(ctx, s.id)),
       name: s.title,
       cwd: s.cwd,
       mode: modeOf(record, s.provider),

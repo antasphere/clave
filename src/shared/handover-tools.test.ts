@@ -3,12 +3,16 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { LauncherFamily } from './agent-launch'
 import {
+  HAND_OVER_DESCRIPTION,
+  HANDOVER_ARG_DESCRIPTION,
   HANDOVER_SERVER_TOO_OLD,
   HANDOVER_TAB_GONE,
   HANDOVER_WITH_ATTACH,
   HANDOVER_WITH_GROUP,
   HANDOVER_WITH_RESUME,
+  HANDOVER_WITH_WORKSPACE,
   SET_WORK_DESCRIPTION,
+  answeredBy,
   handoverAnswer,
   handoverAnswerError,
   handoverNotMade,
@@ -50,7 +54,11 @@ describe('the refusals of an open with handover', () => {
       HANDOVER_WITH_ATTACH
     )
     expect(handoverOpenRefusal({ groupId: 'g', resume: 'r' })).toBe(HANDOVER_WITH_GROUP)
-    expect(handoverOpenRefusal({ resume: 'r' })).toBe(HANDOVER_WITH_RESUME)
+    expect(handoverOpenRefusal({ resume: 'r', workspace: 'w' })).toBe(HANDOVER_WITH_RESUME)
+    expect(handoverOpenRefusal({ workspace: 'w' })).toBe(HANDOVER_WITH_WORKSPACE)
+    expect(HANDOVER_WITH_WORKSPACE).toBe(
+      'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
+    )
     expect(handoverOpenRefusal({ attachToParent: false })).toBeNull()
     expect(handoverOpenRefusal({})).toBeNull()
   })
@@ -355,5 +363,38 @@ describe('the handover that was not made, in one wording on the three roads', ()
     expect(handoverNotMade(new Error('The session keeps no record'))).toBe(
       'The tab is open but the handover was not made: The session keeps no record. Make it with clave_hand_over.'
     )
+  })
+})
+
+describe('the words of the handover', () => {
+  it('the open says what happens to a role, and clave_hand_over that a role is only offered', () => {
+    expect(HANDOVER_ARG_DESCRIPTION).toContain(
+      'For a tab that holds a role in a wave or a lane, the role is handed over instead, offered and accepted in this one call: the new tab holds the role, the old one is renamed (k/N) <name>, nothing is nested.'
+    )
+    expect(HANDOVER_ARG_DESCRIPTION).toContain(
+      'Not with attachToParent: true, groupId, workspace or resume.'
+    )
+    expect(HAND_OVER_DESCRIPTION).toContain(
+      'A tab that holds a role in a wave or lane offers it: the successor shows as taking over and the holder keeps the role until the successor passes accept: true'
+    )
+  })
+})
+
+describe('who a tab answers: the record first (PRDCT-5678)', () => {
+  it('a record that names an opener beats a memory that names another', () => {
+    expect(answeredBy({ openedBy: 'B' }, 'A')).toBe('B')
+    expect(answeredBy({ openedBy: 'B', spawnedBy: 'N' }, 'A')).toBe('B')
+  })
+  it('a record with no opener answers the tab it is nested under', () => {
+    expect(answeredBy({ spawnedBy: 'N' }, 'A')).toBe('N')
+  })
+  it('a record that names nobody beats a memory that names somebody', () => {
+    expect(answeredBy({}, 'R')).toBeNull()
+    expect(answeredBy({ openedBy: null, spawnedBy: null }, 'R')).toBeNull()
+  })
+  it('no record reads the memory', () => {
+    expect(answeredBy(undefined, 'A')).toBe('A')
+    expect(answeredBy(null, 'A')).toBe('A')
+    expect(answeredBy(undefined, null)).toBeNull()
   })
 })

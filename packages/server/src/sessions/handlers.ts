@@ -334,26 +334,39 @@ export const sessionHandlers = [
     Effect.gen(function* () {
       const host = yield* SessionHost
       yield* known(host, payload.id)
-      const session = host.rename(payload.id, payload.name)
+      const { session, chain } = host.rename(payload.id, payload.name)
       const events = yield* ServerEvents
       yield* events.publish({ _tag: 'session.renamed', id: payload.id, name: session.title })
+      // The sessions numbered under the tab's old name, renamed with it
+      // (PRDCT-5678), told after the tab's own.
+      for (const r of chain)
+        yield* events.publish({ _tag: 'session.renamed', id: r.id, name: r.name })
       return session
     })
   ),
   // ── Wave 6, lane A: the window's name and page, on the record only ──
   CommandHandler.make(KeepOnSessionRecord, (payload) =>
-    Effect.flatMap(SessionHost, (host) =>
-      Effect.try({
+    Effect.gen(function* () {
+      const host = yield* SessionHost
+      const chain = yield* Effect.try({
         try: () => {
           const { id, ...fields } = payload
-          host.keepOnRecord(id, fields)
+          return host.keepOnRecord(id, fields)
         },
         catch: (error) =>
           error instanceof CapabilityUnavailable
             ? error
             : new CapabilityUnavailable({ capability: 'sessions', message: messageOf(error) })
       })
-    )
+      // A person's rename carries the chain (PRDCT-5678): each session it
+      // renamed is told as a rename is. The tab itself is told nothing, as
+      // before: its window renamed it.
+      if (chain.length > 0) {
+        const events = yield* ServerEvents
+        for (const r of chain)
+          yield* events.publish({ _tag: 'session.renamed', id: r.id, name: r.name })
+      }
+    })
   ),
   CommandHandler.make(SetSessionPage, (payload) =>
     Effect.gen(function* () {

@@ -56,6 +56,27 @@ describe('the sidebar save pipeline', () => {
     expect(h.applied).toEqual([])
   })
 
+  it('settles once the save queued behind the one in flight is answered too, at once when idle', async () => {
+    const h = harness(3)
+    let idle = false
+    await h.pipeline.settled().then(() => (idle = true))
+    expect(idle).toBe(true)
+    h.edit('a')
+    h.edit('b')
+    let settled = false
+    void h.pipeline.settled().then(() => (settled = true))
+    h.sent[0].answer({ ok: true, revision: 4 })
+    await h.tick()
+    await h.tick()
+    // The first save answered, the second is out: not settled yet.
+    expect(h.sent.map((s) => s.item.json)).toEqual(['a', 'b'])
+    expect(settled).toBe(false)
+    h.sent[1].answer({ ok: true, revision: 5 })
+    await h.tick()
+    await h.tick()
+    expect(settled).toBe(true)
+  })
+
   it('holds a snapshot pushed mid-flight and drops it when it was this window’s own echo', async () => {
     const h = harness(3)
     h.edit('a')

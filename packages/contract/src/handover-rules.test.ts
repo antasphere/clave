@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  chainRenames,
   handoverEvents,
   handoverOpeners,
   handoverPlan,
@@ -242,6 +243,32 @@ describe('a fold: the successor takes the name, the earlier sessions are numbere
       openers: [],
       work: [],
       fold: [ID.c1, ID.from, ID.helper],
+      placeSuccessor: 'before'
+    })
+  })
+
+  it('counts no hidden session in the chain, even one numbered under the holder’s name', () => {
+    // A session that is no tab of the sidebar (a page's server) is not part
+    // of a chain: not counted, not renamed, not moved under the successor.
+    const all = [
+      tab(ID.page, `(1/2) ${NAME}`, { under: ID.from, hidden: true }),
+      tab(ID.from, NAME),
+      tab(ID.to, 'New tab')
+    ]
+    expect(handoverPlan(all, ID.from, ID.to, {}, NOW)).toEqual({
+      from: ID.from,
+      to: ID.to,
+      kind: 'fold',
+      name: NAME,
+      changed: true,
+      renamed: [
+        { id: ID.from, name: `(1/2) ${NAME}` },
+        { id: ID.to, name: NAME }
+      ],
+      nested: [{ id: ID.from, under: ID.to }],
+      openers: [],
+      work: [],
+      fold: [ID.from],
       placeSuccessor: 'before'
     })
   })
@@ -742,5 +769,126 @@ describe('the preview of a successor not opened yet', () => {
     ).toBe(
       'That tab does not hold its role in "Invoice export" now (its standing is completed): hand over from the tab that holds it'
     )
+  })
+})
+
+/** A rename as the host makes it: the chain first read, then the tab's own
+ *  name and the chain's written. */
+function renamedTo(all: HandoverRecord[], id: string, name: string): HandoverRecord[] {
+  const before = all.find((r) => r.id === id)!.name
+  const chain = chainRenames(all, id, before, name)
+  return all.map((r) => {
+    if (r.id === id) return { ...r, name }
+    const c = chain.find((x) => x.id === r.id)
+    return c ? { ...r, name: c.name } : r
+  })
+}
+
+describe('a rename carries the chain (`chainRenames`, PRDCT-5678)', () => {
+  const RENAMED = 'Lane · Ledger'
+  it('renames the sessions folded under the tab, rank and count kept', () => {
+    const all = [
+      tab(ID.c1, `(1/3) ${NAME}`, { under: ID.to }),
+      tab(ID.c2, `(2/3) ${NAME}`, { under: ID.to }),
+      tab(ID.to, NAME)
+    ]
+    expect(chainRenames(all, ID.to, NAME, RENAMED)).toEqual([
+      { id: ID.c1, name: `(1/3) ${RENAMED}` },
+      { id: ID.c2, name: `(2/3) ${RENAMED}` }
+    ])
+  })
+  it('renames the superseded holders of the role the tab holds, in its unit alone', () => {
+    const all = [
+      tab(ID.c1, `(1/2) ${NAME}`, { work: lane({ standing: 'superseded', since: 50 }) }),
+      tab(ID.c2, `(1/2) ${NAME}`, {
+        work: lane({ unit: 'lane-other', standing: 'superseded', since: 50 })
+      }),
+      tab(ID.c3, `(1/2) ${NAME}`, { work: lane({ role: 'verifier', standing: 'superseded' }) }),
+      tab(ID.to, NAME, { work: lane({ since: 50, from: ID.c1 }) })
+    ]
+    expect(chainRenames(all, ID.to, NAME, RENAMED)).toEqual([
+      { id: ID.c1, name: `(1/2) ${RENAMED}` }
+    ])
+  })
+  it('never touches a tab numbered under another name, a hidden one, or a tab of no chain', () => {
+    const all = [
+      tab(ID.c1, `(1/2) Another lane`, { under: ID.to }),
+      tab(ID.c2, `(1/2) ${NAME}`, { under: ID.to, hidden: true }),
+      tab(ID.c3, `(1/2) ${NAME}`),
+      tab(ID.helper, 'Verifier', { under: ID.to }),
+      tab(ID.to, NAME)
+    ]
+    expect(chainRenames(all, ID.to, NAME, RENAMED)).toEqual([])
+  })
+  it('renames nothing when the name does not change or the new one is empty', () => {
+    const all = [tab(ID.c1, `(1/2) ${NAME}`, { under: ID.to }), tab(ID.to, NAME)]
+    expect(chainRenames(all, ID.to, NAME, NAME)).toEqual([])
+    expect(chainRenames(all, ID.to, NAME, '  ')).toEqual([])
+  })
+
+  it('a renamed successor keeps one chain: the next handover numbers it (1/3), (2/3) under the new name', () => {
+    // E hands over to F, F is renamed, F hands over to G.
+    const E = ID.c1
+    const F = ID.c2
+    const G = ID.c3
+    let all = [tab(E, NAME), tab(F, 'New tab'), tab(G, 'Next tab')]
+    all = written(all, handoverPlan(all, E, F, {}, NOW))
+    all = renamedTo(all, F, RENAMED)
+    expect(all.find((r) => r.id === E)!.name).toBe(`(1/2) ${RENAMED}`)
+    const plan = handoverPlan(all, F, G, {}, NOW)
+    expect(plan.renamed).toEqual([
+      { id: E, name: `(1/3) ${RENAMED}` },
+      { id: F, name: `(2/3) ${RENAMED}` },
+      { id: G, name: RENAMED }
+    ])
+    expect(plan.nested).toEqual([
+      { id: E, under: G },
+      { id: F, under: G }
+    ])
+  })
+  it('a handover repeated after the successor was renamed answers made, and renames nothing', () => {
+    const C = ID.c1
+    const D = ID.c2
+    let all = [tab(C, NAME), tab(D, 'New tab')]
+    all = written(all, handoverPlan(all, C, D, {}, NOW))
+    all = renamedTo(all, D, RENAMED)
+    const again = handoverPlan(all, C, D, {}, NOW)
+    expect(again.changed).toBe(false)
+    expect(again.renamed).toEqual([])
+    expect(again.nested).toEqual([])
+  })
+  it('a tab folded under the successor with a name numbered under ANOTHER name is made, never renumbered', () => {
+    const all = [tab(ID.from, `(1/2) Another lane`, { under: ID.to }), tab(ID.to, NAME)]
+    expect(handoverPlan(all, ID.from, ID.to, {}, NOW)).toEqual({
+      from: ID.from,
+      to: ID.to,
+      kind: 'fold',
+      name: NAME,
+      changed: false,
+      renamed: [],
+      nested: [],
+      openers: [],
+      work: [],
+      fold: [],
+      placeSuccessor: 'before'
+    })
+  })
+  it('a renamed lead hands its role over under the new name: (1/3), (2/3)', () => {
+    const P = ID.c1
+    const L = ID.c2
+    const N = ID.c3
+    let all = [
+      tab(P, `(1/2) ${NAME}`, { work: lane({ standing: 'superseded', since: 50 }) }),
+      tab(L, NAME, { work: lane({ since: 50, from: P }) }),
+      tab(N, 'New tab')
+    ]
+    all = renamedTo(all, L, RENAMED)
+    expect(all.find((r) => r.id === P)!.name).toBe(`(1/2) ${RENAMED}`)
+    const plan = handoverPlan(all, L, N, {}, NOW)
+    expect(plan.renamed).toEqual([
+      { id: P, name: `(1/3) ${RENAMED}` },
+      { id: L, name: `(2/3) ${RENAMED}` },
+      { id: N, name: RENAMED }
+    ])
   })
 })

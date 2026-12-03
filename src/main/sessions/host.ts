@@ -36,6 +36,7 @@ import {
 } from '@clave/contract/work-rules'
 import { applyNest, NestRefusal, type NestRecord } from '@clave/contract/nest-rules'
 import {
+  chainRenames,
   handoverOpeners,
   handoverPlan,
   handoverPreview,
@@ -349,15 +350,38 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       if (!session) throw new Error(`Unknown session: ${id}`)
       const folderName = ptyManager.getSession(id)?.folderName ?? ''
       const next = name.trim() || folderName
+      // The chain is read by name, so a rename carries it (PRDCT-5678): the
+      // sessions numbered under the name the tab showed before are renamed
+      // under the new one (`chainRenames`), read before the tab's own write.
+      const records = handoverRecords()
+      const before = records.find((r) => r.id === id)?.name ?? session.title
+      const chain = chainRenames(records, id, before, next)
       // The name on the record, as the sidebar's rename keeps it: equal to
       // the folder name means "no name", and a rename protects it from the
       // auto-title (`userRenamed`).
       ptyManager.setSessionDisplayName(id, next === folderName ? null : next, true)
-      return project(manager.get(id) ?? session)
+      const written = chain.filter((r) => ptyManager.setSessionDisplayName(r.id, r.name, true))
+      return { session: project(manager.get(id) ?? session), chain: written }
     },
     // ── Wave 6, lane A: the window's name and page, on the record only ──
     keepOnRecord: (id, { name, page, claudeSessionId, workspaceId, window }) => {
-      if (name) ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
+      // A person's rename (`userRenamed` true) carries the chain, as `rename`
+      // does (PRDCT-5678): the name the tab showed is read before the write,
+      // the one it shows after it (its display name, else its folder's), and
+      // the sessions numbered under the old one are renamed under the new.
+      // An automatic title is no rename and carries nothing.
+      let chain: { id: string; name: string }[] = []
+      if (name) {
+        const records = name.userRenamed ? handoverRecords() : []
+        const before = records.find((r) => r.id === id)?.name
+        const written = ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
+        if (written && before !== undefined) {
+          const after = handoverRecords().find((r) => r.id === id)?.name ?? before
+          chain = chainRenames(records, id, before, after).filter((r) =>
+            ptyManager.setSessionDisplayName(r.id, r.name, true)
+          )
+        }
+      }
       if (page !== undefined) ptyManager.setSessionViewRecord(id, page)
       if (claudeSessionId !== undefined) ptyManager.setSessionClaudeSessionId(id, claudeSessionId)
       if (workspaceId !== undefined) ptyManager.setSessionWorkspace(id, workspaceId)
@@ -366,6 +390,7 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
         if (record && (record.windowKey || null) === window.expectedKey)
           ptyManager.setSessionWindowKey(id, window.key)
       }
+      return chain
     },
     // ── PRDCT-4123: which work a session does, on the records ──
     // The rule (`work-rules.ts`) reads every record this host keeps, the
@@ -469,11 +494,26 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
               ? 'This session keeps no record, so the handover cannot be kept'
               : `The session ${id} keeps no record, so the handover cannot be kept`
           )
-      for (const update of plan.work) ptyManager.setSessionWork(update.id, update.work)
-      for (const r of plan.renamed) ptyManager.setSessionDisplayName(r.id, r.name, true)
-      for (const n of plan.nested) ptyManager.setSessionSpawnedBy(n.id, n.under)
-      for (const o of plan.openers) ptyManager.setSessionOpenedBy(o.id, o.openedBy)
-      return plan
+      // The answer lists what the records hold now, nothing more: a tab of
+      // the plan that keeps no record (a helper, an earlier session) is left
+      // out of the answer, so the server tells the windows nothing about it
+      // and no road places a row the records do not nest (PRDCT-5678).
+      const work = plan.work.filter((u) => ptyManager.setSessionWork(u.id, u.work))
+      const renamed = plan.renamed.filter((r) =>
+        ptyManager.setSessionDisplayName(r.id, r.name, true)
+      )
+      const nested = plan.nested.filter((n) => ptyManager.setSessionSpawnedBy(n.id, n.under))
+      const openers = plan.openers.filter((o) => ptyManager.setSessionOpenedBy(o.id, o.openedBy))
+      const unnested = new Set(plan.nested.filter((n) => !nested.includes(n)).map((n) => n.id))
+      return {
+        ...plan,
+        changed: work.length + renamed.length + nested.length + openers.length > 0,
+        work,
+        renamed,
+        nested,
+        openers,
+        fold: plan.fold.filter((id) => !unnested.has(id))
+      }
     },
     setPage: (id, page) => {
       if (!manager.get(id)) throw new Error(`Unknown session: ${id}`)

@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 import { NestRefusal, NestSessionUnknown } from '@clave/contract/nest-rules'
-import { HandoverRefusal, HandoverSessionUnknown } from '@clave/contract/handover-rules'
+import {
+  HandoverRefusal,
+  HandoverSessionUnknown,
+  handoverEvents
+} from '@clave/contract/handover-rules'
 import type { WorkAssignment } from '@clave/contract/work-rules'
 import { installSettingsPorts, resetSettingsPorts } from '../ports/registry'
 import { installTerminalPorts, resetTerminalPorts } from '../ports/terminals'
@@ -290,6 +294,81 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(readRecord(holder).displayName).toBe(`(1/2) ${NAME}`)
     expect(readRecord(successor).displayName).toBe(NAME)
     expect(readRecord(holder)).not.toHaveProperty('spawnedBy')
+  })
+
+  it('a rename of the successor renames the sessions folded under its old name, on the records', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const helper = await spawn({ spawnedBy: holder })
+    ptyManager.setSessionDisplayName(helper, 'Verifier', true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    const outcome = host.rename(successor, 'Lane · Ledger')
+    expect(outcome.session.title).toBe('Lane · Ledger')
+    expect(outcome.chain).toEqual([{ id: holder, name: '(1/2) Lane · Ledger' }])
+    expect(readRecord(successor)).toMatchObject({ displayName: 'Lane · Ledger', userRenamed: true })
+    expect(readRecord(holder)).toMatchObject({
+      displayName: '(1/2) Lane · Ledger',
+      userRenamed: true
+    })
+    // A helper the fold moved is no session of the chain: its name stays.
+    expect(readRecord(helper).displayName).toBe('Verifier')
+    // The same name again carries nothing.
+    expect(host.rename(successor, 'Lane · Ledger').chain).toEqual([])
+  })
+
+  it('a person’s rename kept on the record carries the chain; an automatic title or the same name carries nothing', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    // An automatic title over the successor: no rename, nothing carried.
+    expect(
+      host.keepOnRecord(successor, { name: { displayName: 'Auto title', userRenamed: false } })
+    ).toEqual([])
+    expect(readRecord(holder).displayName).toBe(`(1/2) ${NAME}`)
+    // The person renames it, as the window keeps a rename on the record.
+    expect(
+      host.keepOnRecord(successor, { name: { displayName: 'Lane · Ledger', userRenamed: true } })
+    ).toEqual([{ id: holder, name: '(1/2) Lane · Ledger' }])
+    expect(readRecord(successor).displayName).toBe('Lane · Ledger')
+    expect(readRecord(holder)).toMatchObject({
+      displayName: '(1/2) Lane · Ledger',
+      userRenamed: true
+    })
+    // The same name again: nothing to carry.
+    expect(
+      host.keepOnRecord(successor, { name: { displayName: 'Lane · Ledger', userRenamed: true } })
+    ).toEqual([])
+  })
+
+  it('answers only what the records hold: a child of the holder it cannot write is in no list and no event', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    // A stopped terminal's record, kept under its tmux name by another run:
+    // the rule reads it as a child of the holder, and this host has no
+    // record of that session it can write.
+    const child = '88888888-8888-4888-8888-888888888888'
+    fs.writeFileSync(
+      path.join(dir, SESSION_RECORDS_FOLDER, 'clave-stopped-child.json'),
+      JSON.stringify({
+        id: child,
+        tmuxName: 'clave-stopped-child',
+        cwd,
+        folderName: 'c',
+        ...modes,
+        spawnedBy: holder,
+        openedBy: holder
+      })
+    )
+    const plan = host.handOver(holder, successor, {})
+    expect(plan.changed).toBe(true)
+    expect(plan.nested).toEqual([{ id: holder, under: successor }])
+    expect(plan.openers.map((o) => o.id)).not.toContain(child)
+    expect(plan.fold).toEqual([holder])
+    expect(handoverEvents(plan).some((e) => e.id === child)).toBe(false)
+    expect(readRecord(holder).spawnedBy).toBe(successor)
   })
 
   it('refuses in words, writing nothing, when either tab keeps no record', async () => {

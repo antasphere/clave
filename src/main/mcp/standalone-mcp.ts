@@ -107,7 +107,9 @@ import {
   HAND_OVER_DESCRIPTION,
   HAND_OVER_TO_DESCRIPTION,
   HANDOVER_ARG_DESCRIPTION,
+  HANDOVER_TAB_NOT_ON_SERVER,
   SET_WORK_DESCRIPTION,
+  answeredBy,
   handoverAnswer,
   handoverNotMade,
   handoverOpenRefusal,
@@ -309,6 +311,13 @@ function buildServer(
     if (!sessions.get(resolved)) throw new Error(`Unknown session "${id}".`)
     return resolved
   }
+  // A handover's tabs (PRDCT-5678): an id this server does not hold is most
+  // often a tab of another machine, so the answer says the rule.
+  const knownHere = (id: string): string => {
+    const resolved = own(id)
+    if (!sessions.get(resolved)) throw new Error(HANDOVER_TAB_NOT_ON_SERVER(id))
+    return resolved
+  }
   const groups = (): SidebarLayouts => {
     if (!sidebar) throw new Error('This server keeps no groups.')
     return sidebar
@@ -359,13 +368,12 @@ function buildServer(
   /** The workspace the calling tab belongs to, from its record; undefined
    *  when it has none or this host keeps no records. */
   const callerWorkspace = (id: string): string | undefined => recordOf(id)?.workspaceId || undefined
-  /** The tab that opened this one: this listener's memory of the open, else
-   *  the record, which is what still says it after this server restarted
-   *  (PRDCT-4192): the opener nested or not, else the nesting parent. */
-  const parentOf = (id: string): string | null => {
-    const record = recordOf(id)
-    return parents.get(id) ?? record?.openedBy ?? record?.spawnedBy ?? null
-  }
+  /** The tab "parent" reaches from this one (`answeredBy`, PRDCT-5678): the
+   *  record's word for a tab this host keeps one of, read fresh at each call
+   *  (the opener nested or not, PRDCT-4192, else the nesting parent, else
+   *  nobody); this listener's memory of the opens only for a tab it keeps no
+   *  record of. */
+  const parentOf = (id: string): string | null => answeredBy(recordOf(id), parents.get(id))
   const nameOf = (session: Session): string => {
     const record = recordOf(session.id)
     return record?.displayName || record?.folderName || session.title
@@ -948,6 +956,13 @@ function buildServer(
     },
     async (input) => {
       let args = input
+      // A successor's refusals first, in the words every road gives
+      // (PRDCT-5678): `workspace` with `handover` says why a successor takes
+      // none, before this server says it takes no workspace at all.
+      if (args.handover !== undefined) {
+        const refusal = handoverOpenRefusal(args)
+        if (refusal) throw new Error(refusal)
+      }
       const unsupported = (launch ? DESKTOP_ONLY : DESKTOP_ONLY_WITHOUT_LAUNCH).filter(
         (key) => (args as Record<string, unknown>)[key] !== undefined
       )
@@ -961,15 +976,9 @@ function buildServer(
       // rule on that tab's side. Then the successor runs on that tab's launch
       // where the call says nothing (never its connection), the one the
       // preview read off its record for every road. ──
-      const handoverFrom = args.handover !== undefined ? known(args.handover) : undefined
+      const handoverFrom = args.handover !== undefined ? knownHere(args.handover) : undefined
       const preview =
-        handoverFrom !== undefined
-          ? ((): ReturnType<typeof sessions.previewHandOver> => {
-              const refusal = handoverOpenRefusal(args)
-              if (refusal) throw new Error(refusal)
-              return sessions.previewHandOver(handoverFrom)
-            })()
-          : undefined
+        handoverFrom !== undefined ? sessions.previewHandOver(handoverFrom) : undefined
       if (preview !== undefined)
         args = inheritedOpenArgs(args, preview.launch, profileFamily) as typeof args
       const mode = args.mode ?? 'claude'
@@ -1272,7 +1281,13 @@ function buildServer(
     async (args) => {
       if (args.target === 'session') {
         const id = known(args.id)
-        sessions.rename(id, args.name)
+        const { session, chain } = sessions.rename(id, args.name)
+        // Told as the server's `RenameSession` tells it (these tools call the
+        // host past the bus): the tab's name, then the sessions numbered under
+        // its old name, which the rename carried (PRDCT-5678).
+        options.publish?.({ _tag: 'session.renamed', id, name: session.title })
+        for (const r of chain)
+          options.publish?.({ _tag: 'session.renamed', id: r.id, name: r.name })
         return text({ renamed: id })
       }
       const renamed = groups().renameGroup(SERVER_LAYOUT_KEY, args.id, args.name)
@@ -1424,11 +1439,11 @@ function buildServer(
       }
     },
     async (args) => {
-      const subject = known(args.sessionId ?? 'mine')
+      const subject = knownHere(args.sessionId ?? 'mine')
       const request = handOverRequest(args)
       if (request.type !== 'offer')
         return text(workToolAnswer(subject, changeWork(subject, handOverChange(request))))
-      const successor = known(request.to)
+      const successor = knownHere(request.to)
       // A tab that works on no wave or lane hands over at once (PRDCT-5678):
       // the fold, told, remembered and placed as an open with handover is.
       if (!recordOf(subject)?.work) {
