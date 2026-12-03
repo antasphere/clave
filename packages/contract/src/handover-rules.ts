@@ -66,6 +66,9 @@ export interface HandoverPreview {
   under: string | null
   /** The tab "parent" will reach from it, `from`'s opener. */
   openedBy: string | null
+  /** The workspace it starts in, `from`'s as the records read it (PRDCT-5678:
+   *  a record with none reads as its folder's), null for none. */
+  workspaceId: string | null
   kind: HandoverKind
 }
 
@@ -179,6 +182,7 @@ export function handoverPreview(all: ReadonlyArray<HandoverRecord>, from: string
     name: subject.name,
     under: subject.under ?? null,
     openedBy: subject.openedBy ?? null,
+    workspaceId: subject.workspaceId ?? null,
     kind: holdsRole(subject) ? 'role' : 'fold'
   }
 }

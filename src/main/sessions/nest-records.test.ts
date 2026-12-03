@@ -14,6 +14,7 @@ import { ptyManager } from '../pty-manager'
 import { sessionManager } from './session-manager'
 import { createSessionHost } from './host'
 import { sessionRecords } from './records'
+import { workspaceManager } from '../workspace-manager'
 import { restartSession } from './lifecycle'
 import { resumeOptions } from './resume-options'
 import type { SessionRecord as WireRecord } from '@clave/contract/sessions'
@@ -178,6 +179,7 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
       name: NAME,
       under: null,
       openedBy: opener,
+      workspaceId: null,
       kind: 'fold'
     })
     const plan = host.handOver(holder, successor, {})
@@ -376,5 +378,47 @@ describe('listNestRecords', () => {
     expect(byId.get(child)).not.toHaveProperty('hidden')
     expect(byId.get(page)).toMatchObject({ id: page, under: null, hidden: true })
     expect(byId.get(worker)?.work).toEqual({ label: 'Lane A', kind: 'lane' })
+  })
+})
+
+describe('a record with no workspace reads as its folder’s (PRDCT-5678)', () => {
+  // The workspace whose root holds the records' folder, and a folder under
+  // no root at all.
+  const elsewhere = fs.realpathSync(tempDataDir('clave-nest-elsewhere-'))
+  beforeEach(() => {
+    workspaceManager.updateRegistry([
+      { id: 'ws-root', name: 'Root', rootDir: cwd, profileFile: null, createdAt: 1 }
+    ])
+  })
+  afterEach(() => {
+    workspaceManager.updateRegistry([])
+  })
+
+  it('in both listings: the record’s own, else the root’s that holds it, else none', () => {
+    const inside = '11111111-1111-4111-8111-111111111111'
+    const outside = '22222222-2222-4222-8222-222222222222'
+    const stamped = '33333333-3333-4333-8333-333333333333'
+    writeRecordFile({ id: inside, cwd, folderName: 'i', ...modes })
+    writeRecordFile({ id: outside, cwd: elsewhere, folderName: 'o', ...modes })
+    writeRecordFile({ id: stamped, cwd, folderName: 's', ...modes, workspaceId: 'ws-other' })
+    for (const listing of [
+      new PtyBackend().listNestRecords(),
+      new PtyBackend().listHandoverRecords()
+    ]) {
+      const byId = new Map(listing.map((r) => [r.id, r.workspaceId]))
+      expect(byId.get(inside)).toBe('ws-root')
+      expect(byId.get(outside)).toBeNull()
+      expect(byId.get(stamped)).toBe('ws-other')
+    }
+  })
+
+  it('hands over and nests between such a tab and a stamped tab of that workspace', async () => {
+    const holder = await spawn()
+    expect(readRecord(holder)).not.toHaveProperty('workspaceId')
+    ptyManager.setSessionDisplayName(holder, 'Lane · Invoice export', true)
+    const successor = await spawn({ workspaceId: 'ws-root' })
+    expect(host.handOver(holder, successor, {})).toMatchObject({ kind: 'fold', changed: true })
+    const helper = await spawn()
+    expect(host.nest(helper, successor)).toMatchObject({ under: successor, changed: true })
   })
 })

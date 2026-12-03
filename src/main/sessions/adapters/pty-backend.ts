@@ -821,6 +821,20 @@ function readSessionRecord(key: string): SessionRecord | null {
     : null
 }
 
+/**
+ * The workspace a record belongs to. Legacy inference, implemented once:
+ * records written before the workspace model (or spawned with none active)
+ * are placed by cwd, under a registered root → that workspace; else none,
+ * for the renderer to assign to the active workspace. The adoptable listing
+ * and the nesting and handover rules' readings read it here, so a rule never
+ * calls two tabs the window shows in one workspace different (PRDCT-5678).
+ */
+export function recordWorkspaceOf(workspaceId: unknown, cwd: unknown): string | undefined {
+  if (typeof workspaceId === 'string' && workspaceId) return workspaceId
+  if (typeof cwd !== 'string' || !cwd) return undefined
+  return workspaceManager.resolveWorkspaceForCwd(cwd) ?? undefined
+}
+
 /** A record as it is read back keeps its work assignment only when it is a
  *  whole valid one (PRDCT-4123, `sanitizeWork`); a malformed one is dropped
  *  alone and the record loads whole. Both readers of whole records go
@@ -2073,8 +2087,7 @@ export class PtyBackend {
       out.push({
         id,
         under: lineageOf(id, meta.spawnedBy, undefined) ?? null,
-        workspaceId:
-          typeof meta.workspaceId === 'string' && meta.workspaceId ? meta.workspaceId : null,
+        workspaceId: recordWorkspaceOf(meta.workspaceId, meta.cwd) ?? null,
         windowKey: typeof meta.windowKey === 'string' && meta.windowKey ? meta.windowKey : null,
         ...(meta.link ? { hidden: true } : {}),
         ...(work ? { work: { label: work.label, kind: work.kind } } : {})
@@ -2116,8 +2129,7 @@ export class PtyBackend {
         name: text(meta.displayName) || text(meta.folderName),
         under: lineageOf(id, meta.spawnedBy, undefined) ?? null,
         openedBy: lineageOf(id, meta.openedBy, undefined) ?? null,
-        workspaceId:
-          typeof meta.workspaceId === 'string' && meta.workspaceId ? meta.workspaceId : null,
+        workspaceId: recordWorkspaceOf(meta.workspaceId, meta.cwd) ?? null,
         windowKey: typeof meta.windowKey === 'string' && meta.windowKey ? meta.windowKey : null,
         ...(meta.link ? { hidden: true } : {}),
         ...(work ? { work } : {})
@@ -2390,12 +2402,8 @@ export class PtyBackend {
       if (!alreadyAdopted) {
         adoptable.push({
           ...meta,
-          // Legacy inference, implemented once: records written before the
-          // workspace model (or spawned with none active) are placed by cwd —
-          // under a registered root → that workspace; else left unstamped for
-          // the renderer to assign to the active workspace.
-          workspaceId:
-            meta.workspaceId ?? workspaceManager.resolveWorkspaceForCwd(meta.cwd) ?? undefined,
+          // The legacy inference, implemented once (`recordWorkspaceOf`).
+          workspaceId: recordWorkspaceOf(meta.workspaceId, meta.cwd),
           live: isLive
         })
       }

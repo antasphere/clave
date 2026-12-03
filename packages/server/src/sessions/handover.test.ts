@@ -191,6 +191,7 @@ describe('the preview of a successor not opened yet', () => {
       name: NAME,
       under: null,
       openedBy: OPENER,
+      workspaceId: null,
       kind: 'fold'
     })
     source.sessions.set(FROM, { ...aSession(FROM), title: `(1/2) ${NAME}` })

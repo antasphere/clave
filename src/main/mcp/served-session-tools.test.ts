@@ -2120,6 +2120,20 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     expect(rowsOf(h)).toEqual(['caller', 'other', 'new-1', 'helper'])
   })
 
+  it('starts the successor in the workspace the rule reads for the tab, none for none', async () => {
+    // The rule reads a record with no workspace as its folder's; one under
+    // no root as none, and the successor then starts in none, never the
+    // caller's window's or record's.
+    for (const workspaceId of ['ws1', null]) {
+      const h = handoverWorld()
+      const preview = h.impl['sessions.previewHandOver'] as (from: string) => object
+      h.impl['sessions.previewHandOver'] = (from: string) => ({ ...preview(from), workspaceId })
+      await run(h, 'openSession', { handover: 'mine' })
+      if (workspaceId) expect(startOptions(h).workspaceId).toBe(workspaceId)
+      else expect(startOptions(h)).not.toHaveProperty('workspaceId')
+    }
+  })
+
   it('places the rows in the window that holds the tab, whatever window the call came from', async () => {
     const h = handoverWorld()
     await run(h, 'handOver', { sessionId: 'caller', to: 'other' }, { win: { id: 2 } })

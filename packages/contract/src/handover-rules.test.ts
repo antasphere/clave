@@ -663,18 +663,20 @@ describe('the preview of a successor not opened yet', () => {
       tab(ID.wave, 'Wave · Billing'),
       tab(ID.from, NAME, { under: ID.wave, openedBy: ID.opener }),
       tab(ID.opener, 'Coordinator'),
-      tab(ID.next, 'Lane · Reports', { work: lane() })
+      tab(ID.next, 'Lane · Reports', { work: lane(), workspaceId: null })
     ]
     expect(handoverPreview(all, ID.from)).toEqual({
       name: NAME,
       under: ID.wave,
       openedBy: ID.opener,
+      workspaceId: 'ws',
       kind: 'fold'
     })
     expect(handoverPreview(all, ID.next)).toEqual({
       name: 'Lane · Reports',
       under: null,
       openedBy: null,
+      workspaceId: null,
       kind: 'role'
     })
   })
