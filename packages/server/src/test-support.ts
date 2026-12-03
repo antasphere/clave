@@ -27,11 +27,13 @@ import {
   applyWorkChange,
   type WorkAssignment,
   type WorkChange,
+  takeoverOf,
   takeoverRenames,
   type WorkChangeResult
 } from '@clave/contract/work-rules'
 import { applyNest, type NestResult } from '@clave/contract/nest-rules'
 import {
+  handoverOpeners,
   handoverPlan,
   handoverPreview,
   type HandoverPlan,
@@ -277,7 +279,16 @@ export class FakeSource implements SessionHostService {
       const session = this.sessions.get(r.id)
       if (session) this.sessions.set(r.id, { ...session, title: r.name })
     }
-    return { changed: updates, renamed }
+    // The openers an accepted handover re-points (PRDCT-5678), after the names.
+    const takeover = takeoverOf(updates, id, change)
+    const openers = takeover
+      ? handoverOpeners(this.handoverRecords(), takeover.predecessor, id)
+      : []
+    for (const o of openers) {
+      if (o.openedBy) this.openers.set(o.id, o.openedBy)
+      else this.openers.delete(o.id)
+    }
+    return { changed: updates, renamed, openers }
   }
   // ── PRDCT-4997: which tab a tab is nested under, kept by hand ──
   /** Each live session's link, as its record's `spawnedBy` would keep it;

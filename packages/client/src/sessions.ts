@@ -268,7 +268,8 @@ export const sessionsClient = (call: Call, historyCall: Call = call): SessionsCl
   changeWork: (id, change) =>
     call((c) => c.sessions.changeWork({ payload: { id, change } })).then((r) => ({
       changed: [...r.changed],
-      renamed: [...r.renamed]
+      renamed: [...r.renamed],
+      openers: [...r.openers]
     })),
   // ── PRDCT-4997 ──
   nest: (id, under) =>

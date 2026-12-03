@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   handoverEvents,
+  handoverOpeners,
   handoverPlan,
   handoverPreview,
   HandoverRefusal,
@@ -654,6 +655,44 @@ describe('the facts a written plan tells the windows', () => {
       { _tag: 'session.opener_changed', id: ID.to, openedBy: null }
     ])
     expect(handoverEvents({ ...plan, changed: false })).toEqual([])
+  })
+})
+
+describe('the openers of a handover, by ids (`handoverOpeners`)', () => {
+  it('gives the successor the holder’s opener, and the tabs the holder opened the successor', () => {
+    const all = [
+      tab(ID.opener, 'Coordinator'),
+      tab(ID.from, NAME, { openedBy: ID.opener }),
+      tab(ID.to, 'next'),
+      tab(ID.helper, 'helper', { openedBy: ID.from }),
+      tab(ID.child, 'other', { openedBy: ID.opener })
+    ]
+    expect(handoverOpeners(all, ID.from, ID.to)).toEqual([
+      { id: ID.to, openedBy: ID.opener },
+      { id: ID.helper, openedBy: ID.to }
+    ])
+  })
+
+  it('lets a successor that opened the holder keep its own, and clears one the holder lacks', () => {
+    const opened = [
+      tab(ID.to, 'next', { openedBy: ID.opener }),
+      tab(ID.from, NAME, { openedBy: ID.to })
+    ]
+    expect(handoverOpeners(opened, ID.from, ID.to)).toEqual([])
+    const none = [tab(ID.from, NAME), tab(ID.to, 'next', { openedBy: ID.opener })]
+    expect(handoverOpeners(none, ID.from, ID.to)).toEqual([{ id: ID.to, openedBy: null }])
+    // The successor already answering the holder's opener: nothing to write.
+    const same = [
+      tab(ID.from, NAME, { openedBy: ID.opener }),
+      tab(ID.to, 'next', { openedBy: ID.opener })
+    ]
+    expect(handoverOpeners(same, ID.from, ID.to)).toEqual([])
+  })
+
+  it('answers nothing for an id nobody knows', () => {
+    const all = [tab(ID.from, NAME), tab(ID.to, 'next')]
+    expect(handoverOpeners(all, ID.ghost, ID.to)).toEqual([])
+    expect(handoverOpeners(all, ID.from, ID.ghost)).toEqual([])
   })
 })
 

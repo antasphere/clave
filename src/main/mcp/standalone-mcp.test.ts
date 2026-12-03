@@ -18,8 +18,18 @@ import type { Session, SessionRecord } from '@clave/contract/sessions'
 import type { ProviderConnectionView } from '@clave/contract/settings/connections'
 import { SERVER_LAYOUT_KEY } from '@clave/contract/sidebar'
 import { applyNest } from '@clave/contract/nest-rules'
-import { handoverPlan, handoverPreview, type HandoverRecord } from '@clave/contract/handover-rules'
-import { applyWorkChange, takeoverRenames, type WorkAssignment } from '@clave/contract/work-rules'
+import {
+  handoverOpeners,
+  handoverPlan,
+  handoverPreview,
+  type HandoverRecord
+} from '@clave/contract/handover-rules'
+import {
+  applyWorkChange,
+  takeoverOf,
+  takeoverRenames,
+  type WorkAssignment
+} from '@clave/contract/work-rules'
 import {
   SidebarLayouts,
   layoutsOverviewSource,
@@ -2870,7 +2880,12 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
             new Set(all().map((s) => s.title))
           )
           for (const r of renamed) rename(r.id, r.name)
-          return { changed, renamed }
+          const takeover = takeoverOf(changed, id, change)
+          const opened = takeover ? handoverOpeners(rules(), takeover.predecessor, id) : []
+          for (const o of opened)
+            if (o.openedBy) openers.set(o.id, o.openedBy)
+            else openers.delete(o.id)
+          return { changed, renamed, openers: opened }
         }
       }
     })
@@ -3104,7 +3119,7 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
   }, 15_000)
 
   it('the work tools assign, offer and accept on the server, the chain numbered', async () => {
-    const { f, works, published } = await handoverFixture()
+    const { f, works, openers, published } = await handoverFixture()
     const assigned = payload(
       await f.client.callTool({
         name: 'clave_set_work',
@@ -3125,6 +3140,10 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     )
     expect(offered).toMatchObject({ sessionId: LEAD, changed: [{ sessionId: NEXT }] })
     expect(works.get(NEXT)?.standing).toBe('pending')
+    // The lead was opened by the coordinator and opened its successor: the
+    // accept re-points the successor to the coordinator (PRDCT-5678).
+    openers.set(LEAD, 'coord')
+    openers.set(NEXT, LEAD)
     const next = await f.connectAs(NEXT)
     const accepted = payload(
       await next.callTool({ name: 'clave_hand_over', arguments: { accept: true } })
@@ -3137,9 +3156,10 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(
       published.filter((e) => (e as { _tag: string })._tag === 'session.work_changed')
     ).toHaveLength(4)
-    expect(published.slice(-2)).toEqual([
+    expect(published.slice(-3)).toEqual([
       { _tag: 'session.renamed', id: LEAD, name: `(1/2) ${NAME}` },
-      { _tag: 'session.renamed', id: NEXT, name: NAME }
+      { _tag: 'session.renamed', id: NEXT, name: NAME },
+      { _tag: 'session.opener_changed', id: NEXT, openedBy: 'coord' }
     ])
     const { sessions } = payload(
       await f.client.callTool({ name: 'clave_list', arguments: {} })

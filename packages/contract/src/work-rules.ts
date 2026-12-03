@@ -199,11 +199,12 @@ export interface WorkRename {
   name: string
 }
 
-/** What a change did: the records it rewrote, the subject's first, and the
- *  names an accepted handover gave. */
+/** What a change did: the records it rewrote, the subject's first, the
+ *  names an accepted handover gave, and the openers it re-pointed (PRDCT-5678). */
 export interface WorkChangeResult {
   changed: WorkUpdate[]
   renamed: WorkRename[]
+  openers: { id: string; openedBy: string | null }[]
 }
 
 /** A change the records refuse, in words an agent or a person can act on. */
@@ -493,6 +494,33 @@ function accept(
 }
 
 /**
+ * Whether a change is a takeover, and of whom (PRDCT-5678): an accept that
+ * left its subject current with a `from`, that predecessor superseded by the
+ * same change in the same unit and role. What the names (`takeoverRenames`)
+ * and the openers (`handoverOpeners`) of an accepted handover both open
+ * with, so the two never drift. Null for any other change.
+ */
+export function takeoverOf(
+  updates: ReadonlyArray<WorkUpdate>,
+  subject: string,
+  change: WorkChange
+): { predecessor: string } | null {
+  if (change.type !== 'accept') return null
+  const mine = updates.find((u) => u.id === subject)?.work
+  if (!mine || mine.standing !== 'current' || !mine.from) return null
+  const predecessor = mine.from
+  const stepped = updates.find((u) => u.id === predecessor)?.work
+  if (
+    !stepped ||
+    stepped.standing !== 'superseded' ||
+    stepped.unit !== mine.unit ||
+    stepped.role !== mine.role
+  )
+    return null
+  return { predecessor }
+}
+
+/**
  * The names a handover gives when the successor accepts it (Valentin,
  * 6 November 2026; one naming with the fold since PRDCT-5678): the successor
  * takes its predecessor's exact name X, the name the lane's tab is known by,
@@ -519,18 +547,10 @@ export function takeoverRenames(
   nameOf: (id: string) => string | undefined,
   namesInUse: ReadonlySet<string>
 ): WorkRename[] {
-  if (change.type !== 'accept') return []
-  const mine = updates.find((u) => u.id === subject)?.work
-  if (!mine || mine.standing !== 'current' || !mine.from) return []
-  const predecessor = mine.from
-  const stepped = updates.find((u) => u.id === predecessor)?.work
-  if (
-    !stepped ||
-    stepped.standing !== 'superseded' ||
-    stepped.unit !== mine.unit ||
-    stepped.role !== mine.role
-  )
-    return []
+  const takeover = takeoverOf(updates, subject, change)
+  if (!takeover) return []
+  const { predecessor } = takeover
+  const mine = updates.find((u) => u.id === subject)!.work!
   const current = nameOf(predecessor)
   const name = current?.trim()
   if (!name) return []

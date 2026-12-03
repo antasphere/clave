@@ -424,6 +424,9 @@ function buildServer(
       options.publish?.({ _tag: 'session.work_changed', id: u.id, work: u.work })
     for (const r of result.renamed)
       options.publish?.({ _tag: 'session.renamed', id: r.id, name: r.name })
+    // The openers an accepted handover re-pointed (PRDCT-5678).
+    for (const o of result.openers)
+      options.publish?.({ _tag: 'session.opener_changed', id: o.id, openedBy: o.openedBy })
     return result
   }
   /** This server, as the shared resolver reads it (`session-targets.ts`):

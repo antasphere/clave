@@ -395,7 +395,11 @@ export const sessionHandlers = [
       // The names an accepted handover gave, told as any rename is.
       for (const rename of result.renamed)
         yield* events.publish({ _tag: 'session.renamed', id: rename.id, name: rename.name })
-      return { changed: result.changed, renamed: result.renamed }
+      // The openers an accepted handover re-pointed (PRDCT-5678), after the
+      // names, told as a handover made in one call tells them.
+      for (const o of result.openers)
+        yield* events.publish({ _tag: 'session.opener_changed', id: o.id, openedBy: o.openedBy })
+      return { changed: result.changed, renamed: result.renamed, openers: result.openers }
     })
   ),
   // ── PRDCT-4997: which tab a tab is nested under. The host applies the rule

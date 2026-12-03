@@ -1210,11 +1210,21 @@ export const KeepOnSessionRecord = Command.define('KeepOnSessionRecord', {
  * handover also renames: the successor takes its predecessor's name X, the
  * predecessor becomes `(g/N) X` and the earlier holders of the role are
  * renumbered `(k/N) X` (`takeoverRenames`, the one naming of a handover,
- * PRDCT-5678), each told as `session.renamed`.
+ * PRDCT-5678), each told as `session.renamed`, and re-points the openers as a
+ * handover made in one call does (`handoverOpeners`), each told as
+ * `session.opener_changed`.
  */
 export const ChangeSessionWork = Command.define('ChangeSessionWork', {
   payload: Schema.Struct({ id: Schema.String, change: WorkChange }),
-  success: Schema.Struct({ changed: Schema.Array(WorkUpdate), renamed: Schema.Array(WorkRename) }),
+  success: Schema.Struct({
+    changed: Schema.Array(WorkUpdate),
+    renamed: Schema.Array(WorkRename),
+    // An older server sends none: read as none (PRDCT-5678).
+    openers: Schema.optionalWith(
+      Schema.Array(Schema.Struct({ id: Schema.String, openedBy: Schema.NullOr(Schema.String) })),
+      { default: () => [] }
+    )
+  }),
   failure: Schema.Union(SessionNotFound, WorkChangeRefused, CapabilityUnavailable)
 })
 

@@ -3,6 +3,7 @@ import {
   applyWorkChange,
   deriveWorkUnits,
   sanitizeWork,
+  takeoverOf,
   takeoverRenames,
   WorkChangeRefusal,
   type WorkAssignment,
@@ -474,6 +475,38 @@ describe('deriveWorkUnits', () => {
       owner: { state: 'held', id: ID.lead }
     })
     expect(units[0]).not.toHaveProperty('wave')
+  })
+})
+
+describe('takeoverOf (PRDCT-5678)', () => {
+  it('names the predecessor of an accepted handover, and nothing for any other change', () => {
+    const s = store([{ id: ID.lead, work: lane() }, { id: ID.next }])
+    const offer = s.change(ID.lead, { type: 'offer', to: ID.next })
+    expect(takeoverOf(offer, ID.lead, { type: 'offer', to: ID.next })).toBeNull()
+    const accept = s.change(ID.next, { type: 'accept' })
+    expect(takeoverOf(accept, ID.next, { type: 'accept' })).toEqual({ predecessor: ID.lead })
+    // The same updates read for another subject, or as another change: none.
+    expect(takeoverOf(accept, ID.lead, { type: 'accept' })).toBeNull()
+    expect(takeoverOf(accept, ID.next, { type: 'cancel' })).toBeNull()
+    // A predecessor this change did not supersede: no takeover.
+    const mine = accept.find((u) => u.id === ID.next)!
+    expect(takeoverOf([mine], ID.next, { type: 'accept' })).toBeNull()
+    const stepped = accept.find((u) => u.id === ID.lead)!
+    expect(
+      takeoverOf([mine, { ...stepped, work: { ...stepped.work!, role: 'verifier' } }], ID.next, {
+        type: 'accept'
+      })
+    ).toBeNull()
+    expect(
+      takeoverOf([mine, { ...stepped, work: { ...stepped.work!, unit: 'lane-b' } }], ID.next, {
+        type: 'accept'
+      })
+    ).toBeNull()
+    expect(
+      takeoverOf([mine, { ...stepped, work: { ...stepped.work!, standing: 'current' } }], ID.next, {
+        type: 'accept'
+      })
+    ).toBeNull()
   })
 })
 
