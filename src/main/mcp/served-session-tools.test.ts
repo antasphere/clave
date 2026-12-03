@@ -2340,6 +2340,17 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     }
   })
 
+  it('stores the chain in rank order once a second handover answers', async () => {
+    const h = handoverWorld()
+    await run(h, 'openSession', { handover: 'mine', name: 'Lane · Billing' })
+    await run(h, 'openSession', { handover: 'new-1' })
+    expect(h.w.records.caller?.displayName).toBe('(1/3) Lane · Billing')
+    expect(h.w.records['new-1']?.displayName).toBe('(2/3) Lane · Billing')
+    // The layout the window store holds when the call answers: the newest,
+    // then (1/3), then (2/3), then what sat under the chain.
+    expect(rowsOf(h)).toEqual(['new-2', 'caller', 'new-1', 'helper', 'other'])
+  })
+
   it('places the rows in the window that holds the tab, whatever window the call came from', async () => {
     const h = handoverWorld()
     await run(h, 'handOver', { sessionId: 'caller', to: 'other' }, { win: { id: 2 } })

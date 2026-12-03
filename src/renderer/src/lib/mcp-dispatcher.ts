@@ -2,7 +2,7 @@ import { workspaceForPath } from '../../../shared/workspace-types'
 import { sessionConnectionLeft } from './session-connection'
 import { launchModeFields } from '../../../shared/runtime-choices'
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
-import { useFleetStore } from '../store/fleet-store'
+import { fleetSidebarSaved, useFleetStore } from '../store/fleet-store'
 import { allWorkspaces } from '../store/workspace-store'
 import { resolveSessionTarget } from './mcp-session-target'
 import {
@@ -30,6 +30,7 @@ import {
   useSessionStore,
   fileTabDedupKey,
   getDisplayOrder,
+  localSidebarSaved,
   inActiveWorkspace
 } from '../store/session-store'
 import { layoutRowIds } from '@clave/contract/sidebar/ops'
@@ -950,7 +951,7 @@ async function openSuccessor(payload: OpenSessionPayload): Promise<unknown> {
     return withWarnings(answer, warnings)
   }
   followPlan(from.id, opened.sessionId, plan)
-  const groupId = placeHandover(from.id, opened.sessionId, plan) ?? answer.groupId
+  const groupId = (await placeHandover(from.id, opened.sessionId, plan)) ?? answer.groupId
   const parent = parentAfter(opened.sessionId, plan, {
     openedBy: preview.openedBy ?? undefined,
     spawnedBy: preview.under ?? undefined
@@ -1020,9 +1021,39 @@ function parentAfter(
  * under it against `from` (`plan.placeSuccessor`), then, for a fold, the
  * folded rows with the tabs nested under them right after `to`, the links as
  * the plan leaves them. Best effort: a placement that fails leaves the rows
- * where they were. Answers the group `to` sits in.
+ * where they were. Answers the group `to` sits in, once the rows are stored
+ * (`placedAndStored`).
  */
-function placeHandover(from: string, to: string, plan: HandoverPlan): string | null {
+async function placeHandover(from: string, to: string, plan: HandoverPlan): Promise<string | null> {
+  const groupId = placeHandoverRows(from, to, plan)
+  if (plan.changed) await placedAndStored(ownerOf(to))
+  return groupId
+}
+
+/** How long a handover's answer waits for its rows to be stored. */
+const PLACEMENT_SAVE_WAIT_MS = 5_000
+
+/**
+ * The window saves its sidebar one save at a time, and an edit made while
+ * one is out waits for the answer (`sidebar-save-pipeline.ts`): the two moves
+ * of a handover leave the first one's layout on the server until the second
+ * save lands, so a read of the server's layout as the tool answered found
+ * the successor, then `(2/3)` before `(1/3)` (PRDCT-5678). The answer waits
+ * for the saves of the machine the rows belong to, bounded: a save that never
+ * answers leaves the rows where the window put them, as before.
+ */
+async function placedAndStored(owner: string): Promise<void> {
+  const saved = owner === LOCAL_SERVER_ID ? localSidebarSaved() : fleetSidebarSaved(owner)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    saved,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PLACEMENT_SAVE_WAIT_MS)
+    })
+  ]).finally(() => clearTimeout(timer))
+}
+
+function placeHandoverRows(from: string, to: string, plan: HandoverPlan): string | null {
   // A handover already made moves no row: the rows are where it put them.
   if (!plan.changed) return groupOfSession(useSessionStore.getState().groups, to)?.id ?? null
   try {
@@ -1624,7 +1655,7 @@ async function handleHandOver(payload: Record<string, unknown>): Promise<unknown
     if (ownerOf(successor.id) !== ownerOf(subject.id)) throw new Error(HANDOVER_DIFFERENT_MACHINES)
     const plan = await handoverApi.handOver(subject.id, successor.id)
     followPlan(subject.id, successor.id, plan)
-    const groupId = placeHandover(subject.id, successor.id, plan)
+    const groupId = await placeHandover(subject.id, successor.id, plan)
     return {
       sessionId: subject.id,
       to: successor.id,
