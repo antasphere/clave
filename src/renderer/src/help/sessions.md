@@ -50,7 +50,7 @@ Drag a tab onto the middle of another tab to nest it under that tab. The parent'
 
 An agent does the same with `clave_attach_session`, and a tab an agent opens with `attachToParent` starts nested under the agent's tab.
 
-When an agent hands its work over to a fresh tab, the new tab takes the old one's name and its place in the sidebar. The earlier sessions are folded under it, numbered oldest first: (1/3), (2/3), and the new tab holds the name alone. Click the count on its row to see them. Renaming the tab renames the earlier sessions folded under it too, so they keep its new name with their number.
+When an agent hands its work over to a fresh tab, the new tab takes the old one's name and its place in the sidebar. The earlier sessions are folded under it, numbered oldest first: (1/3), (2/3), and the new tab holds the name alone. Click the count on its row to see them. Renaming the tab renames the earlier sessions folded under it too, so they keep its new name with their number. A /clear in the tab does the same with the folder's name it puts back.
 
 ## Ongoing Conversations
 
