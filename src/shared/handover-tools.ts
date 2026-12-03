@@ -139,6 +139,9 @@ export function handoverSource(
     ...(record.launchProfileId ? { profile: record.launchProfileId } : {}),
     dangerous: runtime.dangerousMode,
     ...(runtime.permissionMode !== undefined ? { permissionMode: runtime.permissionMode } : {}),
+    // Launched with the skip flag, left for this mode: the way back stays
+    // open, as a Resume keeps it.
+    ...(runtime.allowDangerous ? { allowDangerous: true } : {}),
     ...(runtime.effort !== undefined ? { effort: runtime.effort } : {}),
     ...(record.writingStyle ? { style: record.writingStyle } : {})
   }
@@ -153,6 +156,8 @@ export interface InheritableOpenArgs {
   chat?: boolean | undefined
   dangerous?: boolean | undefined
   permissionMode?: string | undefined
+  /** Never an argument of the tool: a successor's alone, with its mode. */
+  allowDangerous?: boolean | undefined
   effort?: string | undefined
   style?: string | undefined
 }
@@ -167,7 +172,10 @@ const openMode = (mode: string): string =>
  * omits taken from the predecessor's record. The folder, the harness and the
  * writing style always (a terminal takes no style). The model, the skip flag,
  * the permission mode and the effort only when the harness is the
- * predecessor's own, since they are that harness's values. The launch
+ * predecessor's own, since they are that harness's values. The skip flag,
+ * the permission mode and the way back to the skip mode go together, as a
+ * Resume brings them back, and only when the call names neither a mode nor
+ * the skip flag: a call that names one chose the mode itself. The launch
  * profile only when the call names neither a profile nor `chat` and the
  * profile is of that harness (`profileFamily`), the rule a remembered
  * conversation follows on a Clave server. The connection never: a successor
@@ -188,9 +196,11 @@ export function inheritedOpenArgs<T extends InheritableOpenArgs>(
     next.style = from.style
   if (!same || !agent) return next
   if (args.model === undefined && from.model !== undefined) next.model = from.model
-  if (args.dangerous === undefined && from.dangerous !== undefined) next.dangerous = from.dangerous
-  if (args.permissionMode === undefined && from.permissionMode !== undefined)
-    next.permissionMode = from.permissionMode
+  if (args.dangerous === undefined && args.permissionMode === undefined) {
+    if (from.dangerous !== undefined) next.dangerous = from.dangerous
+    if (from.permissionMode !== undefined) next.permissionMode = from.permissionMode
+    if (from.allowDangerous) next.allowDangerous = true
+  }
   if (args.effort === undefined && from.effort !== undefined) next.effort = from.effort
   if (
     args.profile === undefined &&

@@ -1319,6 +1319,7 @@ export const HandoverLaunch = Schema.Struct({
   profile: Schema.optional(Schema.String),
   dangerous: Schema.optional(Schema.Boolean),
   permissionMode: Schema.optional(Schema.String),
+  allowDangerous: Schema.optional(Schema.Boolean),
   effort: Schema.optional(Schema.String),
   style: Schema.optional(Schema.String)
 })

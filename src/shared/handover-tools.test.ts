@@ -178,6 +178,8 @@ describe('the predecessor’s launch, read off its record', () => {
       profile: 'claude-chat',
       dangerous: false,
       permissionMode: 'acceptEdits',
+      // Launched with the skip flag, left for this mode: the way back open.
+      allowDangerous: true,
       effort: 'high',
       style: 'quiet'
     })
@@ -185,6 +187,56 @@ describe('the predecessor’s launch, read off its record', () => {
     expect(
       handoverSource({ cwd: '/w', permissionMode: 'bypassPermissions' }, 'claude-agents')
     ).toEqual({ cwd: '/w', mode: 'claude-agents', dangerous: true })
+    // Never launched with the skip flag: no way back to keep open.
+    expect(handoverSource({ cwd: '/w', permissionMode: 'plan' }, 'claude')).toEqual({
+      cwd: '/w',
+      mode: 'claude',
+      dangerous: false,
+      permissionMode: 'plan'
+    })
+  })
+})
+
+describe('the way back to the skip mode, as a Resume keeps it (PRDCT-5678)', () => {
+  /** Launched with the skip flag, then left for plan by the person. */
+  const planned: HandoverSource = {
+    cwd: '/w',
+    mode: 'claude',
+    dangerous: false,
+    permissionMode: 'plan',
+    allowDangerous: true
+  }
+
+  it('goes with the mode when the call names neither a mode nor the skip flag', () => {
+    expect(inherit({}, planned, profileFamily)).toEqual({
+      cwd: '/w',
+      mode: 'claude',
+      dangerous: false,
+      permissionMode: 'plan',
+      allowDangerous: true
+    })
+  })
+
+  it('is not inherited, nor the mode, by a call that names its own mode or skip flag', () => {
+    expect(inherit({ permissionMode: 'acceptEdits' }, planned, profileFamily)).toEqual({
+      cwd: '/w',
+      mode: 'claude',
+      permissionMode: 'acceptEdits'
+    })
+    expect(inherit({ dangerous: true }, planned, profileFamily)).toEqual({
+      cwd: '/w',
+      mode: 'claude',
+      dangerous: true
+    })
+    expect(inherit({ dangerous: false }, planned, profileFamily)).toEqual({
+      cwd: '/w',
+      mode: 'claude',
+      dangerous: false
+    })
+  })
+
+  it('stays with the predecessor’s harness', () => {
+    expect(inherit({ mode: 'codex' }, planned, profileFamily)).toEqual({ cwd: '/w', mode: 'codex' })
   })
 })
 

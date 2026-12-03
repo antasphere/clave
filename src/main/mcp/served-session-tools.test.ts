@@ -2050,28 +2050,40 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
   it('starts the successor on the launch the preview read, the one the tab was RUNNING on', async () => {
     // The host read it off the record: a Claude chat launched with the skip
     // flag, which the person then left for plan, at an effort.
-    const h = handoverWorld()
-    const preview = h.impl['sessions.previewHandOver'] as (from: string) => object
-    h.impl['sessions.previewHandOver'] = (from: string) => ({
-      ...preview(from),
-      launch: {
-        cwd: '/lane',
-        mode: 'claude',
-        model: 'claude-opus-5-5',
-        dangerous: false,
-        permissionMode: 'plan',
-        effort: 'high'
-      }
-    })
+    const planned = (): Harness => {
+      const h = handoverWorld()
+      const preview = h.impl['sessions.previewHandOver'] as (from: string) => object
+      h.impl['sessions.previewHandOver'] = (from: string) => ({
+        ...preview(from),
+        launch: {
+          cwd: '/lane',
+          mode: 'claude',
+          model: 'claude-opus-5-5',
+          dangerous: false,
+          permissionMode: 'plan',
+          allowDangerous: true,
+          effort: 'high'
+        }
+      })
+      return h
+    }
+    const h = planned()
     await run(h, 'openSession', { handover: 'mine' })
+    // The mode the person chose, and the way back a Resume would keep open.
     expect(startOptions(h)).toMatchObject({
       claudeMode: true,
       codexMode: false,
       model: 'claude-opus-5-5',
       dangerousMode: false,
       permissionMode: 'plan',
+      allowDangerous: true,
       effort: 'high'
     })
+    // A call naming its own mode takes neither the tab's mode nor its way back.
+    const own = planned()
+    await run(own, 'openSession', { handover: 'mine', permissionMode: 'acceptEdits' })
+    expect(startOptions(own)).toMatchObject({ permissionMode: 'acceptEdits' })
+    expect(startOptions(own)).not.toHaveProperty('allowDangerous')
   })
 
   it('reads the launch off the record as the preview does, from a server that sends none', async () => {
