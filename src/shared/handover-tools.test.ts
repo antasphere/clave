@@ -6,6 +6,7 @@ import {
   HANDOVER_WITH_RESUME,
   handoverAnswer,
   handoverOpenRefusal,
+  handoverSource,
   inheritedOpenArgs,
   type HandoverSource,
   type InheritableOpenArgs
@@ -142,6 +143,38 @@ describe('the arguments a successor inherits', () => {
       cwd: '/w',
       mode: 'codex'
     })
+  })
+})
+
+describe('the predecessor’s launch, read off its record', () => {
+  it('reads what the tab was running on, its profile and its style', () => {
+    expect(
+      handoverSource(
+        {
+          cwd: '/w',
+          model: 'claude-opus-5-5',
+          dangerousMode: true,
+          permissionMode: 'acceptEdits',
+          effort: 'high',
+          launchProfileId: 'claude-chat',
+          writingStyle: 'quiet'
+        },
+        'claude'
+      )
+    ).toEqual({
+      cwd: '/w',
+      mode: 'claude',
+      model: 'claude-opus-5-5',
+      profile: 'claude-chat',
+      dangerous: false,
+      permissionMode: 'acceptEdits',
+      effort: 'high',
+      style: 'quiet'
+    })
+    // A reported bypass is the skip flag; nothing else said, nothing taken.
+    expect(
+      handoverSource({ cwd: '/w', permissionMode: 'bypassPermissions' }, 'claude-agents')
+    ).toEqual({ cwd: '/w', mode: 'claude-agents', dangerous: true })
   })
 })
 

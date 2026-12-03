@@ -1,5 +1,6 @@
 import type { HandoverPlan } from '@clave/contract/handover-rules'
 import type { LauncherFamily } from './agent-launch'
+import { runtimeChoices, type RuntimeRecord } from './runtime-choices'
 
 /**
  * What a handover (PRDCT-5678) asks for and answers, the same way on every
@@ -56,6 +57,33 @@ export interface HandoverSource {
   permissionMode?: string | undefined
   effort?: string | undefined
   style?: string | undefined
+}
+
+/**
+ * The predecessor's launch read off its record, `mode` the record's as the
+ * road reads it: the model, the permission flags and the effort it was
+ * RUNNING on (`runtimeChoices`, what a Resume brings back), its launch
+ * profile and its writing style. A session with no record gives its folder.
+ */
+export function handoverSource(
+  record: RuntimeRecord & {
+    readonly cwd: string
+    readonly launchProfileId?: string | undefined
+    readonly writingStyle?: string | undefined
+  },
+  mode: string
+): HandoverSource {
+  const runtime = runtimeChoices(record)
+  return {
+    cwd: record.cwd,
+    mode,
+    ...(runtime.model !== undefined ? { model: runtime.model } : {}),
+    ...(record.launchProfileId ? { profile: record.launchProfileId } : {}),
+    dangerous: runtime.dangerousMode,
+    ...(runtime.permissionMode !== undefined ? { permissionMode: runtime.permissionMode } : {}),
+    ...(runtime.effort !== undefined ? { effort: runtime.effort } : {}),
+    ...(record.writingStyle ? { style: record.writingStyle } : {})
+  }
 }
 
 /** The arguments of `clave_open_session` a successor inherits. */

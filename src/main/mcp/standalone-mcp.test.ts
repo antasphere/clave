@@ -18,6 +18,8 @@ import type { Session, SessionRecord } from '@clave/contract/sessions'
 import type { ProviderConnectionView } from '@clave/contract/settings/connections'
 import { SERVER_LAYOUT_KEY } from '@clave/contract/sidebar'
 import { applyNest } from '@clave/contract/nest-rules'
+import { handoverPlan, handoverPreview, type HandoverRecord } from '@clave/contract/handover-rules'
+import { applyWorkChange, takeoverRenames, type WorkAssignment } from '@clave/contract/work-rules'
 import {
   SidebarLayouts,
   layoutsOverviewSource,
@@ -2750,5 +2752,384 @@ describe('standalone MCP: writing styles on the open and the listing', () => {
       })
     )
     expect((plain.sessions as Array<Record<string, unknown>>)[0]).not.toHaveProperty('style')
+  }, 15_000)
+})
+
+describe('a handover on the server’s own tools (PRDCT-5678)', () => {
+  // Work handovers name successors by their session ids, which the work rules
+  // read as UUIDs; the fold reads any id.
+  const LEAD = '11111111-1111-4111-8111-111111111111'
+  const NEXT = '22222222-2222-4222-8222-222222222222'
+  /**
+   * The caller is a plain Codex chat named "Lane · Invoice export", opened by
+   * a coordinator, in a group with a helper nested under it and another tab;
+   * the host keeps the names, links, openers and assignments on its records
+   * and applies the real rules.
+   */
+  async function handoverFixture(): Promise<{
+    f: Awaited<ReturnType<typeof sessionFixture>>
+    links: Map<string, string>
+    openers: Map<string, string>
+    works: Map<string, WorkAssignment>
+    published: unknown[]
+    groupId: string
+  }> {
+    const links = new Map<string, string>([['helper', 'caller']])
+    const openers = new Map<string, string>([
+      ['caller', 'coord'],
+      ['helper', 'caller']
+    ])
+    const works = new Map<string, WorkAssignment>()
+    const published: unknown[] = []
+    // The fake host reads the fixture once it exists.
+    const box: { f?: Awaited<ReturnType<typeof sessionFixture>> } = {}
+    // A started tab's links are the ones its start carried, as a record's.
+    const seen = new Set<string>()
+    const sync = (): void => {
+      box.f?.started.forEach((call, i) => {
+        const id = `started-${i + 1}`
+        if (seen.has(id)) return
+        seen.add(id)
+        const o = call.options ?? {}
+        if (typeof o.spawnedBy === 'string') links.set(id, o.spawnedBy)
+        if (typeof o.openedBy === 'string') openers.set(id, o.openedBy)
+      })
+    }
+    const all = (): Session[] => (box.f ? [...box.f.sessions.values()] : [])
+    const records = (): SessionRecord[] => {
+      sync()
+      return all().map((s) =>
+        record(s.id, {
+          cwd: s.cwd,
+          displayName: s.title,
+          workspaceId: 'ws',
+          ...(s.id === 'caller'
+            ? {
+                model: 'gpt-6.1-sol',
+                launchProfileId: 'chat:codex:yolo',
+                effort: 'high',
+                writingStyle: 'quiet',
+                codexAccountId: 'spent'
+              }
+            : {}),
+          ...(links.has(s.id) ? { spawnedBy: links.get(s.id) } : {}),
+          ...(openers.has(s.id) ? { openedBy: openers.get(s.id) } : {}),
+          ...(works.has(s.id) ? { work: works.get(s.id) } : {})
+        })
+      )
+    }
+    const rules = (): HandoverRecord[] => {
+      sync()
+      return all().map((s) => ({
+        id: s.id,
+        name: s.title,
+        under: links.get(s.id) ?? null,
+        openedBy: openers.get(s.id) ?? null,
+        workspaceId: 'ws',
+        windowKey: s.windowKey,
+        work: works.get(s.id) ?? null
+      }))
+    }
+    const rename = (id: string, name: string): void => {
+      const session = box.f!.sessions.get(id)
+      if (session) box.f!.sessions.set(id, { ...session, title: name })
+    }
+    const f = await sessionFixture({
+      options: { publish: (event) => published.push(event) },
+      host: {
+        listAdoptableRecords: (ids?: ReadonlyArray<string>) =>
+          records().filter((r) => !ids || ids.includes(r.id)),
+        previewHandOver: (from) => handoverPreview(rules(), from),
+        handOver: (from, to, options) => {
+          const plan = handoverPlan(rules(), from, to, options, 1_000)
+          if (!plan.changed) return plan
+          for (const u of plan.work)
+            if (u.work) works.set(u.id, u.work)
+            else works.delete(u.id)
+          for (const r of plan.renamed) rename(r.id, r.name)
+          for (const n of plan.nested)
+            if (n.under) links.set(n.id, n.under)
+            else links.delete(n.id)
+          for (const o of plan.openers)
+            if (o.openedBy) openers.set(o.id, o.openedBy)
+            else openers.delete(o.id)
+          return plan
+        },
+        changeWork: (id, change) => {
+          const before = all().map((s) => ({ id: s.id, work: works.get(s.id) }))
+          const changed = applyWorkChange(before, id, change, 1_000)
+          for (const u of changed)
+            if (u.work) works.set(u.id, u.work)
+            else works.delete(u.id)
+          const renamed = takeoverRenames(
+            before,
+            changed,
+            id,
+            change,
+            (sid) => box.f!.sessions.get(sid)?.title,
+            new Set(all().map((s) => s.title))
+          )
+          for (const r of renamed) rename(r.id, r.name)
+          return { changed, renamed }
+        }
+      }
+    })
+    box.f = f
+    f.sessions.set('caller', { ...f.sessions.get('caller')!, title: 'Lane · Invoice export' })
+    for (const id of ['coord', 'helper', 'other', LEAD, NEXT])
+      f.sessions.set(id, tab(id, { cwd: f.directory }))
+    const { group } = f.sidebar.createGroup(SERVER_LAYOUT_KEY, { name: 'Billing' })
+    // A tab placed in a group lands at its top: placed last, the caller is first.
+    for (const id of ['other', 'helper', 'caller'])
+      f.sidebar.placeSession(SERVER_LAYOUT_KEY, id, group.id)
+    f.sidebar.placeSession(SERVER_LAYOUT_KEY, 'coord', null)
+    expect(
+      f.sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === group.id)?.sessionIds
+    ).toEqual(['caller', 'helper', 'other'])
+    return { f, links, openers, works, published, groupId: group.id }
+  }
+  const open = async (
+    client: Client,
+    args: Record<string, unknown>
+  ): Promise<Awaited<ReturnType<Client['callTool']>>> =>
+    client.callTool({ name: 'clave_open_session', arguments: args })
+  const groupOf = (sidebar: SidebarLayouts, groupId: string): readonly string[] =>
+    sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === groupId)?.sessionIds ?? []
+  const NAME = 'Lane · Invoice export'
+
+  it('opens the successor in the place of the tab, folds that tab under it and re-points the openers', async () => {
+    const { f, links, openers, published, groupId } = await handoverFixture()
+    const opened = payload(await open(f.client, { handover: 'mine' }))
+    expect(opened).toEqual({
+      sessionId: 'started-1',
+      groupId,
+      workspaceId: 'ws',
+      handover: {
+        from: 'caller',
+        name: NAME,
+        kind: 'fold',
+        changed: true,
+        renamed: [
+          { sessionId: 'caller', name: `(1/2) ${NAME}` },
+          { sessionId: 'started-1', name: NAME }
+        ],
+        nested: ['helper', 'caller'],
+        parentId: 'coord'
+      }
+    })
+    // It started where the tab sat, answering that tab's opener, never the caller.
+    expect(f.started[0].options).not.toHaveProperty('spawnedBy')
+    expect(f.started[0].options?.openedBy).toBe('coord')
+    expect(f.started[0].options?.workspaceId).toBe('ws')
+    expect(f.sessions.get('started-1')?.title).toBe(NAME)
+    expect(f.sessions.get('caller')?.title).toBe(`(1/2) ${NAME}`)
+    expect(links.get('caller')).toBe('started-1')
+    expect(links.get('helper')).toBe('started-1')
+    expect(openers.get('helper')).toBe('started-1')
+    expect(groupOf(f.sidebar, groupId)).toEqual(['started-1', 'caller', 'helper', 'other'])
+    // Told as the server's HandOverSession tells it, in its order.
+    expect(published).toEqual([
+      { _tag: 'session.renamed', id: 'caller', name: `(1/2) ${NAME}` },
+      { _tag: 'session.renamed', id: 'started-1', name: NAME },
+      { _tag: 'session.nested', id: 'helper', under: 'started-1' },
+      { _tag: 'session.nested', id: 'caller', under: 'started-1' },
+      { _tag: 'session.opener_changed', id: 'helper', openedBy: 'started-1' }
+    ])
+    const { sessions } = payload(
+      await f.client.callTool({ name: 'clave_list', arguments: {} })
+    ) as { sessions: Array<{ id: string; parentId?: string; nestedUnder: string | null }> }
+    expect(sessions.find((s) => s.id === 'started-1')?.parentId).toBe('coord')
+    expect(sessions.find((s) => s.id === 'helper')?.parentId).toBe('started-1')
+    expect(sessions.find((s) => s.id === 'caller')?.nestedUnder).toBe('started-1')
+  }, 15_000)
+
+  it('answers "parent" from its own memory of the openers once the tab handed over', async () => {
+    const { f, openers } = await handoverFixture()
+    // Records that say no link at all: what clave_list answers is the
+    // listener's own memory, which the handover must keep in line.
+    const host = f.host as { listAdoptableRecords: SessionHostService['listAdoptableRecords'] }
+    const listed = host.listAdoptableRecords.bind(f.host)
+    host.listAdoptableRecords = (ids) =>
+      listed(ids).map((r) => ({ ...r, openedBy: undefined, spawnedBy: undefined }))
+    // A tab the caller opened, whose record then forgets its opener: only the
+    // memory still says the caller opened it.
+    payload(await open(f.client, { cwd: f.directory }))
+    const parents = async (): Promise<Map<string, string | undefined>> => {
+      const { sessions } = payload(
+        await f.client.callTool({ name: 'clave_list', arguments: {} })
+      ) as { sessions: Array<{ id: string; parentId?: string }> }
+      return new Map(sessions.map((s) => [s.id, s.parentId]))
+    }
+    expect((await parents()).get('started-1')).toBe('caller')
+    openers.delete('started-1')
+    payload(await open(f.client, { handover: 'mine' }))
+    const after = await parents()
+    expect(after.get('started-2')).toBe('coord')
+    expect(after.get('helper')).toBe('started-2')
+    expect(after.get('started-1')).toBe('started-2')
+  }, 15_000)
+
+  it('numbers the chain again at a second handover', async () => {
+    const { f, links, groupId } = await handoverFixture()
+    payload(await open(f.client, { handover: 'mine' }))
+    const second = payload(await open(f.client, { handover: 'started-1' }))
+    expect(second.sessionId).toBe('started-2')
+    expect(f.sessions.get('caller')?.title).toBe(`(1/3) ${NAME}`)
+    expect(f.sessions.get('started-1')?.title).toBe(`(2/3) ${NAME}`)
+    expect(f.sessions.get('started-2')?.title).toBe(NAME)
+    expect(links.get('caller')).toBe('started-2')
+    expect(links.get('started-1')).toBe('started-2')
+    expect(groupOf(f.sidebar, groupId)).toEqual([
+      'started-2',
+      'caller',
+      'started-1',
+      'helper',
+      'other'
+    ])
+  }, 15_000)
+
+  it('refuses attachToParent, groupId, resume and a tab that handed over already, starting nothing', async () => {
+    const { f, groupId } = await handoverFixture()
+    expect(errorText(await open(f.client, { handover: 'mine', attachToParent: true }))).toContain(
+      'handover and attachToParent: true do not go together'
+    )
+    expect(errorText(await open(f.client, { handover: 'mine', groupId }))).toContain(
+      'handover and groupId do not go together'
+    )
+    expect(errorText(await open(f.client, { handover: 'mine', resume: 'abc' }))).toContain(
+      'handover and resume do not go together'
+    )
+    expect(errorText(await open(f.client, { handover: 'ghost' }))).toContain(
+      'Unknown session "ghost".'
+    )
+    expect(f.started).toHaveLength(0)
+  }, 15_000)
+
+  it('refuses the open when the rule refuses on the tab’s side, starting nothing', async () => {
+    const { f, links } = await handoverFixture()
+    payload(await open(f.client, { handover: 'mine' }))
+    links.delete('helper')
+    expect(errorText(await open(f.client, { handover: 'caller' }))).toContain(
+      `That tab already handed over: "${NAME}" (started-1) holds its role now. Hand over from that tab`
+    )
+    expect(f.started).toHaveLength(1)
+  }, 15_000)
+
+  it('inherits the tab’s launch where the call says nothing, never its connection', async () => {
+    const { f } = await handoverFixture()
+    payload(await open(f.client, { handover: 'mine' }))
+    expect(f.started[0].cwd).toBe(f.directory)
+    expect(f.started[0].options).toMatchObject({
+      codexMode: true,
+      model: 'gpt-6.1-sol',
+      launchProfileId: 'chat:codex:yolo',
+      effort: 'high',
+      writingStyle: 'quiet'
+    })
+    // The connection is the pool's, never the predecessor's (which ran out).
+    expect(f.started[0].options?.codexAccountId).not.toBe('spent')
+    // The call's own win; on another harness the Codex values stay behind,
+    // the folder and the style come along.
+    const other = (await handoverFixture()).f
+    payload(await open(other.client, { handover: 'mine', mode: 'claude', effort: 'low' }))
+    expect(other.started[0].cwd).toBe(other.directory)
+    expect(other.started[0].options).toMatchObject({
+      claudeMode: true,
+      codexMode: false,
+      effort: 'low',
+      writingStyle: 'quiet'
+    })
+    expect(other.started[0].options?.model).not.toBe('gpt-6.1-sol')
+    expect(other.started[0].options?.launchProfileId).not.toBe('chat:codex:yolo')
+  }, 15_000)
+
+  it('names the open tab when the handover itself fails after the start', async () => {
+    const { f } = await handoverFixture()
+    ;(f.host as { handOver: SessionHostService['handOver'] }).handOver = () => {
+      throw new Error('The session started-1 keeps no record, so the handover cannot be kept')
+    }
+    const opened = payload(await open(f.client, { handover: 'mine' }))
+    expect(opened.sessionId).toBe('started-1')
+    expect(opened).not.toHaveProperty('handover')
+    expect(opened.warnings).toEqual([
+      'The tab is open but the handover was not made: The session started-1 keeps no record, so the handover cannot be kept. Make it with clave_hand_over.'
+    ])
+  }, 15_000)
+
+  it('clave_hand_over folds a plain tab at once, the subject named by sessionId', async () => {
+    const { f, links, openers, published, groupId } = await handoverFixture()
+    const answer = payload(
+      await f.client.callTool({
+        name: 'clave_hand_over',
+        arguments: { sessionId: 'helper', to: 'other' }
+      })
+    )
+    expect(answer).toEqual({
+      sessionId: 'helper',
+      to: 'other',
+      groupId,
+      handover: {
+        from: 'helper',
+        name: 'helper',
+        kind: 'fold',
+        changed: true,
+        renamed: [
+          { sessionId: 'helper', name: '(1/2) helper' },
+          { sessionId: 'other', name: 'helper' }
+        ],
+        nested: ['other', 'helper'],
+        parentId: 'caller'
+      }
+    })
+    expect(links.get('other')).toBe('caller')
+    expect(links.get('helper')).toBe('other')
+    expect(openers.get('other')).toBe('caller')
+    expect(published).toHaveLength(5)
+    expect(groupOf(f.sidebar, groupId)).toEqual(['caller', 'other', 'helper'])
+  }, 15_000)
+
+  it('the work tools assign, offer and accept on the server, the chain numbered', async () => {
+    const { f, works, published } = await handoverFixture()
+    const assigned = payload(
+      await f.client.callTool({
+        name: 'clave_set_work',
+        arguments: {
+          sessionId: LEAD,
+          unit: 'lane-invoice',
+          kind: 'lane',
+          label: 'Invoice export',
+          role: 'lead'
+        }
+      })
+    )
+    expect(assigned).toMatchObject({ sessionId: LEAD, work: { role: 'lead', standing: 'current' } })
+    f.sessions.set(LEAD, { ...f.sessions.get(LEAD)!, title: NAME })
+    const lead = await f.connectAs(LEAD)
+    const offered = payload(
+      await lead.callTool({ name: 'clave_hand_over', arguments: { to: NEXT } })
+    )
+    expect(offered).toMatchObject({ sessionId: LEAD, changed: [{ sessionId: NEXT }] })
+    expect(works.get(NEXT)?.standing).toBe('pending')
+    const next = await f.connectAs(NEXT)
+    const accepted = payload(
+      await next.callTool({ name: 'clave_hand_over', arguments: { accept: true } })
+    )
+    expect(accepted.renamed).toEqual([
+      { sessionId: LEAD, name: `(1/2) ${NAME}` },
+      { sessionId: NEXT, name: NAME }
+    ])
+    expect(works.get(LEAD)?.standing).toBe('superseded')
+    expect(
+      published.filter((e) => (e as { _tag: string })._tag === 'session.work_changed')
+    ).toHaveLength(4)
+    expect(published.slice(-2)).toEqual([
+      { _tag: 'session.renamed', id: LEAD, name: `(1/2) ${NAME}` },
+      { _tag: 'session.renamed', id: NEXT, name: NAME }
+    ])
+    const { sessions } = payload(
+      await f.client.callTool({ name: 'clave_list', arguments: {} })
+    ) as { sessions: Array<{ id: string; work?: { standing: string } }> }
+    expect(sessions.find((s) => s.id === NEXT)?.work?.standing).toBe('current')
+    expect(sessions.find((s) => s.id === 'other')).not.toHaveProperty('work')
   }, 15_000)
 })

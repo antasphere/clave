@@ -101,6 +101,23 @@ import {
   attachAnswer,
   attachRequest
 } from '../../shared/nest-tools'
+import { handoverEvents, type HandoverPlan } from '@clave/contract/handover-rules'
+import type { WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
+import {
+  HAND_OVER_DESCRIPTION,
+  HANDOVER_ARG_DESCRIPTION,
+  SET_WORK_DESCRIPTION,
+  handoverAnswer,
+  handoverOpenRefusal,
+  handoverSource,
+  inheritedOpenArgs
+} from '../../shared/handover-tools'
+import {
+  handOverChange,
+  handOverRequest,
+  setWorkChange,
+  workToolAnswer
+} from '../../shared/work-tools'
 import type { ServerConversations } from '../session-history/server-conversations'
 import type { HistoryConversation } from '@clave/contract/history'
 import {
@@ -360,6 +377,55 @@ function buildServer(
       ? session.provider
       : 'terminal'
   }
+  // ── PRDCT-5678: a handover on this server's own tools ──
+  /** The predecessor's launch, as its record says it, for a successor to
+   *  inherit; a tab with no record gives its folder. */
+  const sourceOf = (id: string): ReturnType<typeof handoverSource> => {
+    const session = sessions.get(id)
+    const record = recordOf(id)
+    return handoverSource(
+      record ?? { cwd: session?.cwd ?? '' },
+      recordModeOf(record as ServedRecord | undefined, session?.provider ?? '')
+    )
+  }
+  /**
+   * What follows a handover the host wrote: the windows told what the
+   * server's `HandOverSession` would tell them, in its order (these tools call
+   * the host past the bus); this listener's memory of the openers brought in
+   * line with the records (each opener the plan re-pointed, and every tab it
+   * remembers `from` opening now answers `to`); then the rows placed, `to`'s
+   * against `from`'s and, for a fold, the folded rows with the tabs nested
+   * under them right after `to`. The place is best effort, as after an open:
+   * the handover is the tool's work. Answers the group `to` sits in.
+   */
+  const afterHandOver = (from: string, to: string, plan: HandoverPlan): string | null => {
+    if (plan.changed) {
+      for (const event of handoverEvents(plan)) options.publish?.(event)
+      for (const o of plan.openers)
+        if (o.openedBy) parents.set(o.id, o.openedBy)
+        else parents.delete(o.id)
+      for (const [child, parent] of parents)
+        if (parent === from && child !== to) parents.set(child, to)
+    }
+    if (!sidebar) return null
+    try {
+      sidebar.moveItems(SERVER_LAYOUT_KEY, [to], from, plan.placeSuccessor)
+      if (plan.kind === 'fold')
+        sidebar.moveItems(SERVER_LAYOUT_KEY, withNested(rowRecords(), plan.fold), to, 'after')
+    } catch {
+      // The handover is written; where the rows sit is left as it was.
+    }
+    return groupHolding(to)
+  }
+  /** A change of work, told as the server's `ChangeSessionWork` tells it. */
+  const changeWork = (id: string, change: WorkChange): WorkChangeResult => {
+    const result = sessions.changeWork(id, change)
+    for (const u of result.changed)
+      options.publish?.({ _tag: 'session.work_changed', id: u.id, work: u.work })
+    for (const r of result.renamed)
+      options.publish?.({ _tag: 'session.renamed', id: r.id, name: r.name })
+    return result
+  }
   /** This server, as the shared resolver reads it (`session-targets.ts`):
    *  the same rule the desktop's tools apply, over this host's facts. */
   const targetHost: TargetHost = {
@@ -376,7 +442,7 @@ function buildServer(
     { name: 'clave-server', version: '1' },
     {
       instructions:
-        'Your Clave tools run on this server without a desktop. Ask the person every question, value, choice, file or link to open with clave_request_input, never with your own question tool (a form in their chat that lives across your turns; fill it from what they say with clave_input_set; clave_input_result reads it), for approval with clave_request_approval, for a secret with clave_request_secret. Calls return a requestId. Poll clave_request_result or clave_secret_result while pending; clients can answer later. Secret values and action output are never returned. Delegate work to a new tab with clave_open_session, then message it with clave_send_to_session (target "parent" to report back to the tab that opened yours; "mine" logs a checkpoint, typed nowhere), read it with clave_read_session, resume a stopped one with clave_resume_session and close it with clave_close_session; clave_create_group, clave_move_session and clave_rename organize the tabs, clave_attach_session nests one under another. Sessions and paths are server-local. An HTML page, document or deck you made -> clave_open_artefact with its folder (index.html inside): open it ONCE, then edit its files; it reloads itself and keeps a version per turn. Before opening a tab, or to know which harness, model or connection has room -> clave_launch_options. ' +
+        'Your Clave tools run on this server without a desktop. Ask the person every question, value, choice, file or link to open with clave_request_input, never with your own question tool (a form in their chat that lives across your turns; fill it from what they say with clave_input_set; clave_input_result reads it), for approval with clave_request_approval, for a secret with clave_request_secret. Calls return a requestId. Poll clave_request_result or clave_secret_result while pending; clients can answer later. Secret values and action output are never returned. Delegate work to a new tab with clave_open_session, then message it with clave_send_to_session (target "parent" to report back to the tab that opened yours; "mine" logs a checkpoint, typed nowhere), read it with clave_read_session, resume a stopped one with clave_resume_session and close it with clave_close_session; clave_create_group, clave_move_session and clave_rename organize the tabs, clave_attach_session nests one under another; to hand your role to a successor, clave_open_session with handover. Sessions and paths are server-local. An HTML page, document or deck you made -> clave_open_artefact with its folder (index.html inside): open it ONCE, then edit its files; it reloads itself and keeps a version per turn. Before opening a tab, or to know which harness, model or connection has room -> clave_launch_options. ' +
         ROUTINE_TOOLS_INSTRUCTION.slice(2)
     }
   )
@@ -583,6 +649,8 @@ function buildServer(
             limit: record?.limitReported ?? null,
             // PRDCT-4997: the tab it is shown under, as its record keeps it.
             nestedUnder: record?.spawnedBy ?? null,
+            // PRDCT-4123: which wave or lane it works on; absent for none.
+            ...(record?.work ? { work: record.work } : {}),
             // PRDCT-5179: which projects the tab works on, as Jev last read it;
             // absent when never read.
             ...(record?.projects && {
@@ -851,6 +919,7 @@ function buildServer(
           .optional()
           .describe(`${PI_NAME}'s thinking level. ${PI_NAME} only.`),
         groupId: z.string().min(1).max(256).optional().describe('Group id from clave_create_group'),
+        handover: z.string().min(1).max(256).optional().describe(HANDOVER_ARG_DESCRIPTION),
         // Named so a desktop-shaped call fails clearly instead of being stripped.
         window: z.unknown().optional(),
         workspace: z.unknown().optional()
@@ -865,6 +934,22 @@ function buildServer(
         throw new Error(
           `${unsupported.join(', ')} ${unsupported.length > 1 ? 'are' : 'is'} not available on a standalone server.`
         )
+      // ── PRDCT-5678: the successor of a tab, opened and handed over in one
+      // call. Everything that can refuse refuses before anything starts: the
+      // tab it takes over from, the arguments that rule a successor out, the
+      // rule on that tab's side. Then the successor runs on that tab's launch
+      // where the call says nothing (never its connection). ──
+      const handoverFrom = args.handover !== undefined ? known(args.handover) : undefined
+      const preview =
+        handoverFrom !== undefined
+          ? ((): ReturnType<typeof sessions.previewHandOver> => {
+              const refusal = handoverOpenRefusal(args)
+              if (refusal) throw new Error(refusal)
+              return sessions.previewHandOver(handoverFrom)
+            })()
+          : undefined
+      if (handoverFrom !== undefined)
+        args = inheritedOpenArgs(args, sourceOf(handoverFrom), profileFamily) as typeof args
       const mode = args.mode ?? 'claude'
       const resume = args.resume?.trim()
       if (resume !== undefined) {
@@ -978,7 +1063,11 @@ function buildServer(
       // workspace, read from its record (the live session on the wire
       // carries none), goes on the start. A caller with no workspace leaves
       // the tab as the host stamps it today; the agent never picks one.
-      const workspaceId = callerWorkspace(sessionId)
+      // A successor lands in the workspace of the tab it takes over from.
+      const workspaceId =
+        handoverFrom !== undefined
+          ? recordOf(handoverFrom)?.workspaceId || undefined
+          : callerWorkspace(sessionId)
       // The writing style, passed untouched: the spawn resolves it (PRDCT-5166).
       const styleField = openStyleField(mode, args.style)
       const spawn =
@@ -997,18 +1086,40 @@ function buildServer(
           ...(args.attachToParent ? { spawnedBy: sessionId } : {}),
           // The opener, nested or not, on the record (PRDCT-4192): what
           // "parent" and the name tie-break read once this server restarted.
-          openedBy: sessionId,
+          // A successor (PRDCT-5678) starts where the tab it takes over from
+          // sits, answering that tab's opener, never the caller: no opener
+          // at all when that tab had none.
+          ...(preview
+            ? {
+                ...(preview.under ? { spawnedBy: preview.under } : {}),
+                ...(preview.openedBy ? { openedBy: preview.openedBy } : {})
+              }
+            : { openedBy: sessionId }),
           ...(workspaceId !== undefined ? { workspaceId } : {})
         }
       })
-      parents.set(info.id, sessionId)
+      if (!preview) parents.set(info.id, sessionId)
+      else if (preview.openedBy) parents.set(info.id, preview.openedBy)
       // The tab exists from here on: what follows is best effort, and the
       // answer always names the tab so the caller can find or close it.
       const warnings: string[] = []
       const name = args.name
-      if (name) await afterSpawn(warnings, 'name', () => sessions.rename(info.id, name))
+      // A successor's name is the handover's to give.
+      if (name && handoverFrom === undefined)
+        await afterSpawn(warnings, 'name', () => sessions.rename(info.id, name))
       let placed: string | null = null
-      if (groupId) {
+      let handover: ReturnType<typeof handoverAnswer> | undefined
+      if (handoverFrom !== undefined) {
+        try {
+          const plan = sessions.handOver(handoverFrom, info.id, name ? { name } : {})
+          placed = afterHandOver(handoverFrom, info.id, plan)
+          handover = handoverAnswer(plan, parentOf(info.id))
+        } catch (error) {
+          warnings.push(
+            `The tab is open but the handover was not made: ${message(error)}. Make it with clave_hand_over.`
+          )
+        }
+      } else if (groupId) {
         try {
           groups().moveItems(SERVER_LAYOUT_KEY, [info.id], groupId, 'inside')
         } catch {
@@ -1040,7 +1151,9 @@ function buildServer(
             sessionId: info.id,
             groupId: placed,
             // Where the tab landed (PRDCT-4193): the caller's workspace, or none.
-            workspaceId: workspaceId ?? null
+            workspaceId: workspaceId ?? null,
+            // What the handover did (PRDCT-5678), when one was made.
+            ...(handover ? { handover } : {})
           },
           warnings
         )
@@ -1222,6 +1335,95 @@ function buildServer(
         }
       }
       return text(attachAnswer(result))
+    }
+  )
+  // ── PRDCT-4123, PRDCT-5678: which work a tab does, and a handover, on this
+  // server's own tools. The host applies the rule and writes the records;
+  // the words the rule or the host throws are the tool's error; each fact is
+  // told as the server's handler tells it. Any tab may assign or hand over
+  // any tab of this server. ──
+  server.registerTool(
+    'clave_set_work',
+    {
+      description: SET_WORK_DESCRIPTION,
+      inputSchema: {
+        sessionId: z
+          .string()
+          .optional()
+          .describe('The tab to assign: "mine" (the default) or any tab\'s session id'),
+        action: z
+          .enum(['assign', 'complete', 'leave'])
+          .optional()
+          .describe('assign (the default), complete, or leave'),
+        unit: z
+          .string()
+          .max(200)
+          .optional()
+          .describe("The unit's stable key; defaults to your own unit when you assign a tab to it"),
+        kind: z.enum(['wave', 'lane']).optional().describe('Required for a new unit'),
+        label: z
+          .string()
+          .max(80)
+          .optional()
+          .describe('The short label the sidebar entry shows; required for a new unit'),
+        wave: z.string().max(200).optional().describe("A lane's wave, by its unit key"),
+        waveLabel: z.string().max(80).optional().describe("The wave's label, for the breadcrumb"),
+        role: z
+          .enum(['coordinator', 'lead', 'verifier', 'worker'])
+          .optional()
+          .describe('Required to assign'),
+        task: z.string().max(80).optional().describe("A worker's bounded task"),
+        replace: z
+          .boolean()
+          .optional()
+          .describe('Take the role over from the tab that holds it now (explicit reconciliation)')
+      }
+    },
+    async (args) => {
+      const target = known(args.sessionId ?? 'mine')
+      const change = setWorkChange(args, recordOf(sessionId)?.work?.unit)
+      return text(workToolAnswer(target, changeWork(target, change)))
+    }
+  )
+  server.registerTool(
+    'clave_hand_over',
+    {
+      description: HAND_OVER_DESCRIPTION,
+      inputSchema: {
+        sessionId: z
+          .string()
+          .optional()
+          .describe(
+            'The tab that hands over, accepts or cancels: "mine" (the default) or any tab\'s session id'
+          ),
+        to: z.string().optional().describe("The successor's session id"),
+        accept: z.boolean().optional().describe('Take over the role handed to you'),
+        cancel: z.boolean().optional().describe('Withdraw your offer'),
+        replace: z
+          .boolean()
+          .optional()
+          .describe('With accept: take the role even if another tab holds it now')
+      }
+    },
+    async (args) => {
+      const subject = known(args.sessionId ?? 'mine')
+      const request = handOverRequest(args)
+      if (request.type !== 'offer')
+        return text(workToolAnswer(subject, changeWork(subject, handOverChange(request))))
+      const successor = known(request.to)
+      // A tab that works on no wave or lane hands over at once (PRDCT-5678):
+      // the fold, told, remembered and placed as an open with handover is.
+      if (!recordOf(subject)?.work) {
+        const plan = sessions.handOver(subject, successor, {})
+        const groupId = afterHandOver(subject, successor, plan)
+        return text({
+          sessionId: subject,
+          to: successor,
+          groupId,
+          handover: handoverAnswer(plan, parentOf(successor))
+        })
+      }
+      return text(workToolAnswer(subject, changeWork(subject, handOverChange(request, successor))))
     }
   )
   server.registerTool(
