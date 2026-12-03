@@ -10,6 +10,7 @@ import {
   type HandoverPlan,
   type HandoverRecord
 } from '@clave/contract/handover-rules'
+import { handoverLaunch } from '../sessions/handover-launch'
 import type { SessionRecord } from '../sessions/adapters/pty-backend'
 import type { PinnedBlueprint } from '../../shared/pinned-blueprint'
 import { moveLayoutItems, type MovePosition } from '@clave/contract/sidebar/ops'
@@ -1943,9 +1944,16 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
       })
       return info
     }
+    // The launch as the host reads it, off the same record (step 17).
     h.impl['sessions.previewHandOver'] = (from: string) => {
       try {
-        return handoverPreview(rules(), from)
+        return {
+          ...handoverPreview(rules(), from),
+          launch: handoverLaunch(
+            h.w.records[from],
+            h.w.sessions.find((s) => s.id === from)
+          )
+        }
       } catch (err) {
         return refused(err)
       }
@@ -2037,6 +2045,53 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     })
     expect(startOptions(other).model).toBeUndefined()
     expect(startOptions(other).launchProfileId).not.toBe('chat:codex:yolo')
+  })
+
+  it('starts the successor on the launch the preview read, the one the tab was RUNNING on', async () => {
+    // The host read it off the record: a Claude chat launched with the skip
+    // flag, which the person then left for plan, at an effort.
+    const h = handoverWorld()
+    const preview = h.impl['sessions.previewHandOver'] as (from: string) => object
+    h.impl['sessions.previewHandOver'] = (from: string) => ({
+      ...preview(from),
+      launch: {
+        cwd: '/lane',
+        mode: 'claude',
+        model: 'claude-opus-5-5',
+        dangerous: false,
+        permissionMode: 'plan',
+        effort: 'high'
+      }
+    })
+    await run(h, 'openSession', { handover: 'mine' })
+    expect(startOptions(h)).toMatchObject({
+      claudeMode: true,
+      codexMode: false,
+      model: 'claude-opus-5-5',
+      dangerousMode: false,
+      permissionMode: 'plan',
+      effort: 'high'
+    })
+  })
+
+  it('reads the launch off the record as the preview does, from a server that sends none', async () => {
+    // The Mac's own server released before the preview carried it: main
+    // reads the same record with the host's own function, so the successor
+    // starts the same.
+    const withLaunch = handoverWorld()
+    await run(withLaunch, 'openSession', { handover: 'mine' })
+    const without = handoverWorld()
+    const preview = without.impl['sessions.previewHandOver'] as (from: string) => {
+      launch?: unknown
+    }
+    without.impl['sessions.previewHandOver'] = (from: string) => {
+      const older = { ...preview(from) }
+      delete older.launch
+      return older
+    }
+    await run(without, 'openSession', { handover: 'mine' })
+    expect(startOptions(without)).toEqual(startOptions(withLaunch))
+    expect(startOptions(without)).toMatchObject({ codexMode: true, effort: 'high' })
   })
 
   it('refuses attachToParent, groupId, resume and the rule’s refusal, starting nothing', async () => {

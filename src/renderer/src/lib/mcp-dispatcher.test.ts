@@ -22,6 +22,7 @@ import { useLaunchProfileStore } from '../store/launch-profile-store'
 import type { LaunchProfile, LaunchProfilePreferences } from '../../../shared/agent-launch'
 import { nestRefusalMessage } from '../../../shared/nest-tools'
 import {
+  HANDOVER_LAUNCH_UNREAD,
   HANDOVER_DIFFERENT_MACHINES,
   HANDOVER_WITH_ATTACH,
   HANDOVER_WITH_GROUP,
@@ -2396,7 +2397,16 @@ describe('a handover on the window road (PRDCT-5678)', () => {
       openedBy: ownerOf(from) === LOCAL_SERVER_ID ? 'coord' : srv('coord'),
       workspaceId:
         ownerOf(from) === LOCAL_SERVER_ID ? 'ws2' : resourceKey('workspace', 'srv-1', 'ws'),
-      kind: 'fold'
+      kind: 'fold',
+      // The launch its machine read off its record (step 17).
+      launch: {
+        cwd: '/lane',
+        mode: 'codex',
+        model: 'gpt-6.1-sol',
+        profile: 'yolo',
+        dangerous: false,
+        style: 'quiet'
+      }
     }))
     sessionsChangeWork = vi.fn(async () => ({ changed: [], renamed: [], openers: [] }))
     useLaunchProfileStore.setState({ preferences: preferences({}), loaded: true })
@@ -2536,6 +2546,110 @@ describe('a handover on the window road (PRDCT-5678)', () => {
     })
     expect(fleetStart.mock.calls[0][2]).not.toHaveProperty('spawnedBy')
     expect(sessionsHandOver).toHaveBeenCalledExactlyOnceWith(srv('caller'), srv('next'), undefined)
+  })
+
+  describe('the launch the tab was RUNNING on, as its machine read it (step 17)', () => {
+    /** The window holds the launch: a Claude chat started with the skip
+     *  flag. Its record says the person left it for plan, at an effort. */
+    const running = {
+      cwd: '/lane',
+      mode: 'claude',
+      model: 'claude-opus-5-5',
+      dangerous: false,
+      permissionMode: 'plan',
+      effort: 'high'
+    }
+    const asLaunched = { codexMode: false, claudeMode: true, dangerousMode: true }
+    afterEach(() => {
+      useLaunchSettingsStore.setState({ interactionMode: DEFAULT_INTERACTION_MODE })
+    })
+    beforeEach(() => {
+      // A terminal opens: no chat profile to resolve on either machine.
+      useLaunchSettingsStore.setState({ interactionMode: 'terminal' })
+      useSessionStore.setState({
+        sessions: useSessionStore.getState().sessions.map((s) =>
+          s.id === 'caller' || s.id === srv('caller')
+            ? ({
+                ...s,
+                ...asLaunched,
+                model: 'claude-sonnet-5',
+                launchProfileId: undefined
+              } as never)
+            : s
+        )
+      })
+      const preview = sessionsPreviewHandOver.getMockImplementation()!
+      sessionsPreviewHandOver.mockImplementation(async (from: string) => ({
+        ...(await preview(from)),
+        launch: running
+      }))
+    })
+
+    it('opens a successor of a tab of this Mac in plan, not skipping permissions', async () => {
+      const answer = await dispatch('openSession', { handover: 'mine', callerSessionId: 'caller' })
+      expect(answer).toMatchObject({ ok: true, result: { sessionId: 'tab-1' } })
+      expect((answer.result as { warnings?: unknown }).warnings).toBeUndefined()
+      expect(spawned()).toMatchObject({
+        claudeMode: true,
+        codexMode: false,
+        model: 'claude-opus-5-5',
+        dangerousMode: false,
+        permissionMode: 'plan',
+        effort: 'high'
+      })
+    })
+
+    it('opens a successor of a tab of a connected server the same way', async () => {
+      const fleetStart = vi.fn(async (...call: [string, string, Record<string, unknown>?]) => ({
+        id: srv('next'),
+        cwd: call[1],
+        folderName: 'lane',
+        alive: true
+      }))
+      Object.assign(globals.window.electronAPI, {
+        fleetStart,
+        fleetSnapshot: vi.fn(async () => undefined),
+        resizeSession: vi.fn(async () => undefined),
+        fleetLaunchSettings: vi.fn(async () => ({
+          profiles: preferences({}),
+          claudeAccounts: [],
+          codexAccounts: []
+        }))
+      })
+      const answer = await dispatch('openSession', {
+        handover: srv('caller'),
+        callerSessionId: 'coord'
+      })
+      expect(answer).toMatchObject({ ok: true, result: { sessionId: srv('next') } })
+      expect(fleetStart.mock.calls[0][2]).toMatchObject({
+        claudeMode: true,
+        codexMode: false,
+        model: 'claude-opus-5-5',
+        dangerousMode: false,
+        permissionMode: 'plan',
+        effort: 'high'
+      })
+    })
+
+    it('falls back on what this window holds when the server sends no launch, and says so', async () => {
+      const preview = sessionsPreviewHandOver.getMockImplementation()!
+      sessionsPreviewHandOver.mockImplementation(async (from: string) => {
+        const older = { ...((await preview(from)) as Record<string, unknown>) }
+        delete older.launch
+        return older
+      })
+      const answer = await dispatch('openSession', { handover: 'mine', callerSessionId: 'caller' })
+      expect(answer).toMatchObject({
+        ok: true,
+        result: { sessionId: 'tab-1', warnings: [HANDOVER_LAUNCH_UNREAD] }
+      })
+      expect(spawned()).toMatchObject({
+        claudeMode: true,
+        model: 'claude-sonnet-5',
+        dangerousMode: true
+      })
+      expect(spawned().permissionMode).toBeUndefined()
+    })
   })
 
   it('refuses attachToParent, groupId and resume, and another machine, starting nothing', async () => {

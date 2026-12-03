@@ -180,7 +180,8 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
       under: null,
       openedBy: opener,
       workspaceId: null,
-      kind: 'fold'
+      kind: 'fold',
+      launch: { cwd, mode: 'terminal', dangerous: false }
     })
     const plan = host.handOver(holder, successor, {})
     expect(plan).toMatchObject({ kind: 'fold', name: NAME, changed: true })
@@ -208,6 +209,52 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     // gone: nothing is to be written, so no record is asked for.
     fs.rmSync(recordFile(successor))
     expect(host.handOver(holder, successor, {}).changed).toBe(false)
+  })
+
+  it('says in its preview the launch the tab was RUNNING on, read off its record', () => {
+    // Launched with the skip flag, then left for plan by the person; and a
+    // Codex chat at an effort. The launch is read here, once, for every road.
+    const planned = '44444444-4444-4444-8444-444444444444'
+    const effortful = '55555555-5555-4555-8555-555555555555'
+    writeRecordFile({
+      id: planned,
+      cwd,
+      folderName: 'p',
+      ...modes,
+      claudeMode: true,
+      dangerousMode: true,
+      permissionMode: 'plan',
+      model: 'claude-opus-5-5',
+      launchProfileId: 'chat:claude:yolo',
+      writingStyle: 'quiet',
+      displayName: NAME,
+      userRenamed: true
+    })
+    writeRecordFile({
+      id: effortful,
+      cwd,
+      folderName: 'e',
+      ...modes,
+      codexMode: true,
+      model: 'gpt-6.1-sol',
+      effort: 'high'
+    })
+    expect(host.previewHandOver(planned).launch).toEqual({
+      cwd,
+      mode: 'claude',
+      model: 'claude-opus-5-5',
+      profile: 'chat:claude:yolo',
+      dangerous: false,
+      permissionMode: 'plan',
+      style: 'quiet'
+    })
+    expect(host.previewHandOver(effortful).launch).toEqual({
+      cwd,
+      mode: 'codex',
+      model: 'gpt-6.1-sol',
+      dangerous: false,
+      effort: 'high'
+    })
   })
 
   it('writes a role’s transfer on the records, the work first', async () => {

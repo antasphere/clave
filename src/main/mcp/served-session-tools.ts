@@ -20,9 +20,9 @@ import {
   type InheritableOpenArgs,
   handoverAnswer,
   handoverOpenRefusal,
-  handoverSource,
   inheritedOpenArgs
 } from '../../shared/handover-tools'
+import { handoverLaunch } from '../sessions/handover-launch'
 import { handOver, placeHandover, previewHandOver } from './served-handover'
 import { pickAccount } from '../../shared/account-pool'
 import { launchModeFields } from '../../shared/runtime-choices'
@@ -469,8 +469,10 @@ async function successorOf(
   })
   if (refused) throw new Error(refused)
   const preview = await previewHandOver(ctx, fromSession.id)
-  const record = ctx.shell.record(fromSession.id)
-  const source = handoverSource(record ?? { cwd: fromSession.cwd }, modeOfSession(ctx, fromSession))
+  // Its launch as the preview read it off the record, the one every road
+  // starts a successor on. A server of this Mac released before it sends
+  // none: main reads the same record with the host's own function.
+  const source = preview.launch ?? handoverLaunch(ctx.shell.record(fromSession.id), fromSession)
   // Its workspace as the rule reads it: a record with none reads as its
   // folder's, and none stays none (never the caller's side).
   const workspaceId = preview.workspaceId ?? undefined

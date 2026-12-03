@@ -110,7 +110,6 @@ import {
   SET_WORK_DESCRIPTION,
   handoverAnswer,
   handoverOpenRefusal,
-  handoverSource,
   inheritedOpenArgs,
   successorRows
 } from '../../shared/handover-tools'
@@ -387,16 +386,6 @@ function buildServer(
       : 'terminal'
   }
   // ── PRDCT-5678: a handover on this server's own tools ──
-  /** The predecessor's launch, as its record says it, for a successor to
-   *  inherit; a tab with no record gives its folder. */
-  const sourceOf = (id: string): ReturnType<typeof handoverSource> => {
-    const session = sessions.get(id)
-    const record = recordOf(id)
-    return handoverSource(
-      record ?? { cwd: session?.cwd ?? '' },
-      recordModeOf(record as ServedRecord | undefined, session?.provider ?? '')
-    )
-  }
   /**
    * What follows a handover the host wrote: the windows told what the
    * server's `HandOverSession` would tell them, in its order (these tools call
@@ -957,7 +946,8 @@ function buildServer(
       // call. Everything that can refuse refuses before anything starts: the
       // tab it takes over from, the arguments that rule a successor out, the
       // rule on that tab's side. Then the successor runs on that tab's launch
-      // where the call says nothing (never its connection). ──
+      // where the call says nothing (never its connection), the one the
+      // preview read off its record for every road. ──
       const handoverFrom = args.handover !== undefined ? known(args.handover) : undefined
       const preview =
         handoverFrom !== undefined
@@ -967,8 +957,8 @@ function buildServer(
               return sessions.previewHandOver(handoverFrom)
             })()
           : undefined
-      if (handoverFrom !== undefined)
-        args = inheritedOpenArgs(args, sourceOf(handoverFrom), profileFamily) as typeof args
+      if (preview !== undefined)
+        args = inheritedOpenArgs(args, preview.launch, profileFamily) as typeof args
       const mode = args.mode ?? 'claude'
       const resume = args.resume?.trim()
       if (resume !== undefined) {

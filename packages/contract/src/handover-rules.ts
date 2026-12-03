@@ -70,6 +70,26 @@ export interface HandoverPreview {
    *  a record with none reads as its folder's), null for none. */
   workspaceId: string | null
   kind: HandoverKind
+  /** The launch the successor inherits where the open says nothing, read off
+   *  `from`'s record on the machine that keeps it, once for every road
+   *  (PRDCT-5678): the model, the skip flag, the permission mode and the
+   *  effort it was RUNNING on, not the ones it was launched with. Absent from
+   *  a server released before it. */
+  launch?: HandoverLaunch
+}
+
+/** A predecessor's launch as its record says it. `mode` is the record's
+ *  harness (`claude-agents` included); `profile` and `style` that machine's
+ *  own launch profile and writing style. */
+export interface HandoverLaunch {
+  cwd: string
+  mode: string
+  model?: string | undefined
+  profile?: string | undefined
+  dangerous?: boolean | undefined
+  permissionMode?: string | undefined
+  effort?: string | undefined
+  style?: string | undefined
 }
 
 /** What a handover does, each list only what differs from the records. */

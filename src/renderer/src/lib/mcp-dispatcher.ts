@@ -77,6 +77,7 @@ import { nestedUnder, withNested } from '@clave/contract/nest-rules'
 import type { HandoverPlan } from '@clave/contract/handover-rules'
 import {
   HANDOVER_DIFFERENT_MACHINES,
+  HANDOVER_LAUNCH_UNREAD,
   handoverAnswer,
   handoverNotMade,
   handoverOpenRefusal,
@@ -894,16 +895,23 @@ async function openSuccessor(payload: OpenSessionPayload): Promise<unknown> {
     throw new Error(HANDOVER_DIFFERENT_MACHINES)
   const preview = await handoverApi.preview(from.id)
   const families = await launchFamiliesOf(machine)
-  const source = handoverSource(
-    {
-      cwd: from.cwd,
-      model: from.model,
-      dangerousMode: from.dangerousMode,
-      launchProfileId: from.launchProfileId,
-      writingStyle: from.writingStyle
-    },
-    sessionMode(from)
-  )
+  // Its launch as its machine read it off the record: what it was RUNNING
+  // on, never this window's copy of what it was launched with. A server
+  // released before the preview carried it sends none: then this window's
+  // copy, said in the answer, since the permission mode and the effort are
+  // not in it.
+  const source =
+    preview.launch ??
+    handoverSource(
+      {
+        cwd: from.cwd,
+        model: from.model,
+        dangerousMode: from.dangerousMode,
+        launchProfileId: from.launchProfileId,
+        writingStyle: from.writingStyle
+      },
+      sessionMode(from)
+    )
   const args = withOpenChat(
     inheritedOpenArgs(payload as OpenSessionPayload & InheritableOpenArgs, source, families),
     useLaunchSettingsStore.getState().interactionMode,
@@ -918,7 +926,10 @@ async function openSuccessor(payload: OpenSessionPayload): Promise<unknown> {
     openedBy: preview.openedBy ?? undefined
   })) as { sessionId: string; groupId: string | null; warnings?: string[] }
   const { warnings: openWarnings, ...answer } = opened
-  const warnings = [...(openWarnings ?? [])]
+  const warnings = [
+    ...(preview.launch === undefined ? [HANDOVER_LAUNCH_UNREAD] : []),
+    ...(openWarnings ?? [])
+  ]
   let plan: HandoverPlan
   try {
     plan = await handoverApi.handOver(from.id, opened.sessionId, name)

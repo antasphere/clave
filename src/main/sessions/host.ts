@@ -57,6 +57,7 @@ import {
   writeTerminal
 } from './lifecycle'
 import { type SessionRecordsSource, sessionRecords } from './records'
+import { handoverLaunch } from './handover-launch'
 
 type SessionEvent = Extract<SessionStream, { kind: 'event' }>['event']
 
@@ -451,8 +452,12 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
     // than none. Then the plan is written in its order: the work first, as
     // `changeWork` writes it, the names, the nest links (the successor's,
     // the children's, the holder's), the openers. A plan already made writes
-    // nothing.
-    previewHandOver: (from) => handoverPreview(handoverRecords(), from),
+    // nothing. The preview carries the launch `from` was running on, read
+    // here off its record once for every road (`handover-launch.ts`).
+    previewHandOver: (from) => ({
+      ...handoverPreview(handoverRecords(), from),
+      launch: handoverLaunch(ptyManager.getSessionRecord(from) ?? undefined, manager.get(from))
+    }),
     handOver: (from, to, options) => {
       const plan = handoverPlan(handoverRecords(), from, to, options, Date.now())
       if (!plan.changed) return plan

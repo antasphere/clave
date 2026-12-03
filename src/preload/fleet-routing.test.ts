@@ -139,7 +139,8 @@ vi.mock('@clave/client/node', () => ({
               under: 'lead',
               openedBy: 'coord',
               workspaceId: 'ws-1',
-              kind: 'fold'
+              kind: 'fold',
+              launch: { cwd: '/srv/lane', mode: 'claude', profile: 'yolo', style: 'quiet' }
             }
           }
         },
@@ -550,7 +551,9 @@ describe('desktop owner routing', () => {
       under: k('lead'),
       openedBy: k('coord'),
       workspaceId: resourceKey('workspace', 'b', 'ws-1'),
-      kind: 'fold'
+      kind: 'fold',
+      // A profile id and a style are that machine's own: no key.
+      launch: { cwd: '/srv/lane', mode: 'claude', profile: 'yolo', style: 'quiet' }
     })
     expect(
       mocks.calls.filter((c) => c.method === 'handOver' || c.method === 'previewHandOver')
