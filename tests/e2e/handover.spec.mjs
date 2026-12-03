@@ -38,6 +38,10 @@
  *    in the sidebar carries the chain the same way, and holds across a
  *    restart; a /clear detected in the holder (its name reset to its
  *    folder's) carries the chain too, and the next handover numbers once.
+ *    A tab whose agent ended is handed over like any other (an open with
+ *    handover, clave_hand_over to a running tab); a tab whose tmux session
+ *    was lost at a restart is in no list, and a handover to it is refused by
+ *    the lookup, no record changed.
  *
  * Every road refuses `handover` with `workspace`, and a server's own tools
  * refuse an id none of its tabs has, in the rule's words, starting no tab.
@@ -2726,6 +2730,117 @@ export async function run(t) {
         )
       }
 
+      // A tab whose agent ended (its process gone, its row and record kept)
+      // is handed over like any other: the app still holds it.
+      {
+        const listedWith = async (ids) =>
+          (await until(async () => {
+            const l = await listedBy(o)
+            return ids.every((id) => l[id]) ? l : null
+          })) ?? (await listedBy(o))
+        const ended = async (name) => {
+          const id = await openTab(app, ROOT5, name)
+          await win.evaluate((id) => window.electronAPI.writeSession(id, 'quit\n'), id)
+          const stopped = await until(async () =>
+            ((await callMcp(app, 'list', {}))?.sessions ?? []).find((s) => s.id === id)?.alive ===
+            false
+              ? true
+              : null
+          )
+          t.check(`an ended tab: "${name}" is stopped, its tab kept`, stopped === true)
+          return id
+        }
+        const NAME = 'Lane · Archive'
+        const D = await ended(NAME)
+        const rpc = await o.call('clave_open_session', { handover: D })
+        const answer = toolPayload(rpc)
+        const S = answer?.sessionId ?? null
+        t.check(
+          'an ended tab: an open with handover of it answers a successor',
+          !toolErrored(rpc) && !!S,
+          {
+            got: answer ?? errorText(rpc)
+          }
+        )
+        const h = answer?.handover ?? {}
+        eq(
+          'an ended tab: the answer says the fold, the ended tab nested and both names given',
+          {
+            kind: h.kind,
+            changed: h.changed,
+            nested: (h.nested ?? []).includes(D),
+            renamed: h.renamed
+          },
+          {
+            kind: 'fold',
+            changed: true,
+            nested: true,
+            renamed: [
+              { sessionId: D, name: `(1/2) ${NAME}` },
+              { sessionId: S, name: NAME }
+            ]
+          },
+          { got: answer }
+        )
+        const l = await listedWith([D, S])
+        eq(
+          'an ended tab: the successor bears its name, it reads (1/2) on its record and in clave_list, nested under the successor',
+          {
+            records: [record(S)?.displayName ?? null, record(D)?.displayName ?? null],
+            listed: [l[S]?.name ?? null, l[D]?.name ?? null],
+            nestedUnder: l[D]?.nestedUnder ?? null
+          },
+          {
+            records: [NAME, `(1/2) ${NAME}`],
+            listed: [NAME, `(1/2) ${NAME}`],
+            nestedUnder: S
+          }
+        )
+        const nest = await nestShown(S, 1)
+        eq(
+          'an ended tab: and in the window, inside the successor’s nest',
+          [nest, await nestedName(S, D)],
+          [true, `(1/2) ${NAME}`]
+        )
+        eq(
+          'an ended tab: the successor runs in its folder, on its harness',
+          [l[S]?.cwd, l[S]?.mode, l[S]?.launchProfileId ?? null],
+          [l[D]?.cwd, l[D]?.mode, l[D]?.launchProfileId ?? null]
+        )
+        // clave_hand_over from another ended tab to a running one.
+        const NAME2 = 'Lane · Backups'
+        const D2 = await ended(NAME2)
+        const T = await openTab(app, ROOT5, 'Backups · next')
+        const done = await o.call('clave_hand_over', { sessionId: D2, to: T })
+        eq(
+          'an ended tab handed over to a running one: changed: true, the ended tab nested',
+          [
+            toolPayload(done)?.handover?.changed ?? null,
+            (toolPayload(done)?.handover?.nested ?? []).includes(D2)
+          ],
+          [true, true],
+          { got: toolPayload(done) ?? errorText(done) }
+        )
+        const l2 = await listedWith([D2, T])
+        eq(
+          'and the names and the nest follow, on the records and in clave_list',
+          {
+            records: [record(T)?.displayName ?? null, record(D2)?.displayName ?? null],
+            listed: [l2[T]?.name ?? null, l2[D2]?.name ?? null],
+            nestedUnder: l2[D2]?.nestedUnder ?? null
+          },
+          {
+            records: [NAME2, `(1/2) ${NAME2}`],
+            listed: [NAME2, `(1/2) ${NAME2}`],
+            nestedUnder: T
+          }
+        )
+        const nest2 = await nestShown(T, 1)
+        eq('and in the window', [nest2, await nestedName(T, D2)], [true, `(1/2) ${NAME2}`])
+      }
+      // A running tab kept across the restart below that loses its process.
+      const lost = await openTab(app, ROOT5, 'Lane · Snapshots')
+
       // A restart keeps the names a person's rename carried, in the window
       // and in clave_list (the way Part 1 restarts the app).
       {
@@ -2768,6 +2883,46 @@ export async function run(t) {
           !!back,
           { expected: want, got: await facts().catch((e) => String(e)) }
         )
+      }
+
+      // A restart that lost the tmux sessions: what the app does with a tab
+      // whose process is gone at its start.
+      {
+        await app.close()
+        killLeakedE2eTmux()
+        const again = await launchApp(DIR5, { env, settleMs: 1500 })
+        app = again.app
+        win = again.win
+        await win.waitForTimeout(3000)
+        const state = JSON.parse(readFileSync(path.join(DIR5, 'mcp-server.json'), 'utf8'))
+        const person = mcpClient(mcpEndpoint(DIR5), state.token)
+        await person.init()
+        const inWindow = ((await callMcp(app, 'list', {}))?.sessions ?? []).find(
+          (s) => s.id === lost
+        )
+        const l = await listedBy(person)
+        // Measured: the tab is left in neither list, its record kept.
+        eq(
+          'a tab whose tmux session was lost at a restart: in neither the window nor clave_list, its record kept',
+          {
+            window: !!inWindow,
+            listed: !!l[lost],
+            record: record(lost)?.displayName ?? null
+          },
+          { window: false, listed: false, record: 'Lane · Snapshots' }
+        )
+        // A running agent tab names it as the successor.
+        const c = await agentOf(await openAgent(person, 'Snapshots · caller'))
+        const fresh = await openTab(app, ROOT5, 'Snapshots · next')
+        const files = () => [lost, fresh].map((id) => JSON.stringify(record(id) ?? null))
+        const was = files()
+        const rpc = await c.call('clave_hand_over', { sessionId: fresh, to: lost })
+        console.log(
+          `        clave_hand_over to it answers: ${JSON.stringify(toolErrored(rpc) ? { error: errorText(rpc) } : toolPayload(rpc))}`
+        )
+        // The lookup refuses it before the host: no tab has that id any more.
+        refused('a handover to it is refused by the lookup', rpc, `No session with id "${lost}"`)
+        eq('and no record changed', files(), was)
       }
     } finally {
       await app.close().catch(() => {})
