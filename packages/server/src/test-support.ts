@@ -247,9 +247,11 @@ export class FakeSource implements SessionHostService {
     // name is written, as the app's host reads it.
     const chain = chainRenames(this.handoverRecords(), id, session.title, next.title)
     this.sessions.set(id, next)
+    this.renamedByHand.add(id)
     for (const r of chain) {
       const renamed = this.sessions.get(r.id)
       if (renamed) this.sessions.set(r.id, { ...renamed, title: r.name })
+      this.renamedByHand.add(r.id)
     }
     return { session: next, chain }
   }
@@ -259,21 +261,32 @@ export class FakeSource implements SessionHostService {
   }
   // ── Wave 6, lane A: what the window keeps on a record ──
   readonly kept: Array<{ id: string; fields: SessionRecordFields }> = []
+  /** The sessions whose name a rename gave (`userRenamed` on the record):
+   *  an automatic title over one of them is dropped, as the record drops it. */
+  readonly renamedByHand = new Set<string>()
   keepOnRecord = (
     id: string,
     fields: SessionRecordFields
   ): ReadonlyArray<{ id: string; name: string }> => {
     this.kept.push({ id, fields })
-    // A person's rename carries the chain, as the app's host carries it
-    // (PRDCT-5678); an automatic title carries nothing.
+    // A name write that changes the name the tab shows carries the chain,
+    // whatever `userRenamed` says, as the app's host carries it (PRDCT-5678):
+    // a person's rename, the reset a `/clear` makes (the folder's name back),
+    // an automatic title the record keeps. A title the record drops carries
+    // nothing.
     const session = this.sessions.get(id)
-    if (!session || !fields.name?.userRenamed) return []
-    const after = fields.name.displayName?.trim() || session.title
+    if (!session || !fields.name) return []
+    const incoming = fields.name.displayName?.trim() || null
+    if (incoming !== null && !fields.name.userRenamed && this.renamedByHand.has(id)) return []
+    if (fields.name.userRenamed) this.renamedByHand.add(id)
+    else this.renamedByHand.delete(id)
+    const after = incoming ?? (session.cwd.split('/').pop() || session.cwd)
     const chain = chainRenames(this.handoverRecords(), id, session.title, after)
     this.sessions.set(id, { ...session, title: after })
     for (const r of chain) {
       const renamed = this.sessions.get(r.id)
       if (renamed) this.sessions.set(r.id, { ...renamed, title: r.name })
+      this.renamedByHand.add(r.id)
     }
     return chain
   }
@@ -302,6 +315,7 @@ export class FakeSource implements SessionHostService {
     for (const r of renamed) {
       const session = this.sessions.get(r.id)
       if (session) this.sessions.set(r.id, { ...session, title: r.name })
+      this.renamedByHand.add(r.id)
     }
     // The openers an accepted handover re-points (PRDCT-5678), after the names.
     const takeover = takeoverOf(updates, id, change)
@@ -365,6 +379,7 @@ export class FakeSource implements SessionHostService {
     for (const r of plan.renamed) {
       const session = this.sessions.get(r.id)
       if (session) this.sessions.set(r.id, { ...session, title: r.name })
+      this.renamedByHand.add(r.id)
     }
     for (const n of plan.nested) {
       if (n.under) this.nested.set(n.id, n.under)

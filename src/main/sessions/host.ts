@@ -365,14 +365,21 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
     },
     // ── Wave 6, lane A: the window's name and page, on the record only ──
     keepOnRecord: (id, { name, page, claudeSessionId, workspaceId, window }) => {
-      // A person's rename (`userRenamed` true) carries the chain, as `rename`
-      // does (PRDCT-5678): the name the tab showed is read before the write,
-      // the one it shows after it (its display name, else its folder's), and
-      // the sessions numbered under the old one are renamed under the new.
-      // An automatic title is no rename and carries nothing.
+      // A name write that changes the name the tab shows carries the chain,
+      // as `rename` does, whatever `userRenamed` says (PRDCT-5678): a
+      // person's rename, the reset a `/clear` makes (the folder's name back)
+      // and an automatic title the record keeps. The name the tab shows is
+      // read before the write and after it (its display name, else its live
+      // title), and the sessions numbered under the old one are renamed
+      // under the new. A title the record drops (an automatic title over a
+      // name a rename gave) changes nothing, so it carries nothing. Every
+      // record is read only when the incoming name differs from the one the
+      // tab's record holds: the same name again, the common case, reads none.
       let chain: { id: string; name: string }[] = []
       if (name) {
-        const records = name.userRenamed ? handoverRecords() : []
+        const held = ptyManager.getSessionRecord(id)?.displayName?.trim() || null
+        const incoming = name.displayName?.trim() || null
+        const records = incoming !== held ? handoverRecords() : []
         const before = records.find((r) => r.id === id)?.name
         const written = ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
         if (written && before !== undefined) {

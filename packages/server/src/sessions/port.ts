@@ -115,10 +115,13 @@ export interface SessionHostService extends SessionStreamSource {
   readonly setPage: (id: string, page: SessionPage | null) => void
   /** Wave 6, lane A: what the window keeps on the tab's record, written
    *  when it has one; a field left out is left as it is. Nothing is
-   *  published for the tab itself. A name with `userRenamed` true is a
-   *  person's rename, and carries the chain as `rename` does (PRDCT-5678):
-   *  the answer is the chain written, which the server tells; empty for an
-   *  automatic title or a name that did not change. */
+   *  published for the tab itself. A name write that changes the name the
+   *  tab shows carries the chain as `rename` does, whatever `userRenamed`
+   *  says (PRDCT-5678): a person's rename, the reset a `/clear` makes, an
+   *  automatic title the record keeps. The answer is the chain written,
+   *  which the server tells; empty for a title the record drops (an
+   *  automatic title over a name a rename gave) or a name that did not
+   *  change. */
   readonly keepOnRecord: (
     id: string,
     fields: SessionRecordFields

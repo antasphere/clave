@@ -317,12 +317,13 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(host.rename(successor, 'Lane · Ledger').chain).toEqual([])
   })
 
-  it('a person’s rename kept on the record carries the chain; an automatic title or the same name carries nothing', async () => {
+  it('a person’s rename kept on the record carries the chain; an automatic title over a name a rename gave is dropped, and it or the same name carries nothing', async () => {
     const holder = await spawn()
     ptyManager.setSessionDisplayName(holder, NAME, true)
     const successor = await spawn()
     host.handOver(holder, successor, {})
-    // An automatic title over the successor: no rename, nothing carried.
+    // An automatic title over the successor, whose name the handover gave:
+    // the record drops it, so the name shown is unchanged and nothing carried.
     expect(
       host.keepOnRecord(successor, { name: { displayName: 'Auto title', userRenamed: false } })
     ).toEqual([])
@@ -340,6 +341,76 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(
       host.keepOnRecord(successor, { name: { displayName: 'Lane · Ledger', userRenamed: true } })
     ).toEqual([])
+  })
+
+  it('the reset a /clear makes carries the chain under the folder’s name, and the next handover numbers on', async () => {
+    const folder = path.basename(cwd)
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    // The window resets the successor's name: no name, no longer renamed.
+    expect(
+      host.keepOnRecord(successor, { name: { displayName: null, userRenamed: false } })
+    ).toEqual([{ id: holder, name: `(1/2) ${folder}` }])
+    expect(sessionManager.get(successor)?.title).toBe(folder)
+    expect(readRecord(holder)).toMatchObject({ displayName: `(1/2) ${folder}`, userRenamed: true })
+    // The next handover counts both earlier sessions under that name.
+    const next = await spawn()
+    host.handOver(successor, next, {})
+    expect(readRecord(holder).displayName).toBe(`(1/3) ${folder}`)
+    expect(readRecord(successor).displayName).toBe(`(2/3) ${folder}`)
+    expect(sessionManager.get(next)?.title).toBe(folder)
+  })
+
+  it('an automatic title the record drops carries nothing', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    expect(
+      host.keepOnRecord(successor, {
+        name: { displayName: 'An automatic title', userRenamed: false }
+      })
+    ).toEqual([])
+    expect(readRecord(successor).displayName).toBe(NAME)
+    expect(sessionManager.get(successor)?.title).toBe(NAME)
+    expect(readRecord(holder).displayName).toBe(`(1/2) ${NAME}`)
+  })
+
+  it('an automatic title the record keeps carries the chain', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    host.keepOnRecord(successor, { name: { displayName: null, userRenamed: false } })
+    expect(
+      host.keepOnRecord(successor, {
+        name: { displayName: 'An automatic title', userRenamed: false }
+      })
+    ).toEqual([{ id: holder, name: '(1/2) An automatic title' }])
+    expect(readRecord(successor).displayName).toBe('An automatic title')
+    expect(readRecord(holder).displayName).toBe('(1/2) An automatic title')
+  })
+
+  it('the same name again reads no records and carries nothing', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    host.keepOnRecord(successor, { name: { displayName: 'Lane · Ledger', userRenamed: true } })
+    const reads = vi.spyOn(ptyManager, 'listHandoverRecords')
+    try {
+      expect(
+        host.keepOnRecord(successor, {
+          name: { displayName: ' Lane · Ledger ', userRenamed: true }
+        })
+      ).toEqual([])
+      expect(reads).not.toHaveBeenCalled()
+    } finally {
+      reads.mockRestore()
+    }
+    expect(readRecord(holder).displayName).toBe('(1/2) Lane · Ledger')
   })
 
   it('answers only what the records hold: a child of the holder it cannot write is in no list and no event', async () => {
