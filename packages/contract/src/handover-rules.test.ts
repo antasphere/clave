@@ -247,6 +247,32 @@ describe('a fold: the successor takes the name, the earlier sessions are numbere
     })
   })
 
+  it('counts no hidden session in the chain, even one numbered under the holder’s name', () => {
+    // A session that is no tab of the sidebar (a page's server) is not part
+    // of a chain: not counted, not renamed, not moved under the successor.
+    const all = [
+      tab(ID.page, `(1/2) ${NAME}`, { under: ID.from, hidden: true }),
+      tab(ID.from, NAME),
+      tab(ID.to, 'New tab')
+    ]
+    expect(handoverPlan(all, ID.from, ID.to, {}, NOW)).toEqual({
+      from: ID.from,
+      to: ID.to,
+      kind: 'fold',
+      name: NAME,
+      changed: true,
+      renamed: [
+        { id: ID.from, name: `(1/2) ${NAME}` },
+        { id: ID.to, name: NAME }
+      ],
+      nested: [{ id: ID.from, under: ID.to }],
+      openers: [],
+      work: [],
+      fold: [ID.from],
+      placeSuccessor: 'before'
+    })
+  })
+
   it('gives the successor the place of a holder nested under another tab', () => {
     const all = [
       tab(ID.wave, 'Wave · Billing'),
