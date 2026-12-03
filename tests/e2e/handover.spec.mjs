@@ -295,7 +295,8 @@ export async function run(t) {
           (toolPayload(await o.call('clave_list', {}))?.sessions ?? []).map((s) => [s.id, s])
         )
       /** clave_list once it lists these tabs: it joins a tab a moment after
-       *  its open answers (on a separate server, up to two seconds). */
+       *  its open answers (on a separate server, some tens of milliseconds:
+       *  measured at 0 to 80 ms, on the base too). */
       const listedWith = async (ids) =>
         (await until(async () => {
           const l = await listed()
@@ -368,7 +369,8 @@ export async function run(t) {
 
       // ── The fold ──
       // The window's list joins a tab a moment after its open answers (on a
-      // separate server, up to two seconds): count once it holds them all.
+      // separate server, some tens of milliseconds): count once it holds them
+      // all.
       {
         const known = [O, notes, X, verifier, helper, sibling, worker]
         const held = await until(async () => {
