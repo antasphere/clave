@@ -736,6 +736,11 @@ async function main(): Promise<void> {
   // entry publishes them.
   setServerEventPublisher((event) => server.publish(event))
   const stopStates = publishSessionStates(sessionManager, (event) => server.publish(event))
+  // PRDCT-5678: the agent tools' memory of the opens follows the server's
+  // word, whoever made the handover (a desktop's road, a lane entry's menu).
+  const stopOpeners = server.subscribe((event) => {
+    if (event._tag === 'session.opener_changed') mcp?.followOpener(event.id, event.openedBy)
+  })
   // ── The mobile wave, lane B: an identified message passing is the ledger's evidence ──
   const stopWrites = observeSessionWrites(
     sessionManager,
@@ -848,6 +853,7 @@ async function main(): Promise<void> {
     owned?.close()
     selfUpgrade?.close()
     stopStates()
+    stopOpeners()
     stopWrites()
     stopAgentStateWatching()
     stopLimits()

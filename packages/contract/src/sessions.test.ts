@@ -12,11 +12,15 @@ import {
 } from '../../../src/shared/session-model'
 import {
   Attachments,
+  ChangeSessionWork,
   ClientMessageId,
   RestartSession,
   RestartRequestId,
   GetSessionHistory,
   GetSessionWriteStatus,
+  HandOverSession,
+  HandoverPlan,
+  PreviewHandOver,
   Session,
   SessionControl,
   SessionEvent,
@@ -30,6 +34,8 @@ import {
 } from './sessions'
 import { CapabilityUnavailable } from './errors'
 import { ServerEvent } from './events'
+import { handoverPlan, handoverPreview } from './handover-rules'
+import type { WorkAssignment } from './work-rules'
 
 /** A whole valid work assignment (PRDCT-4123), as a record keeps it. */
 const work = {
@@ -149,6 +155,24 @@ const rejectedInputs: unknown[] = [
   { type: 'nope' }
 ]
 const events: unknown[] = [
+  // PRDCT-5397: the calls the turn waits on, told at a subscribe.
+  {
+    type: 'open_calls',
+    now: 5,
+    calls: [
+      {
+        id: 'call-1',
+        name: 'Agent',
+        input: { subagent_type: 'Explore', description: 'Read the tests' },
+        startedAt: 1,
+        lastActiveAt: 2,
+        toolCount: 3,
+        contextUsed: null,
+        model: null
+      }
+    ]
+  },
+  { type: 'open_calls', now: 5, calls: [] },
   { type: 'user_message', text: 'once', clientMessageId: 'phone-7f3a9c2e' },
   { type: 'assistant_text', delta: 'hi', final: false },
   { type: 'tool_call', id: 't', name: 'Read', input: { path: 'x' }, parent: 'p' },
@@ -232,6 +256,20 @@ describe('the ported session model agrees with the zod one', () => {
     expect(Either.isRight(decode(Session, { ...session, id: '' }))).toBe(false)
     expect(ZodSession.safeParse({ ...session, id: '' }).success).toBe(false)
   })
+  // PRDCT-5397: a field one copy does not name is dropped there in silence,
+  // the zod one at every `SessionSchema.parse` of the manager.
+  it('both keep every field of the calls a turn waits on', () => {
+    const told = events.find(
+      (event) => (event as { type: string; calls?: unknown[] }).type === 'open_calls'
+    )
+    expect(ZodSessionEvent.parse(told)).toEqual(told)
+    expect(decode(SessionEvent, told)).toEqual(Either.right(told))
+  })
+  it('both keep when a turn last ended', () => {
+    const ended = { ...session, turnEndedAt: 1_764_400_000_000 }
+    expect(ZodSession.parse(ended).turnEndedAt).toBe(1_764_400_000_000)
+    expect(decode(Session, ended)).toEqual(Either.right(ended))
+  })
   it.each(inputs.map((input) => [JSON.stringify(input), input]))('accepts input %s', (_, input) => {
     expect(ZodSessionInput.safeParse(input).success).toBe(true)
     expect(decode(SessionInput, input)).toEqual(Either.right(input))
@@ -289,7 +327,8 @@ describe('the ported session model agrees with the zod one', () => {
       'permission_mode',
       'background_tasks',
       'provider_event',
-      'waiting_messages'
+      'waiting_messages',
+      'open_calls'
     ]
     const literals = (union: { members: readonly unknown[] }): string[] =>
       union.members.map(
@@ -610,7 +649,9 @@ describe('the sessions’ server events', () => {
     { _tag: 'session.work_changed', id: 's1', work },
     { _tag: 'session.work_changed', id: 's1', work: null },
     { _tag: 'session.nested', id: 's1', under: 's2' },
-    { _tag: 'session.nested', id: 's1', under: null }
+    { _tag: 'session.nested', id: 's1', under: null },
+    { _tag: 'session.opener_changed', id: 's1', openedBy: 's2' },
+    { _tag: 'session.opener_changed', id: 's1', openedBy: null }
   ]
   it.each(events.map((event) => [JSON.stringify(event), event]))('decodes %s', (_, event) => {
     expect(decode(ServerEvent, event)).toEqual(Either.right(event))
@@ -632,6 +673,81 @@ describe('the sessions’ server events', () => {
     const event = { _tag: 'session.limit_cleared', id: 's1' }
     expect(Schema.decodeUnknownSync(ServerEvent)(event)).toEqual(event)
     expect(Either.isLeft(decode(ServerEvent, { _tag: 'session.limit_cleared' }))).toBe(true)
+  })
+})
+
+describe('a handover on the wire (PRDCT-5678)', () => {
+  const a = '00000000-0000-4000-8000-000000000001'
+  const b = '00000000-0000-4000-8000-000000000002'
+  it('carries the rule’s plan whole, a fold and a role alike', () => {
+    const fold = handoverPlan(
+      [
+        { id: a, name: 'Lane · Invoice export', openedBy: b },
+        { id: b, name: 'New tab' }
+      ],
+      a,
+      b,
+      {},
+      5
+    )
+    const role = handoverPlan(
+      [
+        {
+          id: a,
+          name: 'Lane · Invoice export',
+          work: { ...work, standing: 'current' } as WorkAssignment
+        },
+        { id: b, name: 'New tab' }
+      ],
+      a,
+      b,
+      { name: 'Lane · CSV export' },
+      5
+    )
+    for (const plan of [fold, role]) {
+      expect(plan.changed).toBe(true)
+      const decoded = Schema.decodeUnknownSync(HandoverPlan)(plan)
+      expect(decoded).toEqual(plan)
+      expect(Schema.encodeSync(HandoverPlan)(decoded)).toEqual(plan)
+      expect(Schema.decodeUnknownSync(HandOverSession.success)(plan)).toEqual(plan)
+    }
+  })
+  it('takes a name or none, and refuses a payload without both tabs', () => {
+    const payload = Schema.decodeUnknownEither(HandOverSession.payload)
+    expect(payload({ from: a, to: b })).toEqual(Either.right({ from: a, to: b }))
+    expect(payload({ from: a, to: b, name: 'Lane' })).toEqual(
+      Either.right({ from: a, to: b, name: 'Lane' })
+    )
+    expect(Either.isLeft(payload({ from: a }))).toBe(true)
+    expect(Schema.decodeUnknownSync(PreviewHandOver.payload)({ from: a })).toEqual({ from: a })
+    expect(
+      Schema.decodeUnknownSync(PreviewHandOver.success)(
+        handoverPreview(
+          [
+            { id: a, name: 'Lane', under: b },
+            { id: b, name: 'x' }
+          ],
+          a
+        )
+      )
+    ).toEqual({ name: 'Lane', under: b, openedBy: null, workspaceId: null, kind: 'fold' })
+  })
+  it('reads the openers of a change of work, none from a server that sends none', () => {
+    const success = Schema.decodeUnknownSync(ChangeSessionWork.success)
+    expect(success({ changed: [], renamed: [] })).toEqual({
+      changed: [],
+      renamed: [],
+      openers: []
+    })
+    const openers = [
+      { id: a, openedBy: b },
+      { id: b, openedBy: null }
+    ]
+    expect(success({ changed: [], renamed: [], openers })).toEqual({
+      changed: [],
+      renamed: [],
+      openers
+    })
   })
 })
 

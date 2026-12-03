@@ -255,7 +255,6 @@ function SessionItemImpl({
     <SidebarTabItem
       id={session.id}
       name={session.name}
-      title={session.cwd.replace(/^\/Users\/[^/]+/, '~')}
       isSelected={isSelected}
       onClick={onClick}
       onContextMenu={onContextMenu}

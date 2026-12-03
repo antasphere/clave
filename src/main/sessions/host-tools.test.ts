@@ -29,7 +29,9 @@ vi.mock('../pty-manager', () => ({
     setSessionWorkspace: mocks.setSessionWorkspace,
     getSessionRecord: mocks.getSessionRecord,
     setSessionWindowKey: mocks.setSessionWindowKey,
-    getSession: (id: string) => (id === 'gone' ? undefined : { id, folderName: mocks.folderName })
+    getSession: (id: string) => (id === 'gone' ? undefined : { id, folderName: mocks.folderName }),
+    // The records a rename reads its chain from (PRDCT-5678): none here.
+    listHandoverRecords: () => []
   }
 }))
 vi.mock('./lifecycle', () => ({
@@ -52,10 +54,18 @@ import { rememberChatModel } from './chat-model-default'
 
 const sessions = new Map<string, { id: string; transport: string; title: string }>()
 const writes: unknown[] = []
+/** The stream a pick listens on for the session's word (PRDCT-5505). */
+const streams = new Map<string, (stream: unknown) => void>()
 const manager = {
   get: (id: string) => sessions.get(id),
+  list: () => [...sessions.values()],
   write: (id: string, input: unknown) => void writes.push([id, input]),
-  capabilities: () => ({ images: false })
+  capabilities: () => ({ images: false }),
+  subscribe: (id: string, listener: (stream: unknown) => void) => {
+    streams.set(id, listener)
+    return () => streams.delete(id)
+  },
+  subscribeExit: () => () => {}
 } as unknown as SessionManager
 const host = createSessionHost({
   manager,
@@ -161,7 +171,7 @@ describe('what the window keeps on the record (wave 6, lane A, PRDCT-3526)', () 
 })
 
 describe('a model switch through the host (PRDCT-4302)', () => {
-  it("the composer's pick is written and remembered as the next chat's default", async () => {
+  it("the composer's pick is written, and remembered as the next chat's default once the session runs on it (#423)", async () => {
     sessions.set('c2', {
       id: 'c2',
       transport: 'events',
@@ -170,6 +180,11 @@ describe('a model switch through the host (PRDCT-4302)', () => {
     } as never)
     await host.write('c2', { type: 'set_model', model: 'claude-opus-5-5' })
     expect(writes).toEqual([['c2', { type: 'set_model', model: 'claude-opus-5-5' }]])
+    expect(rememberChatModel).not.toHaveBeenCalled()
+    streams.get('c2')?.({
+      kind: 'event',
+      event: { type: 'session_meta', model: 'claude-opus-5-5', providerSessionId: null }
+    })
     expect(rememberChatModel).toHaveBeenCalledWith('claude-chat', 'claude-opus-5-5')
   })
   it("the policy's move at a cap is written and NOT remembered (remember: false)", async () => {

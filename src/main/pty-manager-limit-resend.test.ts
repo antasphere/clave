@@ -55,6 +55,7 @@ vi.mock('./sessions/session-manager', () => ({
 }))
 
 import { ptyManager } from './pty-manager'
+import { ptyBackend } from './sessions/adapters/pty-backend'
 
 /**
  * The message a cap rejected goes again on the model the provider confirms
@@ -335,5 +336,63 @@ describe('the report closes when the account serves again (PRDCT-4415)', () => {
     attach('s7')(served())
     stop()
     expect(cleared).toEqual(['s7'])
+  })
+})
+
+/**
+ * PRDCT-5399: the report is kept on the tab's record, written before any
+ * window is told, so a window that reads the server right after the news
+ * agrees with it; the turn the account serves again takes it off the record
+ * before the clear is told. A subagent's reply serves nothing of the tab's.
+ */
+describe('the open report on the tab’s record', () => {
+  it('goes on the record before the report is told, and leaves it before the clear is', () => {
+    const order: string[] = []
+    const write = vi
+      .spyOn(ptyBackend, 'setSessionLimitReported')
+      .mockImplementation((_id, report) => {
+        order.push(report ? `record:${JSON.stringify(report)}` : 'record:closed')
+        return true
+      })
+    const stops = [
+      ptyManager.onLimitReported(() => order.push('told:reported')),
+      ptyManager.onLimitCleared(() => order.push('told:cleared'))
+    ]
+    try {
+      const emit = attach('s9')
+      fake.lastUserMessage.set('s9', ask)
+      emit(rejected('five_hour'))
+      // A subagent's answer runs on its own model: the tab's report stands.
+      emit({
+        kind: 'event',
+        event: {
+          type: 'provider_event',
+          provider: 'claude',
+          payload: {
+            type: 'assistant',
+            parent_tool_use_id: 'tool-1',
+            message: { model: 'claude-haiku-4-5', content: [] }
+          }
+        }
+      })
+      emit({
+        kind: 'event',
+        event: {
+          type: 'provider_event',
+          provider: 'claude',
+          payload: { type: 'assistant', message: { model: 'claude-opus-5-5', content: [] } }
+        }
+      })
+      expect(order).toEqual([
+        'record:{"scope":"shared"}',
+        'told:reported',
+        'record:closed',
+        'told:cleared'
+      ])
+      expect(write.mock.calls.map((c) => c[0])).toEqual(['s9', 's9'])
+    } finally {
+      for (const stop of stops) stop()
+      write.mockRestore()
+    }
   })
 })

@@ -18,6 +18,8 @@ import {
 } from '../../shared/session-model'
 import type { SessionEvent as ContractSessionEvent } from '@clave/contract/sessions'
 import { historyPageOf, pageHistory } from './history'
+import { finishesTurn } from '../../shared/turn-state'
+import { reduceOpenCalls, type OpenCall } from '../../shared/open-calls'
 import type { SessionAdapter, SessionHandle, SpawnSpec, Unsubscribe } from './adapter'
 
 type Listener<T> = { callback: (value: T) => void; windowKey?: string }
@@ -40,12 +42,26 @@ interface Entry {
    *  said it (OpenCode and Pi say it once, at the handshake) still names the
    *  model. */
   meta: Extract<SessionEvent, { type: 'session_meta' }> | null
+  /** The provider's last word on the reasoning effort and on the permission
+   *  mode, held the way `meta` is (#423, PRDCT-5505): a view opened late on
+   *  a long chat reads a page that no longer holds the words said at its
+   *  start, and showed neither until the next change. */
+  effort: Extract<SessionEvent, { type: 'effort' }> | null
+  mode: Extract<SessionEvent, { type: 'permission_mode' }> | null
   /** The messages the agent has not taken yet, as the adapter last listed
    *  them (PRDCT-4566), without what it handed back: held the way
    *  `background` is, so a view that opens while one waits shows it. */
   waiting: WaitingSnapshot | null
+  /** When the adapter last said it takes a waiting message, kept once its
+   *  list empties: the empty list a subscriber is told says it too. */
+  takes: WaitingSnapshot['takes'] | null
+  /** The calls the turn is still waiting on (`shared/open-calls.ts`,
+   *  PRDCT-5397), kept as the stream goes, so a subscriber is told the work
+   *  the turn waits on however long ago each call was made. */
+  calls: readonly OpenCall[]
 }
 type WaitingSnapshot = Omit<Extract<SessionEvent, { type: 'waiting_messages' }>, 'returned'>
+type CurrentFrame = Extract<SessionStream, { kind: 'event' }>['event']
 
 /** What an adoption knows beyond the record. */
 export interface AdoptMeta {
@@ -161,7 +177,11 @@ export class SessionManager {
       background: [],
       timeline: this.timelineOf(parsed, () => adapter.history?.(handle) ?? []),
       meta: null,
-      waiting: null
+      effort: null,
+      mode: null,
+      waiting: null,
+      takes: null,
+      calls: []
     }
     this.entries.set(parsed.id, entry)
     try {
@@ -182,11 +202,17 @@ export class SessionManager {
         if (stream.kind === 'event' && stream.event.type === 'state_change') {
           this.setState(session.id, stream.event.state)
         } else {
+          if (stream.kind === 'event')
+            entry.calls = reduceOpenCalls(entry.calls, stream.event, Date.now())
           if (stream.kind === 'event' && stream.event.type === 'background_tasks')
             entry.background = stream.event.tasks
           if (stream.kind === 'event' && stream.event.type === 'session_meta')
             entry.meta = stream.event
-          if (stream.kind === 'event' && stream.event.type === 'waiting_messages')
+          if (stream.kind === 'event' && stream.event.type === 'effort') entry.effort = stream.event
+          if (stream.kind === 'event' && stream.event.type === 'permission_mode')
+            entry.mode = stream.event
+          if (stream.kind === 'event' && stream.event.type === 'waiting_messages') {
+            entry.takes = stream.event.takes
             entry.waiting = stream.event.messages.length
               ? {
                   type: 'waiting_messages',
@@ -194,6 +220,7 @@ export class SessionManager {
                   takes: stream.event.takes
                 }
               : null
+          }
           this.publish(entry, stream)
         }
       })
@@ -205,8 +232,10 @@ export class SessionManager {
         entry.exited = true
         this.clearBackground(entry)
         // Nothing waits for a process that is gone: its adapter handed what
-        // waited back before its end (PRDCT-4566).
+        // waited back before its end (PRDCT-4566), and no call of its turn
+        // will be answered.
         entry.waiting = null
+        entry.calls = []
         this.setState(session.id, 'ended')
         for (const listener of [...entry.exits]) this.notify(() => listener.callback(code))
         for (const off of entry.off) off()
@@ -224,6 +253,7 @@ export class SessionManager {
     // its own.
     this.clearBackground(entry)
     entry.waiting = null
+    entry.calls = []
     entry.handle = handle
     // The new run truncates the file the previous one still holds open.
     entry.timeline.close()
@@ -363,6 +393,12 @@ export class SessionManager {
   setState(id: string, state: AgentState): void {
     const entry = this.entries.get(id)
     if (!entry || entry.session.state === state || (entry.exited && state !== 'ended')) return
+    // A turn come to rest is stamped on the session, by the rule the sidebar
+    // marks a tab unread by: a client that was away while the whole turn ran
+    // sees the stamp move in the list it reads at its reconnect (PRDCT-5397).
+    if (finishesTurn(entry.session.state, state)) entry.session.turnEndedAt = Date.now()
+    // The calls the turn waited on go with it (`shared/open-calls.ts`).
+    entry.calls = reduceOpenCalls(entry.calls, { type: 'state_change', state }, Date.now())
     entry.session.state = state
     this.publish(entry, { kind: 'event', event: this.stateFrame(entry) })
   }
@@ -490,6 +526,44 @@ export class SessionManager {
   waiting(id: string): WaitingSnapshot | null {
     const waiting = this.entries.get(id)?.waiting
     return waiting ? { ...waiting, messages: [...waiting.messages] } : null
+  }
+
+  /**
+   * What the session holds now, as the frames a view that subscribes is told
+   * before any of the session's own: what still runs in the background, the
+   * model, the effort and the permission mode once the provider has said
+   * each (PRDCT-5505), the messages still waiting for the agent, and the
+   * calls the turn is still waiting on. A view keeps each as a snapshot that replaces the last, so
+   * each is told whole and the empty ones too: a view subscribing again after
+   * its connection dropped must learn that what it last saw has ended, and
+   * an empty list told is the only word that says so (PRDCT-5396, a
+   * background agent's card « quiet » for an hour; PRDCT-5397, a message the
+   * agent took still shown as waiting). The model, the effort and the mode are
+   * told only once said: until then the view has none to replace. The session's state is
+   * the server-owned host's word at the same moment (`server-owned-host.ts`),
+   * the questions still open the request-aware host's. Empty for a session
+   * this manager does not hold.
+   */
+  current(id: string): CurrentFrame[] {
+    const entry = this.entries.get(id)
+    if (!entry) return []
+    const waiting = entry.waiting
+    return [
+      { type: 'background_tasks', tasks: [...entry.background] },
+      ...(entry.meta ? [{ ...entry.meta }] : []),
+      ...(entry.effort ? [{ ...entry.effort }] : []),
+      ...(entry.mode
+        ? [{ ...entry.mode, modes: entry.mode.modes.map((option) => ({ ...option })) }]
+        : []),
+      {
+        type: 'waiting_messages',
+        messages: waiting ? [...waiting.messages] : [],
+        // A list never made is told empty all the same, on the word an
+        // adapter that never said one would have to say: after the turn.
+        takes: waiting?.takes ?? entry.takes ?? 'turn'
+      },
+      { type: 'open_calls', now: Date.now(), calls: entry.calls.map((call) => ({ ...call })) }
+    ]
   }
 
   private clearBackground(entry: Entry): void {

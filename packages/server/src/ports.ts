@@ -17,7 +17,7 @@ export { FilesPort, type FilesService } from './files/port'
 import { SessionHost, type SessionHostService } from './sessions/port'
 import { Terminals, type TerminalsService } from './terminals/port'
 
-export type { StartInput, Unsubscribe } from './sessions/port'
+export type { RenameOutcome, StartInput, Unsubscribe } from './sessions/port'
 export { SessionHost, type SessionHostService } from './sessions/port'
 import { SettingsSource, type SettingsSourceService } from './settings/port'
 

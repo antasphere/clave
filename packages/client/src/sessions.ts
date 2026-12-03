@@ -31,6 +31,7 @@ import {
 } from '@clave/contract/sessions'
 import type { WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import type { NestResult } from '@clave/contract/nest-rules'
+import type { HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 import type { Call } from './call'
 
 export interface StartSessionInput {
@@ -106,6 +107,17 @@ export interface SessionsClient {
   /** Nest the session under another tab, or take it out with null; `changed`
    *  is false when its record already said so. */
   readonly nest: (id: string, under: string | null) => Promise<NestResult>
+  // ── PRDCT-5678: a tab hands over to a successor ──
+  /** The tab `to` takes over from the tab `from`, answered with the plan the
+   *  host wrote (`changed` false when it was already made). */
+  readonly handOver: (
+    from: string,
+    to: string,
+    options?: { name?: string }
+  ) => Promise<HandoverPlan>
+  /** What a successor not opened yet will inherit from `from`; refused as the
+   *  handover would refuse on `from`'s side. */
+  readonly previewHandOver: (from: string) => Promise<HandoverPreview>
 }
 
 /** A write goes over the wire in its encoded form: bytes as base64. A write
@@ -132,6 +144,23 @@ export function refusedWrite(error: ParseResult.ParseError): string {
   const where = deepest.path.length ? `${deepest.path.join('.')}: ` : ''
   return `Clave could not send this message (${where}${deepest.message}).`
 }
+/** A server released before the handover (PRDCT-5678): its router answers
+ *  the route with its own 404, which a window says in words rather than as
+ *  a transport error. A tab the server does not know is the declared
+ *  `SessionNotFound`, never this. */
+export class HandoverMissing extends Error {
+  readonly _tag = 'HandoverMissing'
+  constructor() {
+    super('This Clave server has no handover route: it is older than this app')
+    this.name = 'HandoverMissing'
+  }
+}
+const handoverRoute = <T>(run: Promise<T>): Promise<T> =>
+  run.catch((error: unknown) => {
+    throw error instanceof Error && Schema.is(NotFoundProblem)(error.cause)
+      ? new HandoverMissing()
+      : error
+  })
 /** A GET carries its numbers as strings. */
 const asParam = (value: number | undefined): string | undefined =>
   value === undefined ? undefined : String(value)
@@ -256,7 +285,8 @@ export const sessionsClient = (call: Call, historyCall: Call = call): SessionsCl
   changeWork: (id, change) =>
     call((c) => c.sessions.changeWork({ payload: { id, change } })).then((r) => ({
       changed: [...r.changed],
-      renamed: [...r.renamed]
+      renamed: [...r.renamed],
+      openers: [...r.openers]
     })),
   // ── PRDCT-4997 ──
   nest: (id, under) =>
@@ -264,5 +294,23 @@ export const sessionsClient = (call: Call, historyCall: Call = call): SessionsCl
       id: r.id,
       under: r.under,
       changed: r.changed
-    }))
+    })),
+  // ── PRDCT-5678 ──
+  handOver: (from, to, options) =>
+    handoverRoute(
+      call((c) =>
+        c.sessions.handOver({
+          payload: { from, to, ...(options?.name !== undefined && { name: options.name }) }
+        })
+      ).then((r) => ({
+        ...r,
+        renamed: [...r.renamed],
+        nested: [...r.nested],
+        openers: [...r.openers],
+        work: [...r.work],
+        fold: [...r.fold]
+      }))
+    ),
+  previewHandOver: (from) =>
+    handoverRoute(call((c) => c.sessions.previewHandOver({ payload: { from } })))
 })

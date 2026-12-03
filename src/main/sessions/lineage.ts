@@ -12,7 +12,12 @@
  * server's record cannot carry the link (the opener is a tab of this Mac,
  * which the server cannot name), so the Mac keeps it, across its own
  * restarts and the window's reloads. A same-host link lives on the record
- * too (`openedBy`), and the tools read the record as the fallback. Entries
+ * (`openedBy`), and since PRDCT-5678 the tools read the record FIRST: for a
+ * tab whose record this host keeps, the record is the only word on who it
+ * answers (`answeredBy` in `src/shared/handover-tools.ts`), since a handover
+ * made by another caller re-points the record and not this memory when the
+ * server runs apart from the app. This file speaks for the tabs of other
+ * machines, and for a tab whose record is not written yet. Entries
  * are dropped when the tab's process ends (`forgetLineage`) and, at load,
  * when older than `KEEP_MS`: a server tab closed while this Mac was away
  * leaves no event here, so age is what bounds the file. No Electron import:
@@ -97,6 +102,14 @@ export function forgetLineage(id: string): void {
   parents.delete(id)
   since.delete(id)
   persist()
+}
+
+/** The server said a tab's opener changed (`session.opener_changed`,
+ *  PRDCT-5678): the memory follows, set to the new opener, or forgotten when
+ *  it answers nobody now, whoever made the handover. */
+export function followOpener(childId: string, openedBy: string | null): void {
+  if (openedBy) setParent(childId, openedBy)
+  else forgetLineage(childId)
 }
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

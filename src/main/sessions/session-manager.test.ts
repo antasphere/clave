@@ -376,6 +376,110 @@ describe('SessionManager', () => {
     expect(manager.currentState('absent')).toBeUndefined()
   })
 
+  it('stamps the moment a turn comes to rest, and only then (PRDCT-5397)', async () => {
+    // A window that was away while a whole turn ran learns it from this stamp
+    // moving in the list it reads at its reconnect: set when a turn that was
+    // running, or waiting on the reader, comes to rest, never by the first
+    // state of a session nor by a move between two states of the same turn.
+    vi.useFakeTimers({ now: 1_000 })
+    try {
+      const { manager } = fixture()
+      await manager.create(session('a'))
+      manager.setState('a', 'done')
+      expect(manager.get('a')?.turnEndedAt).toBeUndefined()
+      manager.setState('a', 'working')
+      vi.setSystemTime(2_000)
+      manager.setState('a', 'blocked')
+      expect(manager.get('a')?.turnEndedAt).toBeUndefined()
+      vi.setSystemTime(3_000)
+      manager.setState('a', 'done')
+      expect(manager.get('a')?.turnEndedAt).toBe(3_000)
+      expect(manager.list()[0].turnEndedAt).toBe(3_000)
+      vi.setSystemTime(4_000)
+      manager.setState('a', 'idle')
+      expect(manager.get('a')?.turnEndedAt).toBe(3_000)
+      // The record's other updates keep it: the zod schema names the field.
+      manager.update('a', { title: 'Renamed' })
+      expect(manager.get('a')?.turnEndedAt).toBe(3_000)
+      manager.setState('a', 'working')
+      vi.setSystemTime(5_000)
+      manager.setState('a', 'idle')
+      expect(manager.get('a')?.turnEndedAt).toBe(5_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('tells a subscriber the calls the turn waits on, and lets them go with the turn (PRDCT-5397)', async () => {
+    const { manager, adapter } = fixture()
+    await manager.create(session('a'))
+    const openOf = (): unknown => manager.current('a').find((event) => event.type === 'open_calls')
+    expect(openOf()).toEqual({ type: 'open_calls', now: expect.any(Number), calls: [] })
+    manager.setState('a', 'working')
+    adapter.inject('a', {
+      kind: 'event',
+      event: { type: 'tool_call', id: 'agent-1', name: 'Agent', input: { description: 'Read' } }
+    })
+    expect(openOf()).toMatchObject({
+      type: 'open_calls',
+      calls: [{ id: 'agent-1', name: 'Agent', input: { description: 'Read' }, toolCount: 0 }]
+    })
+    // Codex rests on idle: nothing the turn waited on outlives it either way.
+    manager.setState('a', 'idle')
+    expect(openOf()).toEqual({ type: 'open_calls', now: expect.any(Number), calls: [] })
+    manager.setState('a', 'working')
+    adapter.inject('a', {
+      kind: 'event',
+      event: { type: 'tool_call', id: 'agent-2', name: 'Agent', input: {} }
+    })
+    await manager.attach('a')
+    expect(openOf()).toEqual({ type: 'open_calls', now: expect.any(Number), calls: [] })
+    expect(manager.current('absent')).toEqual([])
+  })
+
+  it('tells a subscriber the effort and the permission mode the provider last said (#423, PRDCT-5505)', async () => {
+    // A view opened late on a long chat reads a page that no longer holds the
+    // words the provider said at its start: it was told the model, never the
+    // effort nor the mode, and showed none until the next change.
+    const { manager, adapter } = fixture()
+    await manager.create(session('a'))
+    const said = (type: string): unknown =>
+      manager.current('a').find((event) => event.type === type)
+    // Nothing said yet: nothing told, as for the model.
+    expect(said('effort')).toBeUndefined()
+    expect(said('permission_mode')).toBeUndefined()
+    const modes = [
+      { id: 'default', label: 'Ask' },
+      { id: 'plan', label: 'Plan' }
+    ]
+    adapter.inject('a', { kind: 'event', event: { type: 'effort', effort: 'high' } })
+    adapter.inject('a', {
+      kind: 'event',
+      event: { type: 'permission_mode', mode: 'default', modes }
+    })
+    adapter.inject('a', { kind: 'event', event: { type: 'permission_mode', mode: 'plan', modes } })
+    expect(said('effort')).toEqual({ type: 'effort', effort: 'high' })
+    expect(said('permission_mode')).toEqual({ type: 'permission_mode', mode: 'plan', modes })
+    // A model that takes no effort says none, and none is told.
+    adapter.inject('a', { kind: 'event', event: { type: 'effort', effort: null } })
+    expect(said('effort')).toEqual({ type: 'effort', effort: null })
+  })
+
+  it('tells the calls with the host’s clock, which a view reads their times against (PRDCT-5397)', async () => {
+    vi.useFakeTimers({ now: 42_000 })
+    try {
+      const { manager } = fixture()
+      await manager.create(session('a'))
+      expect(manager.current('a').find((event) => event.type === 'open_calls')).toEqual({
+        type: 'open_calls',
+        now: 42_000,
+        calls: []
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('isolates throwing consumers during stream and exit delivery', async () => {
     const { manager } = fixture()
     await manager.create(session('a'))

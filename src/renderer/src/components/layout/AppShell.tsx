@@ -1,6 +1,6 @@
 import { startDesktopFleet } from '../../store/fleet-store'
 import { initializeSkins } from '../../lib/skin'
-import { emitTabClosed } from '../../lib/exchange-capture'
+import { closeTab } from '../../lib/close-tab'
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -50,14 +50,17 @@ import { SidePanel } from '../git/SidePanel'
 import { FilePreview } from '../files/FilePreview'
 import { GitDiffPreview } from '../git/GitDiffPreview'
 import { GitJourneyPanel } from '../git/GitJourneyPanel'
-import {
-  ArrowsPointingInIcon,
-  Bars3BottomLeftIcon,
-  MagnifyingGlassIcon
-} from '@heroicons/react/24/outline'
+import { Bars3BottomLeftIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
 import { cn } from '@clave/ui/components'
 import { usePinnedStore, initClaveFileWatchers } from '../../store/pinned-store'
-import { allWorkspaces, findWorkspace, useWorkspaceStore } from '../../store/workspace-store'
+import {
+  allWorkspaces,
+  findWorkspace,
+  useWorkspaceStore,
+  workspaceServer
+} from '../../store/workspace-store'
+import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
+import { canOpenRemotePage } from '../../lib/fleet-identity'
 import {
   bootWorkspaces,
   refreshActiveWorkspacePins,
@@ -78,7 +81,7 @@ import { dropEndedTab, keepRestingLaunch, startOngoingFollow } from '../../lib/o
 import { useOngoingStore, startOngoingSync } from '../../store/ongoing-store'
 import { OngoingPage } from '../ongoing/OngoingPage'
 import { savedLayoutSessionIds } from '../../../../shared/adoption-scope'
-import { parkToolbarSurvivor } from '../../lib/toolbar-terminal-registry'
+import { parkToolbarSurvivor, serverToolbarKey } from '../../lib/toolbar-terminal-registry'
 import { initSecretStore } from '../../store/secret-store'
 import { initCopyOfferStore } from '../../store/copy-offer-store'
 // ── ADR 0004: the routines in the toolbar ──
@@ -172,7 +175,6 @@ export function AppShell(): React.JSX.Element {
   )
 
   const addSession = useSessionStore((s) => s.addSession)
-  const removeSession = useSessionStore((s) => s.removeSession)
   const removeFileTab = useSessionStore((s) => s.removeFileTab)
   const resetSessions = useSessionStore((s) => s.resetSessions)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
@@ -697,13 +699,7 @@ export function AppShell(): React.JSX.Element {
         const sid = target.sessionId ?? useSessionStore.getState().focusedSessionId
         if (!sid) return
         if (isFileTabId(sid)) removeFileTab(sid)
-        else {
-          const current = useSessionStore.getState()
-          const closing = current.sessions.find((session) => session.id === sid)
-          if (closing) emitTabClosed(closing, current.groups, 'user', null)
-          void window.electronAPI.killSession(sid).catch(() => {})
-          removeSession(sid)
-        }
+        else void closeTab(sid)
       },
       archiveAndKillSession: (_event, target) => {
         const sid = target.sessionId ?? useSessionStore.getState().focusedSessionId
@@ -758,7 +754,7 @@ export function AppShell(): React.JSX.Element {
       }
     } satisfies KeymapActionHandlers
     return actions
-  }, [removeFileTab, removeSession, toggleFilePalette, toggleFileTree, toggleSidebar])
+  }, [removeFileTab, toggleFilePalette, toggleFileTree, toggleSidebar])
   // Folio's update key has something to do only while an update waits or a
   // reading plays (PRDCT-4832); otherwise the chord reaches what is under it.
   // ⌘[ and ⌘] outdent and indent in the code editor (CodeMirror's own keymap):
@@ -1059,9 +1055,10 @@ export function AppShell(): React.JSX.Element {
               !sidebarOpen && trafficLights && 'pl-[4.75rem]'
             )}
           >
-            {/* Left — sidebar toggle */}
+            {/* Left — sidebar toggle, then Back and Forward, spaced like every
+                other toolbar button (PRDCT-5372) */}
             <div
-              className="flex items-center gap-2"
+              className="flex items-center gap-0.5"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             >
               <button
@@ -1080,6 +1077,7 @@ export function AppShell(): React.JSX.Element {
 
             {/* Right — quick actions + divider + search + file tree */}
             <div
+              data-toolbar-cluster="right"
               className="flex items-center gap-0.5 min-w-0"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             >
@@ -1098,9 +1096,6 @@ export function AppShell(): React.JSX.Element {
                   search and file-tree pair: a plugin configures this bar, it does not get
                   a bar of its own. */}
               <PluginToolbar />
-              {/* Fold the agent's working notes in the chat views (PRDCT-4212):
-                  the same choice as Settings → Appearance → Conversation. */}
-              <FoldNotesButton />
               {/* File palette button */}
               <button
                 onClick={toggleFilePalette}
@@ -1266,27 +1261,6 @@ function DissolveConfirmDialog(): React.JSX.Element {
   )
 }
 
-/** The toolbar's switch for the chat views' folded working notes: lit when
- *  on. Flips the one preference the Appearance page holds. */
-function FoldNotesButton(): React.JSX.Element {
-  const fold = useSessionStore((s) => s.foldWorkNotes)
-  const setFold = useSessionStore((s) => s.setFoldWorkNotes)
-  return (
-    <button
-      onClick={() => setFold(!fold)}
-      className={cn('btn-icon btn-icon-md flex-shrink-0', fold && '!text-accent')}
-      title={
-        fold ? 'Working notes folded · click to show every line' : "Fold the agent's working notes"
-      }
-      aria-label="Fold working notes"
-      aria-pressed={fold}
-      data-testid="fold-notes-toggle"
-    >
-      <ArrowsPointingInIcon className="w-4 h-4" />
-    </button>
-  )
-}
-
 function ToolbarQuickActions(): React.JSX.Element | null {
   const pinnedGroups = usePinnedStore((s) => s.pinnedGroups)
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId)
@@ -1320,21 +1294,37 @@ function ToolbarQuickActions(): React.JSX.Element | null {
             const key = `${pg.id}-${i}`
             const IconComp = getTerminalIconComponent(t.icon)
             const colorHex = darken(resolveColorHex(t.color))
+            // The button runs on the server of the workspace it comes from
+            // (PRDCT-5370). A page that server serves on its own loopback is
+            // no page of this Mac (a server group's view says so too): there
+            // the button is its terminal alone, the server kept running.
+            const serverId = workspaceServer(pg.workspaceId) ?? LOCAL_SERVER_ID
+            const serverUrl =
+              t.serverUrl && (serverId === LOCAL_SERVER_ID || canOpenRemotePage(t.serverUrl))
+                ? t.serverUrl
+                : undefined
+            // What finds the button's terminal again: a pin of this Mac by its
+            // id, a server's by its place in the server's file.
+            const registryKey =
+              serverId === LOCAL_SERVER_ID || !pg.filePath
+                ? `${pg.id}:${i}`
+                : serverToolbarKey(pg.filePath, pg.groupIndex ?? 0, i)
             return (
               <ToolbarTerminalPopover
                 key={key}
+                serverId={serverId}
                 cwd={t.cwd || pg.cwd || '.'}
-                registryKey={`${pg.id}:${i}`}
+                registryKey={registryKey}
                 command={t.command}
                 // A declared serverUrl implies persistent: closing the popover
                 // must never kill the server the click just asked to exist.
                 persistent={t.persistent || !!t.serverUrl}
-                serverUrl={t.serverUrl}
+                serverUrl={serverUrl}
                 open={openId === key}
                 onOpenChange={(open) => setOpenId(open ? key : null)}
                 header={<IconComp className="w-3.5 h-3.5 shrink-0" style={{ color: colorHex }} />}
               >
-                {t.serverUrl ? (
+                {serverUrl ? (
                   (api) => (
                     <button
                       onClick={(e) => {

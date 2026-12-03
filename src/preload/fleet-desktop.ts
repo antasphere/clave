@@ -19,6 +19,8 @@ import type { GitStatusResult as WireGitStatus, GitWatchSubscription } from '@cl
 import type { ServerEvent } from '@clave/contract/events'
 import type { RoutinesListing } from '@clave/contract/routines/model'
 import type { Artefact } from '@clave/contract/artefacts/model'
+import type { WorkAssignment, WorkChange } from '@clave/contract/work-rules'
+import type { TabProjects } from '@clave/contract/tab-projects-rules'
 import type { SessionEvent, SessionStream, SessionInput } from '../shared/session-model'
 import {
   isFileAttachment,
@@ -31,6 +33,11 @@ import { reportFromWire } from '../shared/limit-report'
 import type { Workspace } from '../shared/workspace-types'
 import { orderByIds } from '../shared/workspace-order'
 import { nestAnswerError, nestRefusalMessage } from '../shared/nest-tools'
+import {
+  HANDOVER_DIFFERENT_MACHINES,
+  handoverAnswerError,
+  handoverRefusalMessage
+} from '../shared/handover-tools'
 import type { HelperPreference } from '../shared/helper-preferences'
 import type { WritingStylesView } from '../shared/writing-styles'
 import type { ElevenLabsVoice, IntegrationsStatus } from '../shared/elevenlabs'
@@ -65,6 +72,11 @@ const noop = (): void => {}
  *  by itself (`createFleetClient`'s `retryMs`): until PRDCT-4165 a first
  *  attempt that failed at boot stood for the life of the window. */
 const CONNECT_RETRY_MS = 20_000
+/** How long after a failed read of a server's tabs the window reads it again
+ *  by itself, the first time and at most (PRDCT-5504): the wait doubles from
+ *  one to the other while the reads keep failing. */
+const SNAPSHOT_RETRY_FIRST_MS = 2_000
+const SNAPSHOT_RETRY_LAST_MS = 60_000
 const LOGGED_STATES: ReadonlySet<ServerConnectionStatus['state']> = new Set([
   'connected',
   'offline',
@@ -137,8 +149,34 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
   const chains = new Map<string, Promise<void>>()
   const attachmentSessions = new Map<string, string>()
   const generations = new Map<string, number>()
+  // A read of a server's tabs that fails is read again by itself (PRDCT-5504,
+  // Valentin's report #423): a window that kept what it had until the
+  // server's next event showed a quiet server's tabs out of date for good,
+  // a tab started from the phone missing, a finished turn still working.
+  // One timer per server, 2 s after the first failure and twice as long
+  // after each retry that fails too, up to once a minute; a read that lands
+  // ends it, and so does whatever ends the connection it was for
+  // (`invalidate`), since a connection that comes back reads anew.
+  const retries = new Map<string, { timer?: ReturnType<typeof setTimeout>; wait: number }>()
+  const forgetRetry = (serverId: string): void => {
+    const retry = retries.get(serverId)
+    if (retry?.timer !== undefined) clearTimeout(retry.timer)
+    retries.delete(serverId)
+  }
+  const retryLater = (serverId: string): void => {
+    const retry = retries.get(serverId) ?? { wait: SNAPSHOT_RETRY_FIRST_MS }
+    retries.set(serverId, retry)
+    if (retry.timer !== undefined) return
+    const wait = retry.wait
+    retry.wait = Math.min(wait * 2, SNAPSHOT_RETRY_LAST_MS)
+    retry.timer = setTimeout(() => {
+      retry.timer = undefined
+      refresh(serverId)
+    }, wait)
+  }
   const invalidate = (serverId: string): void => {
     generations.set(serverId, (generations.get(serverId) ?? 0) + 1)
+    forgetRetry(serverId)
     pendingSnapshots.delete(serverId)
     queuedSnapshots.delete(serverId)
     for (const [id, held] of streamRefs)
@@ -258,6 +296,9 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     const read = (async (): Promise<FleetSnapshot> => {
       const b = await backing(serverId)
       watchRequests(serverId, b)
+      // Taken before the reads go out (PRDCT-5399): what they answer is the
+      // server as it stood at this moment or later, never earlier.
+      const readAt = Date.now()
       const [sessions, records, layout] = await Promise.all([
         b.api.sessions.list(),
         b.api.sessions.listAdoptable(),
@@ -271,7 +312,8 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
           groupId: s.groupId ? resourceKey('group', serverId, s.groupId) : undefined
         })),
         records: records.map((r) => scopeRecord(serverId, r as SessionRecord)),
-        layout: ownedLayout(serverId, layout)
+        layout: ownedLayout(serverId, layout),
+        readAt
       }
       if (
         generation !== (generations.get(serverId) ?? 0) ||
@@ -283,6 +325,19 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       return result
     })()
     pendingSnapshots.set(serverId, read)
+    // A read that landed ends the retries; one that failed for this very
+    // connection is tried again. A read cancelled because a newer one or a
+    // disconnect replaced it is not: the newer read stands for it.
+    void read.then(
+      () => forgetRetry(serverId),
+      () => {
+        if (
+          generation === (generations.get(serverId) ?? 0) &&
+          connections.some((c) => c.id === serverId && c.enabled)
+        )
+          retryLater(serverId)
+      }
+    )
     void read
       .finally(() => {
         if (pendingSnapshots.get(serverId) !== read) return
@@ -761,7 +816,9 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
             : options.link,
       // A parent on another server (a local agent opening a remote tab) is
       // no parent there: the tab opens all the same, unfolded.
-      spawnedBy: options.spawnedBy ? sameServerParent(options.spawnedBy) : undefined
+      spawnedBy: options.spawnedBy ? sameServerParent(options.spawnedBy) : undefined,
+      // The opener a successor answers (PRDCT-5678), a tab of that server too.
+      openedBy: options.openedBy ? sameServerParent(options.openedBy) : undefined
     }
     if (options.launchProfileId && !options.launchProfile) {
       const prefs = await local.launchProfilesList()
@@ -849,6 +906,24 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     return Promise.all(tasks).then(() => undefined)
   }
   const claveWatches = new Map<string, Set<string>>()
+  // PRDCT-5399: each watched file of a server, the revision this window last
+  // heard of it (its first watch's answer, then each change's), and how many
+  // changes it heard. A change told while the window's connection was down
+  // is lost; at the reconnect the window asks each file's revision again and
+  // tells its readers of the files whose revision moved, as a change heard
+  // live would. A file that did not change is read by nobody: reading every
+  // file again would ask the trust question again for an untrusted one and
+  // reload every page riding the notice.
+  type Heard = { revision?: string; changes: number }
+  const claveHeard = new Map<string, Map<string, Heard>>()
+  const heardOf = (owner: string, path: string): Heard => {
+    let byPath = claveHeard.get(owner)
+    if (!byPath) claveHeard.set(owner, (byPath = new Map()))
+    let heard = byPath.get(path)
+    if (!heard) byPath.set(path, (heard = { changes: 0 }))
+    return heard
+  }
+  const claveChangeListeners = new Set<(path: string) => void>()
   const claveChains = new Map<string, Promise<unknown>>()
   const claveQueue = (owner: string, run: (b: Backing) => Promise<void>): Promise<void> => {
     const next = (claveChains.get(owner) ?? Promise.resolve())
@@ -902,6 +977,55 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     )
       for (const cb of fsListeners) cb(resourceKey('file', serverId, event.root), [...event.dirs])
   })
+  // Every change a server tells of a file this window watches: its revision
+  // is the last heard (PRDCT-5399). Before its readers re-read it.
+  fleet.onEvent(({ serverId, value }) => {
+    const event = value.event
+    if (event._tag !== 'workspace_files.changed') return
+    if (!claveWatches.get(serverId)?.has(event.path)) return
+    const heard = heardOf(serverId, event.path)
+    heard.changes += 1
+    heard.revision = event.revision
+  })
+  /** Ask a watched file's revision; `learn` takes it as the last heard
+   *  unless a change was heard while the answer travelled. Null when the
+   *  server cannot tell, undefined when it did not answer (an older server
+   *  without the query, a connection gone): nothing is decided then. */
+  const askRevision = async (
+    owner: string,
+    path: string,
+    b: Backing
+  ): Promise<{ now: string | null | undefined; raced: boolean }> => {
+    const changes = heardOf(owner, path).changes
+    const now = await Promise.resolve()
+      .then(() => b.api.workspaceFiles.revision(path))
+      .then(
+        (revision) => revision,
+        () => undefined
+      )
+    return { now, raced: heardOf(owner, path).changes !== changes }
+  }
+  const learnRevision = async (owner: string, path: string, b: Backing): Promise<void> => {
+    const { now, raced } = await askRevision(owner, path, b)
+    if (raced || typeof now !== 'string' || !claveWatches.get(owner)?.has(path)) return
+    const heard = heardOf(owner, path)
+    if (heard.revision === undefined) heard.revision = now
+  }
+  /** A reconnect: the watch set again, then the file's revision compared
+   *  with the last heard. Its readers hear of it only when it moved; a file
+   *  whose revision was never heard takes this one as its starting point. */
+  const rewatch = async (owner: string, path: string, b: Backing): Promise<void> => {
+    await b.api.workspaceFiles.watch(path, `fleet:${namespace}`)
+    const { now, raced } = await askRevision(owner, path, b)
+    // A change told meanwhile reached its readers live.
+    if (raced || typeof now !== 'string' || !claveWatches.get(owner)?.has(path)) return
+    const heard = heardOf(owner, path)
+    const last = heard.revision
+    heard.revision = now
+    if (last === undefined || last === now) return
+    const changed = resourceKey('file', owner, path)
+    for (const cb of [...claveChangeListeners]) cb(changed)
+  }
   fleet.onStatus((status) => {
     if (status.state !== 'connected') return
     const owner = status.serverId
@@ -911,9 +1035,7 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         for (const cb of fsListeners) cb(resourceKey('file', owner, tree.root), ['.', ...tree.dirs])
     }
     for (const path of claveWatches.get(owner) ?? [])
-      void claveQueue(owner, (b) => b.api.workspaceFiles.watch(path, `fleet:${namespace}`)).catch(
-        noop
-      )
+      void claveQueue(owner, (b) => rewatch(owner, path, b)).catch(noop)
   })
   const claveLocation = (
     path: string,
@@ -1001,25 +1123,36 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       let paths = claveWatches.get(ref.owner)
       if (!paths) claveWatches.set(ref.owner, (paths = new Set()))
       paths.add(ref.path)
-      return claveQueue(ref.owner, (b) =>
-        b.api.workspaceFiles.watch(ref.path, `fleet:${namespace}`)
-      )
+      return claveQueue(ref.owner, async (b) => {
+        await b.api.workspaceFiles.watch(ref.path, `fleet:${namespace}`)
+        // The starting point a reconnect compares with (PRDCT-5399); a
+        // server that cannot tell it leaves the watch as it always was.
+        await learnRevision(ref.owner, ref.path, b)
+      })
     },
     unwatchClaveFile: (path) => {
       const ref = claveLocation(path)
       if (ref.owner === LOCAL_SERVER_ID) return local.unwatchClaveFile(path)
       claveWatches.get(ref.owner)?.delete(ref.path)
+      claveHeard.get(ref.owner)?.delete(ref.path)
       return claveQueue(ref.owner, (b) =>
         b.api.workspaceFiles.unwatch(ref.path, `fleet:${namespace}`)
       )
     },
-    onClaveFileChanged: (cb) =>
-      both(
+    onClaveFileChanged: (cb) => {
+      // A reconnect's word that a server file changed while away (PRDCT-5399).
+      claveChangeListeners.add(cb)
+      const off = both(
         local.onClaveFileChanged(cb),
         eventListener('workspace_files.changed', (event, owner) =>
           cb(resourceKey('file', owner, event.path))
         )
-      ),
+      )
+      return () => {
+        claveChangeListeners.delete(cb)
+        off()
+      }
+    },
     trustWorkspaceRoot: async (path) => {
       const ref = claveLocation(path)
       return ref.owner === LOCAL_SERVER_ID
@@ -1980,6 +2113,117 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         }
       )
     },
+    // PRDCT-5399: a server tab's work changes on the server that owns it, as
+    // its nesting does: since its lane shows here, the entry's menu (a
+    // handover completed, a role given) and the window's agent tools reach
+    // that server, never this Mac's. A handover to a tab of another machine
+    // is refused; what changed comes back keyed by that server.
+    sessionsChangeWork: (id, change) => {
+      const owner = parseSessionKey(id).serverId
+      const to = change.type === 'offer' ? parseSessionKey(change.to) : null
+      if (to && to.serverId !== owner)
+        return Promise.reject(
+          new Error(
+            'The two tabs are on different machines: a handover goes to a tab of the same machine'
+          )
+        )
+      const wireChange: WorkChange =
+        to && change.type === 'offer' ? { ...change, to: to.sessionId } : change
+      return route(
+        id,
+        (wireId) => local.sessionsChangeWork(wireId, wireChange),
+        async (b, wireId) => {
+          // A tab gone from its server answers its id alone, which the menu
+          // would show as data: said in words instead. The rule's refusals
+          // keep the server's own sentence.
+          const result = await b.api.sessions
+            .changeWork(wireId, wireChange)
+            .catch((error: unknown) => {
+              throw (error as { _tag?: unknown } | null)?._tag === 'SessionNotFound'
+                ? new Error('This tab is no longer on its server.')
+                : error
+            })
+          refresh(owner)
+          return {
+            changed: result.changed.map((update) => ({
+              id: key(owner, update.id),
+              work: update.work?.from
+                ? { ...update.work, from: key(owner, update.work.from) }
+                : update.work
+            })),
+            renamed: result.renamed.map((rename) => ({
+              id: key(owner, rename.id),
+              name: rename.name
+            })),
+            // The openers an accepted handover re-pointed, keyed by the owner.
+            openers: result.openers.map((o) => ({
+              id: key(owner, o.id),
+              openedBy: o.openedBy === null ? null : key(owner, o.openedBy)
+            }))
+          }
+        }
+      )
+    },
+    // PRDCT-5678: a handover is between two tabs of one machine, as a
+    // nesting: both go to the server that owns them, by their wire ids, a
+    // pair split across machines refused before any server is asked, and
+    // every id of the plan comes back keyed by that server. A server older
+    // than the handover, or a tab gone from it, is said in words.
+    sessionsHandOver: (from, to, name) => {
+      const owner = parseSessionKey(from).serverId
+      const successor = parseSessionKey(to)
+      if (successor.serverId !== owner)
+        return Promise.reject(new Error(handoverRefusalMessage(HANDOVER_DIFFERENT_MACHINES)))
+      return route(
+        from,
+        (wireId) => local.sessionsHandOver(wireId, successor.sessionId, name),
+        async (b, wireId) => {
+          const plan = await b.api.sessions
+            .handOver(wireId, successor.sessionId, name !== undefined ? { name } : {})
+            .catch((error: unknown) => {
+              throw handoverAnswerError(error)
+            })
+          if (plan.changed) refresh(owner)
+          const k = (id: string): string => key(owner, id)
+          const kn = (id: string | null): string | null => (id === null ? null : k(id))
+          return {
+            ...plan,
+            from: k(plan.from),
+            to: k(plan.to),
+            renamed: plan.renamed.map((r) => ({ id: k(r.id), name: r.name })),
+            nested: plan.nested.map((n) => ({ id: k(n.id), under: kn(n.under) })),
+            openers: plan.openers.map((o) => ({ id: k(o.id), openedBy: kn(o.openedBy) })),
+            work: plan.work.map((u) => ({
+              id: k(u.id),
+              work: u.work?.from ? { ...u.work, from: k(u.work.from) } : u.work
+            })),
+            fold: plan.fold.map(k)
+          }
+        }
+      )
+    },
+    sessionsPreviewHandOver: (from) => {
+      const owner = parseSessionKey(from).serverId
+      return route(
+        from,
+        (wireId) => local.sessionsPreviewHandOver(wireId),
+        async (b, wireId) => {
+          const preview = await b.api.sessions.previewHandOver(wireId).catch((error: unknown) => {
+            throw handoverAnswerError(error)
+          })
+          return {
+            ...preview,
+            under: preview.under === null ? null : key(owner, preview.under),
+            openedBy: preview.openedBy === null ? null : key(owner, preview.openedBy),
+            // A workspace of that server, as this window names it (`scopeRecord`).
+            workspaceId:
+              preview.workspaceId === null
+                ? null
+                : resourceKey('workspace', owner, preview.workspaceId)
+          }
+        }
+      )
+    },
     setSessionViewRecord: (id, view) =>
       route(
         id,
@@ -2149,12 +2393,45 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
           cb({ id: key(owner, event.id), name: event.name })
         )
       ),
+    // PRDCT-5399: a server tab's work assignment (PRDCT-4123) and its project
+    // reading (PRDCT-5179), keyed by the server that told them, the tab a
+    // handover came from keyed the same way. Only this Mac's server's were
+    // heard until then, so a server's tabs had no lane entry here.
+    onSessionWorkChanged: (cb) =>
+      both(
+        local.onSessionWorkChanged(cb),
+        eventListener('session.work_changed', (event, owner) => {
+          const work = event.work as WorkAssignment | null
+          cb({
+            id: key(owner, event.id),
+            work: work?.from ? { ...work, from: key(owner, work.from) } : work
+          })
+        })
+      ),
+    onSessionProjectsRead: (cb) =>
+      both(
+        local.onSessionProjectsRead(cb),
+        eventListener('session.projects_read', (event, owner) =>
+          cb({ id: key(owner, event.id), projects: event.projects as TabProjects | null })
+        )
+      ),
     // PRDCT-4997: a server's nesting, both ends keyed by the server that told it.
     onSessionNested: (cb) =>
       both(
         local.onSessionNested(cb),
         eventListener('session.nested', (event, owner) =>
           cb({ id: key(owner, event.id), under: event.under ? key(owner, event.under) : null })
+        )
+      ),
+    // PRDCT-5678: a server's opener re-pointed by a handover, both ends keyed.
+    onSessionOpenerChanged: (cb) =>
+      both(
+        local.onSessionOpenerChanged(cb),
+        eventListener('session.opener_changed', (event, owner) =>
+          cb({
+            id: key(owner, event.id),
+            openedBy: event.openedBy ? key(owner, event.openedBy) : null
+          })
         )
       ),
     onSessionTyped: (cb) =>

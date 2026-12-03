@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { moveLayoutItems, type OpsLayout, type OpsGroup } from './ops-move'
+import { layoutRowIds, moveLayoutItems, type OpsLayout, type OpsGroup } from './ops-move'
 
 const g = (id: string, sessionIds: string[]): OpsGroup => ({ id, sessionIds })
 const layout = (groups: OpsGroup[], displayOrder: string[]): OpsLayout<OpsGroup> => ({
@@ -135,5 +135,14 @@ describe('moveLayoutItems — repairs', () => {
       'before'
     )
     expect(next!.displayOrder).toEqual(['s0', 'A', 'B'])
+  })
+})
+
+describe('layoutRowIds', () => {
+  it('lists the top level’s rows and every group’s members, never a group', () => {
+    expect(
+      layoutRowIds(layout([g('A', ['a1', 'a2']), g('B', [])], ['t1', 'A', 'f1', 'B']))
+    ).toEqual(['t1', 'f1', 'a1', 'a2'])
+    expect(layoutRowIds(layout([], []))).toEqual([])
   })
 })

@@ -42,6 +42,7 @@ import { restartOverridesFromWire } from './restart-overrides-wire'
 import { NO_CONVERSATION_TO_CARRY } from '../sessions/provider-switch'
 import { type AdoptionScope, selectAdoptableRecords } from '../../shared/adoption-scope'
 import { adoptRunningChats } from './adopt-running-chats'
+import { windowSpawnOptions } from './window-spawn-options'
 
 export function registerPtyHandlers(): void {
   // The shell wires the terminal layer's MCP config port to its own MCP
@@ -99,13 +100,14 @@ export function registerPtyHandlers(): void {
 
   // `initialInput` is main's own (a restart's resend, pty-manager.ts): a
   // renderer's spawn never carries one. Nor `work` (PRDCT-4123): a session's
-  // work changes only through the server's ChangeSessionWork.
+  // work changes only through the server's ChangeSessionWork. Nor a limit
+  // report (PRDCT-5399): only the tab's CLI makes one, a restart carries it.
   ipcMain.handle('pty:spawn', (_event, cwd: string, options?: PtySpawnOptions) =>
     spawnForWindow(
       BrowserWindow.fromWebContents(_event.sender),
       cwd,
       // A carried definition crosses to a server; a Mac-local start resolves its own ids.
-      options && { ...options, initialInput: undefined, launchProfile: undefined, work: undefined }
+      windowSpawnOptions(options)
     )
   )
 

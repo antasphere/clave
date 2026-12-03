@@ -287,6 +287,16 @@ describe('what the server says and what moves with a tab', () => {
     expect(useSessionStore.getState().sidebarUndoStack).toBe(mine)
   })
 
+  it('puts a parent in a new group with the tabs nested under it (PRDCT-5484)', () => {
+    // « Group » on a selected tab: left at the top level, its nested tab would
+    // come out of the new group as a row of its own each time it folds.
+    const groupId = useSessionStore.getState().createGroup(['loose'], 'Lane')
+    const state = useSessionStore.getState()
+    expect(state.groups.find((g) => g.id === groupId)?.sessionIds).toEqual(['loose', 'loose-child'])
+    expect(state.displayOrder).toEqual(['g', 'other', groupId])
+    expect(calls).toEqual([])
+  })
+
   it('moves a parent with the tabs nested under it', () => {
     useSessionStore.getState().moveItems(['loose'], 'lead', 'after')
     expect(useSessionStore.getState().groups.find((g) => g.id === 'g')?.sessionIds).toEqual([
@@ -552,6 +562,56 @@ describe('what the server says about a tab that has not joined the window yet', 
     useSessionStore.getState().adoptSessionInPlace(session('late'))
     expect(linkOf('late')).toBeUndefined()
     clock.mockRestore()
+  })
+
+  it('keeps a rename: the tab joins under the name it was given, protected (PRDCT-5678)', () => {
+    useSessionStore.getState().applyServedRename('late', '  Lane · Invoice export ')
+    useSessionStore.getState().adoptSessionInPlace(session('late', { name: 'invoices' }))
+    expect(late()?.name).toBe('Lane · Invoice export')
+    expect(late()?.userRenamed).toBe(true)
+  })
+
+  it('keeps no empty name: the tab joins under its own (PRDCT-5678)', () => {
+    useSessionStore.getState().applyServedRename('late', '   ')
+    useSessionStore.getState().adoptSessionInPlace(session('late', { name: 'invoices' }))
+    expect(late()?.name).toBe('invoices')
+    expect(late()?.userRenamed).toBe(false)
+  })
+
+  it('keeps an opener, a cleared one too, over the older record (PRDCT-5678)', () => {
+    useSessionStore.getState().applyServedOpener('late', 'coord')
+    useSessionStore.getState().adoptSessionInPlace(session('late', { openedBy: 'lead' }))
+    expect(late()?.openedBy).toBe('coord')
+    useSessionStore.getState().applyServedOpener('later', null)
+    useSessionStore.getState().adoptSessionInPlace(session('later', { openedBy: 'lead' }))
+    expect(
+      useSessionStore.getState().sessions.find((s) => s.id === 'later')?.openedBy
+    ).toBeUndefined()
+  })
+
+  it('forgets a rename and an opener kept past the wait (PRDCT-5678)', () => {
+    const clock = vi.spyOn(Date, 'now')
+    clock.mockReturnValue(1_000_000)
+    useSessionStore.getState().applyServedRename('late', 'Lane · Invoice export')
+    useSessionStore.getState().applyServedOpener('late', 'coord')
+    clock.mockReturnValue(1_000_000 + 31_000)
+    useSessionStore.getState().adoptSessionInPlace(session('late', { name: 'invoices' }))
+    expect(late()?.name).toBe('invoices')
+    expect(late()?.openedBy).toBeUndefined()
+    clock.mockRestore()
+  })
+
+  it('renames and re-points a tab the window holds at once, as before (PRDCT-5678)', () => {
+    useSessionStore.getState().applyServedRename('other', 'Lane · Billing')
+    useSessionStore.getState().applyServedOpener('other', 'coord')
+    const other = useSessionStore.getState().sessions.find((s) => s.id === 'other')
+    expect(other?.name).toBe('Lane · Billing')
+    expect(other?.userRenamed).toBe(true)
+    expect(other?.openedBy).toBe('coord')
+    useSessionStore.getState().applyServedOpener('other', null)
+    expect(
+      useSessionStore.getState().sessions.find((s) => s.id === 'other')?.openedBy
+    ).toBeUndefined()
   })
 
   it('a tab already in the window is told at once, as before', () => {

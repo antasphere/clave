@@ -890,6 +890,53 @@ describe('the projects a record carries', () => {
   })
 })
 
+/** The plan the agent wrote makes the same trip (PRDCT-5399): both copies
+ *  of a tab built from its record carry it, so a tab restored, re-homed or
+ *  opened by the server shows its plan's button. Its limit report does not:
+ *  this Mac's account policy acts on a report as news (a move, a proposal),
+ *  and one a quit carried over may be hours old, the person's pin and
+ *  dismissals gone with the window. */
+describe('the plan a record carries, and the limit report it does not', () => {
+  const report = { scope: 'credits' as const, resetsAt: 12 }
+  const tabOf = (id: string): Session | undefined =>
+    useSessionStore.getState().sessions.find((s) => s.id === id)
+
+  it('a record the restore spawns keeps its plan and takes no report; a listing’s null is none', async () => {
+    const { attached } = placeRecords(
+      [
+        { ...record('out'), limitReported: report, planFilePath: '/plans/out.md' },
+        { ...record('fine'), limitReported: null, planFilePath: null }
+      ],
+      null
+    )
+    expect(tabOf('out')?.planFilePath).toBe('/plans/out.md')
+    expect(tabOf('out')?.limitReported ?? null).toBeNull()
+    await flush()
+    pending.get('out')!(true)
+    pending.get('fine')!(true)
+    expect(await attached).toEqual(expect.arrayContaining(['out', 'fine']))
+    expect(tabOf('out')?.planFilePath).toBe('/plans/out.md')
+    expect(tabOf('out')?.limitReported ?? null).toBeNull()
+    expect(tabOf('fine')?.limitReported ?? null).toBeNull()
+    expect(tabOf('fine')?.planFilePath).toBeNull()
+  })
+
+  it('a tab the server opened keeps its plan on the layout path, and takes no report', async () => {
+    byIdRecords = [
+      {
+        ...record('opened-out'),
+        live: true,
+        running: true,
+        limitReported: report,
+        planFilePath: '/plans/opened.md'
+      } as SessionRecord
+    ]
+    await adoptServerStartedSessions(['opened-out'])
+    expect(tabOf('opened-out')?.planFilePath).toBe('/plans/opened.md')
+    expect(tabOf('opened-out')?.limitReported ?? null).toBeNull()
+  })
+})
+
 /**
  * PRDCT-5166: the writing style a tab's agent was given rides on the tab, so
  * the window's `clave_list` says it. Each path that builds a tab from a record

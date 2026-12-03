@@ -7,6 +7,7 @@ import type {
   SessionStream
 } from '../../../src/shared/session-model'
 import { readPast, type PastClock, type PastReader } from './past'
+import { reduceOpenCalls, type OpenCall } from '../../../src/shared/open-calls'
 
 export interface HistorySource {
   read(before: number, limit?: number): Promise<HistoryPage & { truncated?: boolean }>
@@ -37,6 +38,63 @@ const overlay = (frame: Frame): boolean => !frame.position
 // retention and event identity; this is neither a cache nor a second timeline.
 export const HANDOFF_MAX_ITEMS = 2000
 export const HANDOFF_MAX_BYTES = 1024 * 1024
+
+type Waiting = Extract<HistoryItem['event'], { type: 'waiting_messages' }>
+
+/** What the subscribe told of the session's current state (the calls the
+ *  turn waits on, what runs in the background, what waits for the agent, the
+ *  model, the effort and the permission mode),
+ *  brought up to the snapshot's cursor by the frames this view heard after it
+ *  that the snapshot covers (PRDCT-5397): a call answered or started, a list
+ *  changed, between the subscribe and the snapshot. Those frames are folded
+ *  into the subscribe's word, never replayed, since the page already holds
+ *  their transcript. */
+function freshen(frame: Frame, heard: readonly Frame[]): Frame {
+  const event = frame.event
+  if (event.type === 'open_calls') {
+    let calls: readonly OpenCall[] = event.calls
+    for (const later of heard) calls = reduceOpenCalls(calls, later.event, event.now)
+    return calls === event.calls ? frame : { ...frame, event: { ...event, calls: [...calls] } }
+  }
+  // The model, the effort and the permission mode a late view is told
+  // (PRDCT-5505) are words like these: a newer one the snapshot holds stands.
+  if (
+    event.type !== 'background_tasks' &&
+    event.type !== 'waiting_messages' &&
+    event.type !== 'session_meta' &&
+    event.type !== 'effort' &&
+    event.type !== 'permission_mode'
+  )
+    return frame
+  const newer = heard.findLast((later) => later.event.type === event.type)?.event
+  if (!newer) return frame
+  // A list's hand-back is replayed on its own (`handBacks`), never twice.
+  if (newer.type !== 'waiting_messages') return { ...frame, event: newer }
+  const { returned: _returned, ...list } = newer
+  void _returned
+  return { ...frame, event: list }
+}
+
+/** What the agent handed back unsent while the view was away, as ONE hand-back
+ *  the composer takes once (PRDCT-5397): the messages of every stop, end and
+ *  refusal in the order they came back, why the last one came back (the
+ *  composer takes the three alike). A withdrawal is a person's own act at a
+ *  window that took the message back then: it stays there, and merged with
+ *  the others it would change how the composer takes them. Null for none. */
+function handBacks(items: readonly HistoryItem[]): Waiting | null {
+  const backs = items.flatMap(({ event }) =>
+    event.type === 'waiting_messages' && event.returned && event.returned.why !== 'withdrawn'
+      ? [event]
+      : []
+  )
+  const last = backs.at(-1)
+  if (!last?.returned) return null
+  const seen = new Set<string>()
+  const messages = backs
+    .flatMap((back) => back.returned?.messages ?? [])
+    .filter((message) => !seen.has(message.id) && seen.add(message.id))
+  return { ...last, returned: { why: last.returned.why, messages } }
+}
 
 export function conversationReader(
   ports: {
@@ -209,22 +267,33 @@ export function conversationReader(
         if (generation) retired.delete(generation)
         cursor = timeline?.cursor ?? null
         truncated = timeline?.truncated ?? false
+        // The frames heard after the subscribe that the snapshot covers: on
+        // this stream, everything positioned came after the subscribe's word.
+        const heard = timeline
+          ? buffered.filter(
+              (frame) =>
+                frame.position?.generation === timeline.cursor.generation &&
+                frame.position.sequence <= timeline.cursor.sequence
+            )
+          : []
         const overlays = timeline
-          ? buffered.filter((frame) => {
-              if (!overlay(frame)) return false
-              // A request handed over at subscribe can settle before the HTTP
-              // snapshot is taken. Do not resurrect it outside the retained page.
-              const event = frame.event
-              return !(
-                'id' in event &&
-                timeline.items.some(
-                  (item) =>
-                    (item.event.type === 'permission_withdrawn' ||
-                      (item.event.type === 'permission_updated' && item.event.sent)) &&
-                    item.event.id === event.id
+          ? buffered
+              .filter((frame) => {
+                if (!overlay(frame)) return false
+                // A request handed over at subscribe can settle before the HTTP
+                // snapshot is taken. Do not resurrect it outside the retained page.
+                const event = frame.event
+                return !(
+                  'id' in event &&
+                  timeline.items.some(
+                    (item) =>
+                      (item.event.type === 'permission_withdrawn' ||
+                        (item.event.type === 'permission_updated' && item.event.sent)) &&
+                      item.event.id === event.id
+                  )
                 )
-              )
-            })
+              })
+              .map((frame) => freshen(frame, heard))
           : []
         const forms = new Map<string, number>()
         for (const frame of overlays)
@@ -255,6 +324,27 @@ export function conversationReader(
             )
               newerFills.set(frame.position.sequence, frame)
         }
+        // What the agent handed back unsent while this view was away (a stop,
+        // an end, a refusal): the page holds it after the last frame the view
+        // applied, and the composer takes it once, as it would have live,
+        // several as one (PRDCT-5397). Replayed before the subscribe's word
+        // on what waits now, which then replaces the list it carried. Within
+        // the run the view last read only: the same run read again from its
+        // file after its server restarted comes under another generation, as
+        // a new run does, and the two cannot be told apart, so a hand-back
+        // the view already took would come back. A view reading its first
+        // page took nothing before, and takes no old hand-back; one followed
+        // by more than a page of events, or made in a run the view never
+        // saw, stays with the windows that were there when it came back.
+        const since = applied
+        const missed =
+          timeline && since?.generation === timeline.cursor.generation
+            ? handBacks(
+                timeline.items
+                  .filter((item) => item.position.sequence > since.sequence)
+                  .map((item) => ({ event: item.event as HistoryItem['event'] }))
+              )
+            : null
         clear()
         reading = false
         // Commit in this same continuation. Deferring the buffer copy to a
@@ -262,6 +352,7 @@ export function conversationReader(
         handlers.page(page, timeline !== null || hasPage, truncated, preserve)
         applied = timeline?.cursor ?? null
         hasPage = true
+        if (missed) handlers.event({ event: missed })
         for (const frame of overlays) take(frame)
         // A write after the subscription's draft may already be covered by
         // this snapshot. Keep it once, without moving the snapshot cursor back.

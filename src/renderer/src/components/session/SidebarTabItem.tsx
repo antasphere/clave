@@ -1,6 +1,7 @@
 import { useCallback, type ReactNode } from 'react'
-import { cn } from '@clave/ui/components'
-import { XMarkIcon } from '@heroicons/react/24/outline'
+import { cn, Tooltip, TooltipContent, TooltipTrigger } from '@clave/ui/components'
+import { ExclamationCircleIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { useCloseError } from '../../store/close-errors-store'
 import { useInlineEdit } from '../../hooks/use-inline-edit'
 
 /** The event a row's menu opens from: a right-click, or the keyboard's menu
@@ -10,10 +11,10 @@ export type RowMenuEvent = Pick<React.MouseEvent, 'preventDefault' | 'clientX' |
 export interface SidebarTabItemProps {
   /** Unique identifier for this item */
   id: string
-  /** Display name */
+  /** Display name. The row carries no tooltip (PRDCT-5472): a folder or a
+   *  path popping up under the pointer was drawn over the rows below it and
+   *  over the foot panel, on every hover down the list. */
   name: string
-  /** Tooltip text */
-  title?: string
   /** Whether this item is currently selected */
   isSelected: boolean
   onClick: (modifiers: { metaKey: boolean; shiftKey: boolean }) => void
@@ -60,7 +61,6 @@ export interface SidebarTabItemProps {
 export function SidebarTabItem({
   id,
   name,
-  title,
   isSelected,
   onClick,
   onContextMenu,
@@ -123,6 +123,7 @@ export function SidebarTabItem({
     if (renameable) handleButtonKeyDown(e)
   }
 
+  const closeError = useCloseError(id)
   // Dragging takes visual priority; otherwise fade dimmed (unselected) tabs.
   const itemOpacity = isDragging ? 0.3 : dimmed ? 0.55 : undefined
   const tintBackground =
@@ -140,7 +141,6 @@ export function SidebarTabItem({
         onClick={handleClick}
         onContextMenu={onContextMenu}
         onKeyDown={handleKeyDown}
-        title={title}
         data-drop-onto={dropOnto ? 'true' : undefined}
         // A selected row carries its fill at the top level and in a group
         // alike; only a group selected whole shows it on the card instead.
@@ -179,6 +179,9 @@ export function SidebarTabItem({
       >
         {/* Icon */}
         {icon}
+
+        {/* Its server could not close it: the mark, and why on hover. */}
+        {closeError && <CloseErrorMark reason={closeError} />}
 
         {/* Name — double-click to rename */}
         {editing ? (
@@ -232,5 +235,26 @@ export function SidebarTabItem({
       </button>
       {rowControl}
     </div>
+  )
+}
+
+/** The mark before the title of a tab whose close failed (PRDCT-5315): the
+ *  tab came back, and the tooltip says what its server answered. Closing the
+ *  tab again tries again. */
+function CloseErrorMark({ reason }: { reason: string }): React.JSX.Element {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="tab-close-error" data-testid="tab-close-error" aria-label={reason}>
+          <ExclamationCircleIcon />
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="right" className="max-w-64">
+        <div>{reason}</div>
+        <div className="mt-1.5 text-text-tertiary">
+          The tab is still open. Close it again to retry.
+        </div>
+      </TooltipContent>
+    </Tooltip>
   )
 }

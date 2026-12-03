@@ -6,6 +6,7 @@
  * data attribute breaks the specs that click it.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { Session } from '../../store/session-types'
 
@@ -71,6 +72,12 @@ const texts = (html: string): string[] =>
   [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) =>
     m[1].replace(/<[^>]+>/g, '').trim()
   )
+// What the pill draws: its text without the screen-reader words (PRDCT-5393).
+const drawn = (html: string): string =>
+  html.replace(/<span class="sr-only">[^<]*<\/span>/g, '').replace(/<[^>]+>/g, ' ')
+const drawnTexts = (html: string): string[] =>
+  texts(html.replace(/<span class="sr-only">[^<]*<\/span>/g, ''))
+const words = (html: string): string => html.replace(/<[^>]+>/g, '')
 
 beforeEach(() => {
   state.mode = 'propose'
@@ -94,7 +101,7 @@ describe('AccountProposal', () => {
 
   it('names the cap from the report before the read lands, and offers the rungs in order', () => {
     const html = render()
-    expect(html).toContain('Fable out · back in 2d 5h')
+    expect(words(html)).toContain('Fable out · back in 2d 5h')
     expect(texts(html)).toEqual(['Continue on Opus 5.5', 'Switch to Play', 'Continue on Codex', ''])
     expect(html).toContain('data-account-proposal="play"')
     expect(html).toContain('data-model-proposal="claude-opus-5-5"')
@@ -108,7 +115,22 @@ describe('AccountProposal', () => {
   it("names the cap from the poll's read once it shows one out, in the readouts' words", () => {
     state.stopping = fableOut
     state.session = { ...state.session, limitReported: { scope: 'shared' } }
-    expect(render()).toContain('Fable out · back in 2d 5h')
+    expect(words(render())).toContain('Fable out · back in 2d 5h')
+  })
+
+  it('draws the words short: the cap and its time, each rung as its target (PRDCT-5393)', () => {
+    const html = render()
+    // Drawn: no joining words, so the pill stays short in any header.
+    expect(drawn(html).replace(/\s+/g, ' ').trim()).toBe('Fable out · 2d 5h Opus 5.5 Play Codex')
+    expect(drawnTexts(html)).toEqual(['Opus 5.5', 'Play', 'Codex', ''])
+    // Kept: the whole sentence for a screen reader and in each tooltip.
+    expect(html).toContain('<span class="sr-only">back in </span>2d 5h')
+    expect(html).toContain('title="Continue on Opus 5.5"')
+    expect(html).toContain('title="Switch to Play"')
+    expect(html).toContain('title="Continue on Codex"')
+    expect(html).toContain('title="Fable out · back in 2d 5h. Continue on Opus 5.5')
+    // The target sits in the class a narrow header cuts to the glyph alone.
+    expect(html.match(/class="limit-proposal-label"/g)).toHaveLength(3)
   })
 
   it('in automatic mode the first rung says what is about to happen', () => {
@@ -133,5 +155,32 @@ describe('AccountProposal', () => {
     const html = render()
     expect(html).not.toContain('data-model-proposal=')
     expect(texts(html)).toEqual(['Switch to Play', ''])
+  })
+})
+
+// The pill once ran under a narrow chat pane's copy, search and terminal
+// buttons (PRDCT-5393). Measured in the real app at 1000, 520, 400 and 340px;
+// these are the three rules that made it hold.
+describe('the pill in a narrow header', () => {
+  const sheet = (file: string): string =>
+    readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const system = sheet('../../../../../packages/ui/src/system.css')
+  const app = sheet('../../assets/main.css')
+
+  it("the header's lead clips what it cannot hold, so nothing is drawn under a button", () => {
+    const lead = system.match(/\n\.pane-header-lead\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(lead).toMatch(/overflow-x:\s*clip;/)
+    expect(lead).toMatch(/container:\s*pane-header-lead\s*\/\s*inline-size;/)
+  })
+
+  it('a narrow lead keeps the glyphs alone, each target still in its button name', () => {
+    const narrow =
+      app.match(
+        /@container pane-header-lead \(max-width: [\d.]+rem\)\s*\{\s*\.limit-proposal-label\s*\{([^}]*)\}/
+      )?.[1] ?? ''
+    expect(narrow).toMatch(/position:\s*absolute;/)
+    expect(narrow).toMatch(/clip-path:\s*inset\(50%\);/)
+    // display: none would take the target out of the button's name too.
+    expect(narrow).not.toMatch(/display:/)
   })
 })

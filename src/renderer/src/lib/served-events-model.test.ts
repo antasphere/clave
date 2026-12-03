@@ -19,6 +19,7 @@ vi.mock('../store/pinned-store', () => ({ usePinnedStore: { getState: () => ({})
 vi.mock('../store/workspace-store', () => ({ useWorkspaceStore: { getState: () => ({}) } }))
 vi.mock('./adopt-record', () => ({ adoptServerStartedTerminals: vi.fn() }))
 vi.mock('./restart-ownership', () => ({ servedRestartApplies: () => true }))
+vi.mock('./mcp-dispatcher', () => ({ followOpener: vi.fn() }))
 
 beforeEach(async () => {
   vi.resetModules()

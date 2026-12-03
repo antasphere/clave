@@ -21,6 +21,16 @@ const globals = vi.hoisted(() => {
 import { useLaunchProfileStore } from '../store/launch-profile-store'
 import type { LaunchProfile, LaunchProfilePreferences } from '../../../shared/agent-launch'
 import { nestRefusalMessage } from '../../../shared/nest-tools'
+import {
+  HANDOVER_LAUNCH_UNREAD,
+  HANDOVER_DIFFERENT_MACHINES,
+  HANDOVER_WITH_ATTACH,
+  HANDOVER_WITH_GROUP,
+  HANDOVER_WITH_RESUME,
+  HANDOVER_WITH_WORKSPACE,
+  handoverRefusalMessage
+} from '../../../shared/handover-tools'
+import { ownerOf } from './fleet-identity'
 
 /* The window road of clave_open_session: the renderer's own executor, the one
    a Mac with a saved server connection runs every open through (and the only
@@ -66,7 +76,7 @@ vi.mock('../store/server-settings-store', () => ({
   loadServerSettings: launchInput.loadServerSettings,
   serverSettingsFor: launchInput.serverSettingsFor
 }))
-import { openSessionProgrammatically, initMcpDispatcher } from './mcp-dispatcher'
+import { openSessionProgrammatically, initMcpDispatcher, followOpener } from './mcp-dispatcher'
 import { usePinnedStore } from '../store/pinned-store'
 import { LOCAL_SERVER_ID, resourceKey } from '@clave/contract/fleet'
 import { useProviderConnectionsStore } from '../store/provider-connections-store'
@@ -129,6 +139,50 @@ afterEach(() => {
 const spawned = (): Record<string, unknown> => spawnSession.mock.calls.at(-1)![1]
 
 describe('clave_open_session on the window road', () => {
+  it('opens a nested tab right after its caller, in the caller’s group, with no undo step (PRDCT-5484)', async () => {
+    // At the top of the sidebar it would come out of the caller's group as a
+    // row of its own each time the group folds.
+    useSessionStore.setState({
+      sessions: [
+        { id: 'caller', cwd: '/repo', sessionType: 'local' } as never,
+        { id: 'mate', cwd: '/repo', sessionType: 'local' } as never
+      ],
+      groups: [
+        {
+          id: 'g',
+          name: 'Wave',
+          sessionIds: ['caller', 'mate'],
+          terminals: [],
+          collapsed: false,
+          cwd: null
+        } as never
+      ],
+      displayOrder: ['g'],
+      sidebarUndoStack: []
+    })
+    try {
+      const nested = await openSessionProgrammatically({
+        cwd: '/repo',
+        mode: 'codex',
+        callerSessionId: 'caller',
+        attachToParent: true
+      })
+      expect(nested).toMatchObject({ sessionId: 'tab-1', groupId: 'g' })
+      expect(useSessionStore.getState().groups[0].sessionIds).toEqual(['caller', 'tab-1', 'mate'])
+      expect(useSessionStore.getState().displayOrder).toEqual(['g'])
+      expect(useSessionStore.getState().sidebarUndoStack).toEqual([])
+      // Opened apart, a tab keeps the first row of the sidebar.
+      const apart = await openSessionProgrammatically({
+        cwd: '/repo',
+        mode: 'codex',
+        callerSessionId: 'caller'
+      })
+      expect(apart).toMatchObject({ sessionId: 'tab-2', groupId: null })
+      expect(useSessionStore.getState().displayOrder).toEqual(['tab-2', 'g'])
+    } finally {
+      useSessionStore.setState({ displayOrder: [], sidebarUndoStack: [] })
+    }
+  })
   it('uses a legacy background caller workspace on the fleet window road', async () => {
     useWorkspaceStore.setState({
       activeWorkspaceId: 'other',
@@ -671,6 +725,29 @@ describe('clave_attach_session on the window road (PRDCT-4997)', () => {
   // PRDCT-5179: an app attached to a server of its own answers clave_list on
   // this road; the projects a tab was read on are said here as the served
   // road says them, and a tab never read says none.
+  // PRDCT-5399: a server tab's open limit report, read at every snapshot.
+  it('lists the limit each tab’s CLI reported while no turn has served since, null for none', async () => {
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: lead,
+          name: 'Lead',
+          sessionType: 'local',
+          limitReported: { scope: 'shared', resetsAt: 5 }
+        },
+        { id: old, name: 'Old', sessionType: 'local', limitReported: null },
+        { id: helper, name: 'Helper', sessionType: 'local' }
+      ] as never
+    })
+    const answer = (await dispatch('list', { callerSessionId: lead })) as {
+      result: { sessions: Array<{ id: string; limit?: unknown }> }
+    }
+    const rows = answer.result.sessions
+    expect(rows.find((s) => s.id === lead)?.limit).toEqual({ scope: 'shared', resetsAt: 5 })
+    expect(rows.find((s) => s.id === old)?.limit).toBeNull()
+    expect(rows.find((s) => s.id === helper)?.limit).toBeNull()
+  })
+
   it('lists the projects each tab was read on, with their shares', async () => {
     const file = '/w/.clave/workspaces/default.clave'
     const reading = (status: string, picks: Array<[string, number]>): unknown => ({
@@ -2047,5 +2124,841 @@ describe("clave_launch_options and clave_open_session agree on a server's stored
     expect(started.connectionId).toBe(listed.find((c) => c.suggested)?.id)
     // Read once: the open found the list the listing read.
     expect(fleetProviderConnections).toHaveBeenCalledTimes(1)
+  })
+})
+
+/* Valentin's report #423 (PRDCT-5504): his Mac's clave_list named no
+   workspace for any tab of his server, while the server stamps each with its
+   own; and he saw a Codex tab missing and no group on the server's tabs.
+   The snapshot below is what the preload hands the window for such a server:
+   the ids keyed by the server, the records' workspace keyed the same way, a
+   Codex chat started from the phone at the top level and a Claude chat in a
+   group of the server's layout. */
+describe('clave_list lists a server’s tabs as the server has them (#423, PRDCT-5504)', () => {
+  // A server of its own for each test: the fleet store keeps what it last
+  // took from a server (its layout's revision), which a reset of the session
+  // store does not take back.
+  let serial = 0
+  let server = ''
+  let ws = ''
+  let phone = ''
+  let grouped = ''
+  let group = ''
+  const dispatch = async (
+    command: string,
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; result?: unknown; error?: string }> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ ok: boolean; result?: unknown; error?: string }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: command, command, payload })
+    try {
+      return await response
+    } finally {
+      unsubscribe()
+    }
+  }
+  const record = (id: string, adapterId: string, provider: string): Record<string, unknown> => ({
+    id,
+    kind: 'chat',
+    cwd: '/home/ubuntu',
+    name: null,
+    createdAt: 1,
+    alive: true,
+    windowKey: 'server',
+    adapterId,
+    provider,
+    workspaceId: ws
+  })
+  beforeEach(async () => {
+    server = `srv-nitnelav-${++serial}`
+    ws = resourceKey('workspace', server, 'ubuntu-ws')
+    phone = resourceKey('session', server, 'phone-codex')
+    grouped = resourceKey('session', server, 'grouped-claude')
+    group = resourceKey('group', server, 'g-1')
+    const { applyFleetSnapshot } = await import('../store/fleet-store')
+    useWorkspaceStore.setState({
+      workspaces: [{ id: 'mac-ws', name: 'Mac', rootDir: '/Users/me', createdAt: 1 }] as never,
+      serverWorkspaces: {
+        [server]: [{ id: ws, name: 'Ubuntu', rootDir: '/home/ubuntu', createdAt: 1 }] as never
+      },
+      activeWorkspaceId: null
+    })
+    useSessionStore.setState({ sessions: [], groups: [], displayOrder: [] } as never)
+    applyFleetSnapshot({
+      serverId: server,
+      sessions: [
+        {
+          id: phone,
+          provider: 'codex',
+          transport: 'events',
+          cwd: '/home/ubuntu',
+          windowKey: 'server',
+          state: 'idle',
+          createdAt: 1,
+          adapterId: 'codex-chat',
+          title: 'ubuntu'
+        },
+        {
+          id: grouped,
+          provider: 'claude',
+          transport: 'events',
+          cwd: '/home/ubuntu',
+          windowKey: 'server',
+          state: 'idle',
+          createdAt: 2,
+          adapterId: 'claude-chat',
+          title: 'memoire'
+        }
+      ],
+      records: [
+        record(phone, 'codex-chat', 'codex'),
+        record(grouped, 'claude-chat', 'claude')
+      ] as never,
+      layout: {
+        windowKey: 'server',
+        revision: 1,
+        groups: [
+          {
+            id: group,
+            name: 'Memoire',
+            cwd: '/home/ubuntu',
+            sessionIds: [grouped],
+            terminals: [],
+            collapsed: false
+          }
+        ],
+        displayOrder: [phone, group]
+      }
+    } as never)
+  })
+  afterEach(() => {
+    useSessionStore.setState({ sessions: [], groups: [], displayOrder: [] } as never)
+  })
+
+  const listed = async (): Promise<Array<Record<string, unknown>>> => {
+    const answer = (await dispatch('list', {})) as {
+      result: { sessions: Array<Record<string, unknown>>; groups: Array<Record<string, unknown>> }
+    }
+    return answer.result.sessions
+  }
+
+  it('names the server workspace of each server tab, as it names a workspace of this Mac', async () => {
+    const rows = await listed()
+    expect(rows.find((s) => s.id === phone)).toMatchObject({
+      workspaceId: ws,
+      workspaceName: 'Ubuntu'
+    })
+    expect(rows.find((s) => s.id === grouped)).toMatchObject({
+      workspaceId: ws,
+      workspaceName: 'Ubuntu'
+    })
+  })
+
+  it('names the server workspace of a server group too', async () => {
+    useSessionStore.setState((state) => ({
+      groups: state.groups.map((g) => (g.id === group ? { ...g, workspaceId: ws } : g))
+    }))
+    const answer = (await dispatch('list', {})) as {
+      result: { groups: Array<Record<string, unknown>> }
+    }
+    expect(answer.result.groups.find((g) => g.id === group)).toMatchObject({
+      workspaceId: ws,
+      workspaceName: 'Ubuntu'
+    })
+  })
+
+  it('lists the Codex tab the phone started (#423: one was missing)', async () => {
+    const rows = await listed()
+    expect(rows.find((s) => s.id === phone)).toMatchObject({ mode: 'codex', alive: true })
+  })
+
+  it('names the group of a server tab in a group, and none for one at the top level (#423)', async () => {
+    const rows = await listed()
+    expect(rows.find((s) => s.id === grouped)?.groupId).toBe(group)
+    expect(rows.find((s) => s.id === phone)?.groupId).toBeNull()
+  })
+})
+
+/* PRDCT-5678: a handover re-points openers on the records and the server says
+   so (`session.opener_changed`); the window's own memory of the opens, which
+   answers "parent" before the record, follows it. */
+describe('the window’s memory of the opens follows the server’s opener event', () => {
+  const listParents = async (
+    lineage: Record<string, string>
+  ): Promise<Map<string, string | undefined>> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ result?: unknown }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    globals.window.electronAPI.lineageParents = vi.fn(async () => lineage)
+    const unsubscribe = initMcpDispatcher()
+    await new Promise((r) => setTimeout(r, 0))
+    receive({ requestId: 'list', command: 'list', payload: {} })
+    const answer = (await response) as {
+      result: { sessions: Array<{ id: string; parentId?: string }> }
+    }
+    unsubscribe()
+    return new Map(answer.result.sessions.map((s) => [s.id, s.parentId]))
+  }
+
+  it('answers the new opener after the event, and the record’s once it is cleared', async () => {
+    useSessionStore.setState({
+      sessions: [
+        { id: 'heir-5678', cwd: '/repo', sessionType: 'local', openedBy: 'record-opener' } as never
+      ],
+      groups: []
+    })
+    // Main's seeded memory says the lead opened it: a tab of this Mac reads
+    // its record instead, which every handover re-points.
+    expect((await listParents({ 'heir-5678': 'lead-5678' })).get('heir-5678')).toBe('record-opener')
+    followOpener('heir-5678', 'coord-5678')
+    expect((await listParents({})).get('heir-5678')).toBe('coord-5678')
+    followOpener('heir-5678', null)
+    expect((await listParents({})).get('heir-5678')).toBe('record-opener')
+  })
+
+  it('never reads main’s seeded memory for a tab of this Mac: the record answers', async () => {
+    useSessionStore.setState({
+      sessions: [
+        { id: 'k-5678', cwd: '/repo', sessionType: 'local', openedBy: 'b-5678' } as never,
+        { id: 't-5678', cwd: '/repo', sessionType: 'local' } as never
+      ],
+      groups: []
+    })
+    const parents = await listParents({ 'k-5678': 'a-5678', 't-5678': 'r-5678' })
+    expect(parents.get('k-5678')).toBe('b-5678')
+    expect(parents.get('t-5678')).toBeUndefined()
+    followOpener('k-5678', null)
+    followOpener('t-5678', null)
+  })
+
+  it('still reads main’s seeded memory for a tab of another machine', async () => {
+    const k = resourceKey('session', 'srv-5678', 'k')
+    const a = resourceKey('session', 'srv-5678', 'a')
+    const b = resourceKey('session', 'srv-5678', 'b')
+    useSessionStore.setState({
+      sessions: [{ id: k, cwd: '/repo', sessionType: 'local', openedBy: b } as never],
+      groups: []
+    })
+    expect((await listParents({ [k]: a })).get(k)).toBe(a)
+    followOpener(k, null)
+  })
+})
+
+/* PRDCT-5678: the handover on the window's road, which serves every open on a
+   Mac with a Clave server connection and every call on a tab of a connected
+   server: the same arguments, the same words and the same answer as roads A
+   and B, through the server's command behind the bridge. */
+describe('a handover on the window road (PRDCT-5678)', () => {
+  const NAME = 'Lane · Invoice export'
+  const srv = (id: string): string => resourceKey('session', 'srv-1', id)
+  let sessionsHandOver: ReturnType<typeof vi.fn>
+  let sessionsPreviewHandOver: ReturnType<typeof vi.fn>
+  let sessionsChangeWork: ReturnType<typeof vi.fn>
+  /** The plan the rule writes for a fold of `from` under `to`, its helper
+   *  re-pointed to `to`. */
+  const foldPlan = (from: string, to: string, name = NAME, helper = 'helper'): unknown => ({
+    from,
+    to,
+    kind: 'fold',
+    name,
+    changed: true,
+    renamed: [
+      { id: from, name: `(1/2) ${name}` },
+      { id: to, name }
+    ],
+    nested: [
+      { id: helper, under: to },
+      { id: from, under: to }
+    ],
+    // The successor answers the tab's opener; the helper answers the successor.
+    openers: [
+      { id: to, openedBy: ownerOf(from) === LOCAL_SERVER_ID ? 'coord' : srv('coord') },
+      { id: helper, openedBy: to }
+    ],
+    work: [],
+    fold: [from],
+    placeSuccessor: 'before'
+  })
+  const dispatch = async (
+    command: string,
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; result?: unknown; error?: string }> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ ok: boolean; result?: unknown; error?: string }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: command, command, payload })
+    try {
+      return await response
+    } finally {
+      unsubscribe()
+    }
+  }
+  const rows = (): readonly string[] =>
+    useSessionStore.getState().groups.find((g) => g.id === 'g1')?.sessionIds ?? []
+  /** The caller, a Codex chat named NAME opened by a coordinator, in group g1
+   *  with its helper nested under it and another tab; the same three on a
+   *  Clave server, in group g2. */
+  beforeEach(() => {
+    sessionsHandOver = vi.fn(async (from: string, to: string, name?: string) =>
+      foldPlan(from, to, name, ownerOf(from) === LOCAL_SERVER_ID ? 'helper' : srv('helper'))
+    )
+    sessionsPreviewHandOver = vi.fn(async (from: string) => ({
+      name: NAME,
+      under: null,
+      openedBy: ownerOf(from) === LOCAL_SERVER_ID ? 'coord' : srv('coord'),
+      workspaceId:
+        ownerOf(from) === LOCAL_SERVER_ID ? 'ws2' : resourceKey('workspace', 'srv-1', 'ws'),
+      kind: 'fold',
+      // The launch its machine read off its record (step 17).
+      launch: {
+        cwd: '/lane',
+        mode: 'codex',
+        model: 'gpt-6.1-sol',
+        profile: 'yolo',
+        dangerous: false,
+        style: 'quiet'
+      }
+    }))
+    sessionsChangeWork = vi.fn(async () => ({ changed: [], renamed: [], openers: [] }))
+    useLaunchProfileStore.setState({ preferences: preferences({}), loaded: true })
+    Object.assign(globals.window.electronAPI, {
+      sessionsHandOver,
+      sessionsPreviewHandOver,
+      sessionsChangeWork,
+      platform: 'darwin'
+    })
+    const chat = (id: string, over: Record<string, unknown> = {}): never =>
+      ({ id, name: id, cwd: '/lane', sessionType: 'local', alive: true, ...over }) as never
+    const caller = {
+      name: NAME,
+      codexMode: true,
+      model: 'gpt-6.1-sol',
+      launchProfileId: 'yolo',
+      writingStyle: 'quiet',
+      workspaceId: 'ws2'
+    }
+    useSessionStore.setState({
+      sessions: [
+        chat('coord'),
+        chat('caller', { ...caller, openedBy: 'coord' }),
+        chat('helper', { spawnedBy: 'caller', openedBy: 'caller' }),
+        chat('other'),
+        chat(srv('coord')),
+        chat(srv('caller'), { ...caller, openedBy: srv('coord') }),
+        chat(srv('helper'), { spawnedBy: srv('caller') }),
+        chat(srv('other'))
+      ],
+      groups: [
+        {
+          id: 'g1',
+          name: 'Billing',
+          sessionIds: ['caller', 'helper', 'other'],
+          terminals: [],
+          collapsed: false,
+          cwd: null
+        },
+        {
+          id: 'g2',
+          name: 'Server billing',
+          sessionIds: [srv('caller'), srv('helper'), srv('other')],
+          terminals: [],
+          collapsed: false,
+          cwd: null
+        }
+      ] as never,
+      displayOrder: ['coord', 'g1', 'g2'],
+      sidebarUndoStack: []
+    })
+  })
+  afterEach(() => {
+    useSessionStore.setState({ displayOrder: [], sidebarUndoStack: [] })
+  })
+
+  it('opens the successor in the tab’s place, folds the tab under it, and answers as roads A and B', async () => {
+    const answer = await dispatch('openSession', {
+      handover: 'mine',
+      name: 'Lane · Billing',
+      callerSessionId: 'caller'
+    })
+    expect({ ...answer, requestId: undefined }).toEqual({
+      ok: true,
+      result: {
+        sessionId: 'tab-1',
+        groupId: 'g1',
+        handover: {
+          from: 'caller',
+          name: 'Lane · Billing',
+          kind: 'fold',
+          changed: true,
+          renamed: [
+            { sessionId: 'caller', name: '(1/2) Lane · Billing' },
+            { sessionId: 'tab-1', name: 'Lane · Billing' }
+          ],
+          nested: ['helper', 'caller'],
+          parentId: 'coord'
+        }
+      }
+    })
+    // Started on the tab's launch and in its workspace, answering its opener,
+    // never nested under nor linked to the caller, and not named by the open.
+    expect(spawned()).toMatchObject({
+      codexMode: true,
+      model: 'gpt-6.1-sol',
+      launchProfileId: 'yolo',
+      writingStyle: 'quiet',
+      workspaceId: 'ws2',
+      openedBy: 'coord'
+    })
+    expect(spawned().spawnedBy).toBeUndefined()
+    expect(sessionsPreviewHandOver).toHaveBeenCalledExactlyOnceWith('caller')
+    expect(sessionsHandOver).toHaveBeenCalledExactlyOnceWith('caller', 'tab-1', 'Lane · Billing')
+    expect(useSessionStore.getState().sessions.find((s) => s.id === 'tab-1')?.name).toBe('repo')
+    // Placed in road B's order, the folded tab with its helper after the
+    // successor, and no undo step: the person did not make this move.
+    expect(rows()).toEqual(['tab-1', 'caller', 'helper', 'other'])
+    expect(useSessionStore.getState().sidebarUndoStack).toEqual([])
+  })
+
+  it('opens a server tab’s successor on that server, its links that server’s tabs', async () => {
+    const fleetStart = vi.fn(async (...call: [string, string, Record<string, unknown>?]) => ({
+      id: srv('next'),
+      cwd: call[1],
+      folderName: 'lane',
+      alive: true
+    }))
+    Object.assign(globals.window.electronAPI, {
+      fleetStart,
+      fleetSnapshot: vi.fn(async () => undefined),
+      resizeSession: vi.fn(async () => undefined),
+      fleetLaunchSettings: vi.fn(async () => ({
+        profiles: preferences({}),
+        claudeAccounts: [],
+        codexAccounts: []
+      }))
+    })
+    const answer = await dispatch('openSession', {
+      handover: srv('caller'),
+      callerSessionId: 'coord'
+    })
+    expect(answer).toMatchObject({
+      ok: true,
+      result: {
+        sessionId: srv('next'),
+        serverId: 'srv-1',
+        handover: { from: srv('caller'), kind: 'fold', parentId: srv('coord') }
+      }
+    })
+    expect(fleetStart).toHaveBeenCalledTimes(1)
+    expect(fleetStart.mock.calls[0][0]).toBe('srv-1')
+    expect(fleetStart.mock.calls[0][2]).toMatchObject({
+      codexMode: true,
+      workspaceId: resourceKey('workspace', 'srv-1', 'ws'),
+      openedBy: srv('coord')
+    })
+    expect(fleetStart.mock.calls[0][2]).not.toHaveProperty('spawnedBy')
+    expect(sessionsHandOver).toHaveBeenCalledExactlyOnceWith(srv('caller'), srv('next'), undefined)
+  })
+
+  describe('the launch the tab was RUNNING on, as its machine read it (step 17)', () => {
+    /** The window holds the launch: a Claude chat started with the skip
+     *  flag. Its record says the person left it for plan, at an effort. */
+    const running = {
+      cwd: '/lane',
+      mode: 'claude',
+      model: 'claude-opus-5-5',
+      dangerous: false,
+      permissionMode: 'plan',
+      allowDangerous: true,
+      effort: 'high'
+    }
+    const asLaunched = { codexMode: false, claudeMode: true, dangerousMode: true }
+    afterEach(() => {
+      useLaunchSettingsStore.setState({ interactionMode: DEFAULT_INTERACTION_MODE })
+    })
+    beforeEach(() => {
+      // A terminal opens: no chat profile to resolve on either machine.
+      useLaunchSettingsStore.setState({ interactionMode: 'terminal' })
+      useSessionStore.setState({
+        sessions: useSessionStore.getState().sessions.map((s) =>
+          s.id === 'caller' || s.id === srv('caller')
+            ? ({
+                ...s,
+                ...asLaunched,
+                model: 'claude-sonnet-5',
+                launchProfileId: undefined
+              } as never)
+            : s
+        )
+      })
+      const preview = sessionsPreviewHandOver.getMockImplementation()!
+      sessionsPreviewHandOver.mockImplementation(async (from: string) => ({
+        ...(await preview(from)),
+        launch: running
+      }))
+    })
+
+    it('opens a successor of a tab of this Mac in plan, not skipping permissions', async () => {
+      const answer = await dispatch('openSession', { handover: 'mine', callerSessionId: 'caller' })
+      expect(answer).toMatchObject({ ok: true, result: { sessionId: 'tab-1' } })
+      expect((answer.result as { warnings?: unknown }).warnings).toBeUndefined()
+      expect(spawned()).toMatchObject({
+        claudeMode: true,
+        codexMode: false,
+        model: 'claude-opus-5-5',
+        dangerousMode: false,
+        permissionMode: 'plan',
+        allowDangerous: true,
+        effort: 'high'
+      })
+    })
+
+    it('takes neither the tab’s mode nor its way back when the call names its own', async () => {
+      await dispatch('openSession', {
+        handover: 'mine',
+        callerSessionId: 'caller',
+        permissionMode: 'acceptEdits'
+      })
+      expect(spawned()).toMatchObject({ dangerousMode: false, permissionMode: 'acceptEdits' })
+      expect(spawned().allowDangerous).toBeUndefined()
+    })
+
+    it('opens a successor of a tab of a connected server the same way', async () => {
+      const fleetStart = vi.fn(async (...call: [string, string, Record<string, unknown>?]) => ({
+        id: srv('next'),
+        cwd: call[1],
+        folderName: 'lane',
+        alive: true
+      }))
+      Object.assign(globals.window.electronAPI, {
+        fleetStart,
+        fleetSnapshot: vi.fn(async () => undefined),
+        resizeSession: vi.fn(async () => undefined),
+        fleetLaunchSettings: vi.fn(async () => ({
+          profiles: preferences({}),
+          claudeAccounts: [],
+          codexAccounts: []
+        }))
+      })
+      const answer = await dispatch('openSession', {
+        handover: srv('caller'),
+        callerSessionId: 'coord'
+      })
+      expect(answer).toMatchObject({ ok: true, result: { sessionId: srv('next') } })
+      expect(fleetStart.mock.calls[0][2]).toMatchObject({
+        claudeMode: true,
+        codexMode: false,
+        model: 'claude-opus-5-5',
+        dangerousMode: false,
+        permissionMode: 'plan',
+        allowDangerous: true,
+        effort: 'high'
+      })
+    })
+
+    it('falls back on what this window holds when the server sends no launch, and says so', async () => {
+      const preview = sessionsPreviewHandOver.getMockImplementation()!
+      sessionsPreviewHandOver.mockImplementation(async (from: string) => {
+        const older = { ...((await preview(from)) as Record<string, unknown>) }
+        delete older.launch
+        return older
+      })
+      const answer = await dispatch('openSession', { handover: 'mine', callerSessionId: 'caller' })
+      expect(answer).toMatchObject({
+        ok: true,
+        result: { sessionId: 'tab-1', warnings: [HANDOVER_LAUNCH_UNREAD] }
+      })
+      expect(spawned()).toMatchObject({
+        claudeMode: true,
+        model: 'claude-sonnet-5',
+        dangerousMode: true
+      })
+      expect(spawned().permissionMode).toBeUndefined()
+    })
+  })
+
+  it('refuses attachToParent, groupId, resume and workspace, and another machine, starting nothing', async () => {
+    for (const [extra, words] of [
+      [{ attachToParent: true }, HANDOVER_WITH_ATTACH],
+      [{ groupId: 'g1' }, HANDOVER_WITH_GROUP],
+      [{ resumeSessionId: 'conv-1' }, HANDOVER_WITH_RESUME],
+      [{ workspace: 'Other' }, HANDOVER_WITH_WORKSPACE],
+      [{ server: 'local' }, HANDOVER_DIFFERENT_MACHINES]
+    ] as const) {
+      const handover = 'server' in extra ? srv('caller') : 'mine'
+      const answer = await dispatch('openSession', {
+        handover,
+        callerSessionId: 'caller',
+        ...extra
+      })
+      expect(answer).toMatchObject({ ok: false, error: words })
+    }
+    expect(spawnSession).not.toHaveBeenCalled()
+    expect(sessionsPreviewHandOver).not.toHaveBeenCalled()
+  })
+
+  it('answers the rule’s refusal in its words before any tab starts', async () => {
+    sessionsPreviewHandOver.mockRejectedValueOnce(
+      new Error(
+        handoverRefusalMessage('This session is not a tab of the sidebar: only a tab hands over')
+      )
+    )
+    const answer = await dispatch('openSession', { handover: 'mine', callerSessionId: 'caller' })
+    expect(answer).toMatchObject({
+      ok: false,
+      error: 'This session is not a tab of the sidebar: only a tab hands over'
+    })
+    expect(spawnSession).not.toHaveBeenCalled()
+  })
+
+  it('names the open tab when the handover itself fails after the start', async () => {
+    sessionsHandOver.mockRejectedValueOnce(
+      new Error(handoverRefusalMessage('The session tab-1 keeps no record'))
+    )
+    const answer = await dispatch('openSession', { handover: 'mine', callerSessionId: 'caller' })
+    expect({ ...answer, requestId: undefined }).toEqual({
+      ok: true,
+      result: {
+        sessionId: 'tab-1',
+        groupId: null,
+        warnings: [
+          'The tab is open but the handover was not made: The session tab-1 keeps no record. Make it with clave_hand_over.'
+        ]
+      }
+    })
+  })
+
+  it('clave_hand_over folds a plain tab at once, the subject named by sessionId, to "mine" the caller', async () => {
+    const answer = await dispatch('handOver', {
+      callerSessionId: 'other',
+      sessionId: 'caller',
+      to: 'mine'
+    })
+    expect({ ...answer, requestId: undefined }).toEqual({
+      ok: true,
+      result: {
+        sessionId: 'caller',
+        to: 'other',
+        groupId: 'g1',
+        handover: {
+          from: 'caller',
+          name: NAME,
+          kind: 'fold',
+          changed: true,
+          renamed: [
+            { sessionId: 'caller', name: `(1/2) ${NAME}` },
+            { sessionId: 'other', name: NAME }
+          ],
+          nested: ['helper', 'caller'],
+          parentId: 'coord'
+        }
+      }
+    })
+    expect(sessionsHandOver).toHaveBeenCalledExactlyOnceWith('caller', 'other', undefined)
+    expect(sessionsChangeWork).not.toHaveBeenCalled()
+    expect(rows()).toEqual(['other', 'caller', 'helper'])
+    expect(useSessionStore.getState().sidebarUndoStack).toEqual([])
+  })
+  it('answers a second handover of a server tab once the server stores the rows in rank order', async () => {
+    // A connected server whose layout this window saves through its pipeline,
+    // each save answered a moment later, as a real server's is.
+    const { startDesktopFleet, applyFleetSnapshot } = await import('../store/fleet-store')
+    const s9 = (id: string): string => resourceKey('session', 'srv-9', id)
+    const g9 = resourceKey('group', 'srv-9', 'wave')
+    let revision = 1
+    const stored: string[][] = []
+    const fleetSaveLayout = vi.fn(
+      async (_server: string, layout: { groups: Array<{ id: string; sessionIds: string[] }> }) => {
+        await new Promise((r) => setTimeout(r, 20))
+        stored.push([...(layout.groups.find((g) => g.id === g9)?.sessionIds ?? [])])
+        return { revision: ++revision }
+      }
+    )
+    Object.assign(globals.window.electronAPI, {
+      fleetSaveLayout,
+      fleetList: vi.fn(async () => []),
+      onFleetSnapshot: vi.fn(() => () => {}),
+      onFleetRequests: vi.fn(() => () => {}),
+      onFleetStatus: vi.fn(() => () => {}),
+      onFleetConnectionsChanged: vi.fn(() => () => {})
+    })
+    startDesktopFleet()
+    useFleetStore.setState((s) => ({
+      statuses: { ...s.statuses, 'srv-9': { serverId: 'srv-9', state: 'connected' } as never }
+    }))
+    const chat = (id: string): Record<string, unknown> => ({
+      id: s9(id),
+      provider: 'codex',
+      transport: 'events',
+      cwd: '/lane',
+      windowKey: 'server',
+      state: 'idle',
+      createdAt: 1,
+      adapterId: 'codex-chat',
+      title: id
+    })
+    applyFleetSnapshot({
+      serverId: 'srv-9',
+      sessions: ['first', 'second', 'third', 'lane'].map(chat),
+      records: [],
+      layout: {
+        windowKey: 'server',
+        revision: 1,
+        groups: [
+          {
+            id: g9,
+            name: 'Wave',
+            cwd: null,
+            sessionIds: [s9('first'), s9('lane'), s9('second'), s9('third')],
+            terminals: [],
+            collapsed: false
+          }
+        ],
+        displayOrder: [g9]
+      }
+    } as never)
+    const fold = (from: string, to: string, earlier: string[]): unknown => ({
+      from,
+      to,
+      kind: 'fold',
+      name: 'Wave',
+      changed: true,
+      renamed: [],
+      nested: [...earlier, from].map((id) => ({ id, under: to })),
+      openers: [],
+      work: [],
+      fold: [...earlier, from],
+      placeSuccessor: 'before'
+    })
+    try {
+      sessionsHandOver.mockImplementationOnce(async (from: string, to: string) =>
+        fold(from, to, [])
+      )
+      await dispatch('handOver', {
+        callerSessionId: s9('first'),
+        sessionId: 'mine',
+        to: s9('second')
+      })
+      expect(stored.at(-1)).toEqual([s9('second'), s9('first'), s9('lane'), s9('third')])
+      sessionsHandOver.mockImplementationOnce(async (from: string, to: string) =>
+        fold(from, to, [s9('first')])
+      )
+      const answer = await dispatch('handOver', {
+        callerSessionId: s9('second'),
+        sessionId: 'mine',
+        to: s9('third')
+      })
+      expect(answer).toMatchObject({ ok: true })
+      // As the tool answers, the server already holds the newest, then (1/3),
+      // then (2/3): never the first move's layout alone.
+      expect(stored.at(-1)).toEqual([s9('third'), s9('first'), s9('second'), s9('lane')])
+    } finally {
+      useFleetStore.setState((s) => ({
+        statuses: { ...s.statuses, 'srv-9': { serverId: 'srv-9', state: 'disconnected' } as never }
+      }))
+    }
+  })
+
+  it('moves no row when the handover was already made, and still says the group', async () => {
+    await dispatch('handOver', { callerSessionId: 'other', sessionId: 'caller', to: 'mine' })
+    const rowsBefore = rows()
+    // Made already: the rule answers the facts as they stand, nothing to write.
+    sessionsHandOver.mockImplementationOnce(async (from: string, to: string) => ({
+      from,
+      to,
+      kind: 'fold',
+      name: NAME,
+      changed: false,
+      renamed: [],
+      nested: [],
+      openers: [],
+      work: [],
+      fold: [],
+      placeSuccessor: 'before'
+    }))
+    const moveItems = useSessionStore.getState().moveItems
+    const moved = vi.fn(moveItems)
+    useSessionStore.setState({ moveItems: moved })
+    try {
+      const again = await dispatch('handOver', {
+        callerSessionId: 'other',
+        sessionId: 'caller',
+        to: 'mine'
+      })
+      expect(again).toMatchObject({
+        ok: true,
+        result: { groupId: 'g1', handover: { changed: false } }
+      })
+      expect(moved).not.toHaveBeenCalled()
+      expect(rows()).toEqual(rowsBefore)
+    } finally {
+      useSessionStore.setState({ moveItems })
+    }
+  })
+
+  it('brings the window’s memory of the opens in line, as main’s is on road B', async () => {
+    useSessionStore.setState((state) => ({
+      sessions: [...state.sessions, { id: 'memo', name: 'memo', sessionType: 'local' } as never]
+    }))
+    // Only this window's memory says the caller opened memo, and other.
+    followOpener('memo', 'caller')
+    followOpener('other', 'caller')
+    await dispatch('handOver', { callerSessionId: 'caller', to: 'other' })
+    const listed = await dispatch('list', {})
+    const parents = new Map(
+      (listed.result as { sessions: Array<{ id: string; parentId?: string }> }).sessions.map(
+        (s) => [s.id, s.parentId]
+      )
+    )
+    expect(parents.get('memo')).toBe('other')
+    expect(parents.get('helper')).toBe('other')
+    // other answered the caller in that memory alone: it takes the caller's opener.
+    expect(parents.get('other')).toBe('coord')
+    followOpener('memo', null)
+    followOpener('other', null)
+    followOpener('helper', null)
+    // An open with handover keeps the same memory in line.
+    followOpener('memo', 'other')
+    await dispatch('openSession', { handover: 'other', callerSessionId: 'coord' })
+    const after = await dispatch('list', {})
+    const parent = (
+      after.result as { sessions: Array<{ id: string; parentId?: string }> }
+    ).sessions.find((s) => s.id === 'memo')?.parentId
+    expect(parent).toBe('tab-1')
+    followOpener('memo', null)
+  })
+
+  it('clave_hand_over offers a role a tab holds, and refuses two machines', async () => {
+    const lane = { unit: 'lane-a', kind: 'lane', label: 'A', role: 'lead', standing: 'current' }
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((s) => (s.id === 'caller' ? { ...s, work: lane as never } : s))
+    }))
+    const offered = await dispatch('handOver', { callerSessionId: 'caller', to: 'other' })
+    expect(offered).toMatchObject({ ok: true, result: { sessionId: 'caller' } })
+    expect(sessionsChangeWork).toHaveBeenCalledExactlyOnceWith('caller', {
+      type: 'offer',
+      to: 'other'
+    })
+    expect(sessionsHandOver).not.toHaveBeenCalled()
+    const split = await dispatch('handOver', { callerSessionId: 'other', to: srv('other') })
+    expect(split).toMatchObject({ ok: false, error: HANDOVER_DIFFERENT_MACHINES })
+    expect(sessionsHandOver).not.toHaveBeenCalled()
   })
 })

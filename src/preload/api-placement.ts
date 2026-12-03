@@ -145,11 +145,13 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   listSessions: localBecause("this Mac's ptys; a server's come in fleetSnapshot"),
   setSessionDisplayName: routed,
   setSessionViewRecord: routed,
-  sessionsChangeWork: wrongForServerTab(
-    "a server tab's work assignment is written to this Mac's records (PRDCT-4334; the server client has sessions.changeWork)"
-  ),
+  // PRDCT-5399: a server tab's work changes on that server, its answer keyed.
+  sessionsChangeWork: routed,
   // PRDCT-4997: both ends on the server that owns them, a split pair refused.
   sessionsNest: routed,
+  // PRDCT-5678: both tabs on the server that owns them, a split pair refused.
+  sessionsHandOver: routed,
+  sessionsPreviewHandOver: routed,
   setSessionWorkspace: routed,
   tmuxAvailable: local,
   listSessionRecords: localBecause("this Mac's records; a server's come in fleetSnapshot"),
@@ -167,12 +169,10 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   ackRehomed: localBecause("a move between this Mac's windows"),
   onSessionRenamed: routed,
   onSessionNested: routed,
-  onSessionWorkChanged: wrongForServerTab(
-    "only this Mac's server's work changes are heard: a server tab's are not relayed (PRDCT-4334)"
-  ),
-  onSessionProjectsRead: wrongForServerTab(
-    "only this Mac's server's readings are heard: a server tab's arrive in readTabProjects' answer (PRDCT-4334)"
-  ),
+  onSessionOpenerChanged: routed,
+  // PRDCT-5399: each server's work changes and readings, keyed by their server.
+  onSessionWorkChanged: routed,
+  onSessionProjectsRead: routed,
   onSessionPageChanged: wrongForServerTab(
     "only this Mac's server's page changes are heard: a server tab's are not relayed (PRDCT-4334)"
   ),

@@ -19,6 +19,8 @@
     "./work": "./src/work.ts",
     "./work-rules": "./src/work-rules.ts",
     "./nest-rules": "./src/nest-rules.ts",
+    "./handover-names": "./src/handover-names.ts",
+    "./handover-rules": "./src/handover-rules.ts",
     "./tab-projects-rules": "./src/tab-projects-rules.ts",
     "./tab-projects": "./src/tab-projects.ts",
     "./settings": "./src/settings/index.ts",

@@ -36,6 +36,23 @@ export interface OpsLayout<G extends OpsGroup> {
 
 export type MovePosition = 'before' | 'after' | 'inside'
 
+/** Every row the layout places: the top level's, groups aside, and each
+ *  group's members. What a road that moves a tab reads its nest from, so it
+ *  never carries a tab the layout does not hold (PRDCT-5484). */
+export function layoutRowIds(layout: {
+  readonly groups: ReadonlyArray<{
+    readonly id: string
+    readonly sessionIds: ReadonlyArray<string>
+  }>
+  readonly displayOrder: ReadonlyArray<string>
+}): string[] {
+  const groupIds = new Set(layout.groups.map((g) => g.id))
+  return [
+    ...layout.displayOrder.filter((id) => !groupIds.has(id)),
+    ...layout.groups.flatMap((g) => g.sessionIds)
+  ]
+}
+
 /** Move `itemIds` (session ids, file-tab ids, or group ids) relative to
  *  `targetId`. Returns the new layout, or null when the move changes nothing —
  *  a drop back onto the row's own place, or a move a group cannot make (into

@@ -235,6 +235,22 @@ export async function run(t) {
       })
       t.check('the server’s layout carries the view', !!viewOnServer, viewOnServer)
 
+      // A tab the agent opens nested while its own tab stands at the top
+      // level: drawn under the agent, its row right behind the agent's.
+      const helper = toolPayload(
+        await client.call('clave_open_session', {
+          cwd: ROOT,
+          mode: 'terminal',
+          name: 'Nested helper',
+          attachToParent: true
+        })
+      )
+      t.check('a nested helper opens', typeof helper?.sessionId === 'string', helper)
+      const helperDrawn = await until(async () =>
+        (await foldedUnder(win, agent.sessionId, helper.sessionId)) ? true : null
+      )
+      t.check('and is drawn under the agent that opened it', helperDrawn === true)
+
       // clave_move_session into the group: served, the tab inside the group.
       const moved = toolPayload(
         await client.call('clave_move_session', { sessionId: agent.sessionId, groupId })
@@ -249,6 +265,48 @@ export async function run(t) {
       t.check('the window draws the tab inside the group', inGroup === true, {
         groups: await drawnGroups(win)
       })
+      // The tab nested under it goes into the group with it (PRDCT-5484): left
+      // at the top level, it came out of the group as a row of its own each
+      // time the group folded.
+      const together = await until(async () => {
+        const ids =
+          (await layoutOf(disc, key))?.groups.find((g) => g.id === groupId)?.sessionIds ?? []
+        return ids[ids.indexOf(agent.sessionId) + 1] === helper.sessionId ? ids : null
+      })
+      t.check(
+        'the tab nested under it moved into the group with it, right behind it',
+        !!together,
+        await layoutOf(disc, key)
+      )
+      const header = win.locator(`[data-sidebar-item-id="${groupId}"]`)
+      const folded = async (want) =>
+        until(async () =>
+          (await win
+            .locator(`.group-scope:has([data-sidebar-item-id="${groupId}"]) .group-rail`)
+            .getAttribute('data-group-collapsed')) === (want ? 'true' : null)
+            ? true
+            : null
+        )
+      const ownRows = () =>
+        win.locator(`[data-sidebar-item-id="${helper.sessionId}"]:not([data-sidebar-nested-root])`)
+      await header.locator('.sidebar-tab-icon').first().click()
+      t.check('the group folds', (await folded(true)) === true)
+      await win.waitForTimeout(400)
+      t.equal(
+        'folded, the group hides the nested tab with its parent: no row of its own outside',
+        await ownRows().count(),
+        0
+      )
+      await header.locator('.sidebar-tab-icon').first().click()
+      t.check('and unfolds', (await folded(false)) === true)
+      // The helper goes, so what follows reads the section as it was.
+      await client.call('clave_close_session', { sessionId: helper.sessionId })
+      const helperGone = await until(async () =>
+        (await callMcp(app, 'list', {}))?.sessions?.some((x) => x.id === helper.sessionId)
+          ? null
+          : true
+      )
+      t.check('the helper closes', helperGone === true)
 
       // clave_add_group_terminal: served, the terminal's session started by the
       // server with its link, linked on the layout, taken in by the window.

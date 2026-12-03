@@ -29,16 +29,26 @@ import type {
 import type { SessionInput } from '../../shared/session-model'
 import {
   applyWorkChange,
+  takeoverOf,
   takeoverRenames,
   WorkChangeRefusal,
   type WorkAssignment
 } from '@clave/contract/work-rules'
 import { applyNest, NestRefusal, type NestRecord } from '@clave/contract/nest-rules'
+import {
+  chainRenames,
+  handoverOpeners,
+  handoverPlan,
+  handoverPreview,
+  HandoverRefusal,
+  type HandoverRecord
+} from '@clave/contract/handover-rules'
 import type { PtySpawnOptions } from '../pty-manager'
 import { type SessionManager, sessionManager } from './session-manager'
 import { preparePrompt } from './attachments'
 import * as titleGenerator from '../title-generator'
 import { rememberChatEffort, rememberChatModel } from './chat-model-default'
+import { sameModelId } from '../../shared/model-name'
 import { rememberChatView } from './chat-view-default'
 import {
   type SessionInfoResult,
@@ -48,6 +58,14 @@ import {
   writeTerminal
 } from './lifecycle'
 import { type SessionRecordsSource, sessionRecords } from './records'
+import { handoverLaunch } from './handover-launch'
+
+type SessionEvent = Extract<SessionStream, { kind: 'event' }>['event']
+
+/** How long a pick written to a session waits for the session's word that it
+ *  runs on it before it is let go, unremembered (PRDCT-5505). A Claude CLI
+ *  started by the switch itself answers within seconds. */
+const PICK_WORD_MS = 60_000
 
 /** Built-in adapters whose `provider_event` is the CLI's own frame, verbatim. */
 const RAW_WIRE_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'codex'])
@@ -124,9 +142,82 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
     if (workspaceId !== undefined) current.workspaceId = workspaceId
     return current
   }
+  /** The records the handover rule reads (PRDCT-5678): every record this
+   *  host keeps, its name the live title when it keeps none of its own, plus
+   *  each live session whose record is not on disk yet. A windowless key is
+   *  empty on a session and absent on a record: both read as none. */
+  const handoverRecords = (): HandoverRecord[] => {
+    const all = new Map<string, HandoverRecord>()
+    for (const r of ptyManager.listHandoverRecords())
+      all.set(r.id, r.name ? r : { ...r, name: manager.get(r.id)?.title ?? '' })
+    for (const s of manager.list())
+      if (!all.has(s.id))
+        all.set(s.id, {
+          id: s.id,
+          name: s.title,
+          windowKey: s.windowKey || null,
+          workspaceId: s.workspaceId || null
+        })
+    return [...all.values()]
+  }
   /** The key of the window the session's record names, for the per-window
    *  arm of its news when no server publishes them. */
   const windowOf = (id: string): string | null => manager.get(id)?.windowKey ?? null
+  // A model or an effort picked in a composer becomes the next chat's
+  // default once the session says it runs on it, never before (Valentin's
+  // report #423, PRDCT-5505): remembered as it was written, a pick the
+  // provider refused, or applied as another level (Claude Code acknowledges
+  // any effort and runs at what the model takes), became the default all the
+  // same. The word is the session's own on its stream, naming the very
+  // value: an error first, the end of the session or a minute of silence
+  // leaves the default as it was, and a newer pick of the same kind on the
+  // same tab replaces one still waiting, so the older's answer is not taken
+  // for it. Listening starts before the write: some adapters answer inside it.
+  const waitingPicks = new Map<string, () => void>()
+  const rememberOnWord = (
+    id: string,
+    kind: 'model' | 'effort',
+    names: (event: SessionEvent) => boolean,
+    remember: () => void
+  ): (() => void) => {
+    const key = `${id}\u0000${kind}`
+    waitingPicks.get(key)?.()
+    let offStream = (): void => {}
+    let offExit = (): void => {}
+    const letGo = (): void => {
+      offStream()
+      offExit()
+      clearTimeout(timer)
+      if (waitingPicks.get(key) === letGo) waitingPicks.delete(key)
+    }
+    const timer = setTimeout(letGo, PICK_WORD_MS)
+    timer.unref?.()
+    waitingPicks.set(key, letGo)
+    offExit = manager.subscribeExit(id, letGo)
+    offStream = manager.subscribe(id, (stream) => {
+      if (stream.kind !== 'event') return
+      if (stream.event.type === 'error') letGo()
+      else if (names(stream.event)) {
+        letGo()
+        remember()
+      }
+    })
+    return letGo
+  }
+  /** The write itself, awaited: a write that fails at once or later reaches
+   *  the caller, and its pick is never remembered. */
+  const writeOrLetGo = async (
+    id: string,
+    value: SessionInput,
+    letGo: (() => void) | undefined
+  ): Promise<void> => {
+    try {
+      await manager.write(id, value)
+    } catch (error) {
+      letGo?.()
+      throw error
+    }
+  }
   const host: SessionHostService = {
     list: (windowKey) => manager.list(windowKey).map(project),
     get: (id) => {
@@ -137,18 +228,14 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       const off = manager.subscribe(id, (value) => {
         if (!isRawWireFrame(value)) listener(value)
       })
-      // A pane that subscribes after the list last changed would otherwise
-      // show nothing running until the next change.
-      const background = manager.background(id)
-      if (background.length)
-        listener({ kind: 'event', event: { type: 'background_tasks', tasks: background } })
-      // Nor would it name the model: OpenCode and Pi say it once, at the
-      // handshake, to the first pane alone.
-      const meta = manager.meta(id)
-      if (meta) listener({ kind: 'event', event: meta })
-      // Nor show a message that waits for the agent (PRDCT-4566).
-      const waiting = manager.waiting(id)
-      if (waiting) listener({ kind: 'event', event: waiting })
+      // What the session holds now, each piece whole, the empty ones too
+      // (`SessionManager.current`): a pane that subscribes after a piece
+      // last changed would otherwise show none of it until the next change
+      // (what runs in the background, the model OpenCode and Pi say once at
+      // the handshake, a message waiting for the agent, PRDCT-4566), and a
+      // pane subscribing again after its connection dropped would keep
+      // showing what ended meanwhile (PRDCT-5396, PRDCT-5397).
+      for (const event of manager.current(id)) listener({ kind: 'event', event })
       manager.ready(id)
       return off
     },
@@ -167,23 +254,42 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       }
       const value = input as SessionInput
       if (value.type === 'set_model') {
-        // The composer's pick is the next chat's default too. Remembered only
-        // once the session took the switch: a refused name throws before this.
-        // A move the policy makes at a cap says `remember: false` (PRDCT-4302):
-        // Opus at the Fable cap is this tab's way on, not the person's pick.
-        manager.write(id, value)
+        // The composer's pick is the next chat's default too, once the
+        // session says it runs on it (`rememberOnWord`). A move the policy
+        // makes at a cap says `remember: false` (PRDCT-4302): Opus at the
+        // Fable cap is this tab's way on, not the person's pick.
         const { adapterId, provider } = manager.get(id) ?? {}
         // An OpenCode or Pi pick stays the tab's (PRDCT-4427): its models are
         // its connection's provider's, which the next chat may not run on.
         const own = provider === 'opencode' || provider === 'pi'
-        if (adapterId && !own && value.remember !== false) rememberChatModel(adapterId, value.model)
-        return
+        const picked = value.model
+        const letGo =
+          adapterId && !own && value.remember !== false
+            ? rememberOnWord(
+                id,
+                'model',
+                // Back to the provider's default names no model to wait for:
+                // the session's next word on its model, whichever, answers it.
+                (event) =>
+                  event.type === 'session_meta' &&
+                  (picked === null || (event.model !== null && sameModelId(event.model, picked))),
+                () => rememberChatModel(adapterId, picked)
+              )
+            : undefined
+        return writeOrLetGo(id, value, letGo)
       }
       if (value.type === 'set_effort') {
-        manager.write(id, value)
         const adapterId = manager.get(id)?.adapterId
-        if (adapterId) rememberChatEffort(adapterId, value.effort)
-        return
+        const picked = value.effort
+        const letGo = adapterId
+          ? rememberOnWord(
+              id,
+              'effort',
+              (event) => event.type === 'effort' && event.effort === picked,
+              () => rememberChatEffort(adapterId, picked)
+            )
+          : undefined
+        return writeOrLetGo(id, value, letGo)
       }
       if (value.type !== 'user_message') return manager.write(id, value)
       // A chat tab is named by its first message, and this is where that
@@ -244,15 +350,45 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       if (!session) throw new Error(`Unknown session: ${id}`)
       const folderName = ptyManager.getSession(id)?.folderName ?? ''
       const next = name.trim() || folderName
+      // The chain is read by name, so a rename carries it (PRDCT-5678): the
+      // sessions numbered under the name the tab showed before are renamed
+      // under the new one (`chainRenames`), read before the tab's own write.
+      const records = handoverRecords()
+      const before = records.find((r) => r.id === id)?.name ?? session.title
+      const chain = chainRenames(records, id, before, next)
       // The name on the record, as the sidebar's rename keeps it: equal to
       // the folder name means "no name", and a rename protects it from the
       // auto-title (`userRenamed`).
       ptyManager.setSessionDisplayName(id, next === folderName ? null : next, true)
-      return project(manager.get(id) ?? session)
+      const written = chain.filter((r) => ptyManager.setSessionDisplayName(r.id, r.name, true))
+      return { session: project(manager.get(id) ?? session), chain: written }
     },
     // ── Wave 6, lane A: the window's name and page, on the record only ──
     keepOnRecord: (id, { name, page, claudeSessionId, workspaceId, window }) => {
-      if (name) ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
+      // A name write that changes the name the tab shows carries the chain,
+      // as `rename` does, whatever `userRenamed` says (PRDCT-5678): a
+      // person's rename, the reset a `/clear` makes (the folder's name back)
+      // and an automatic title the record keeps. The name the tab shows is
+      // read before the write and after it (its display name, else its live
+      // title), and the sessions numbered under the old one are renamed
+      // under the new. A title the record drops (an automatic title over a
+      // name a rename gave) changes nothing, so it carries nothing. Every
+      // record is read only when the incoming name differs from the one the
+      // tab's record holds: the same name again, the common case, reads none.
+      let chain: { id: string; name: string }[] = []
+      if (name) {
+        const held = ptyManager.getSessionRecord(id)?.displayName?.trim() || null
+        const incoming = name.displayName?.trim() || null
+        const records = incoming !== held ? handoverRecords() : []
+        const before = records.find((r) => r.id === id)?.name
+        const written = ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
+        if (written && before !== undefined) {
+          const after = handoverRecords().find((r) => r.id === id)?.name ?? before
+          chain = chainRenames(records, id, before, after).filter((r) =>
+            ptyManager.setSessionDisplayName(r.id, r.name, true)
+          )
+        }
+      }
       if (page !== undefined) ptyManager.setSessionViewRecord(id, page)
       if (claudeSessionId !== undefined) ptyManager.setSessionClaudeSessionId(id, claudeSessionId)
       if (workspaceId !== undefined) ptyManager.setSessionWorkspace(id, workspaceId)
@@ -261,6 +397,7 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
         if (record && (record.windowKey || null) === window.expectedKey)
           ptyManager.setSessionWindowKey(id, window.key)
       }
+      return chain
     },
     // ── PRDCT-4123: which work a session does, on the records ──
     // The rule (`work-rules.ts`) reads every record this host keeps, the
@@ -291,9 +428,10 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
             : `The session ${first.id} keeps no record, so its work cannot be kept`
         )
       for (const update of rest) ptyManager.setSessionWork(update.id, update.work)
-      // An accepted handover renames (`takeoverRenames`): the successor takes
-      // its predecessor's name, the predecessor first becoming `<name> · gen
-      // <n>`, n past every generation an open tab already bears, so no two
+      // An accepted handover renames (`takeoverRenames`, one naming with the
+      // fold, PRDCT-5678): the earlier holders renumbered `(k/N) <name>`,
+      // then the predecessor becoming `(g/N) <name>`, g past every rank an
+      // open tab already bears, then the successor taking the name, so no two
       // open tabs share the name for a moment. Written as a rename is,
       // protected from the auto-title.
       const renamed = takeoverRenames(
@@ -305,7 +443,14 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
         new Set(manager.list().map((s) => s.title))
       )
       for (const r of renamed) ptyManager.setSessionDisplayName(r.id, r.name, true)
-      return { changed: updates, renamed }
+      // The openers follow the accepted handover as they follow a handover
+      // made in one call (PRDCT-5678, `handoverOpeners`): the successor
+      // answers the predecessor's opener, the tabs the predecessor opened
+      // answer the successor. After the names.
+      const takeover = takeoverOf(updates, id, change)
+      const openers = takeover ? handoverOpeners(handoverRecords(), takeover.predecessor, id) : []
+      for (const o of openers) ptyManager.setSessionOpenedBy(o.id, o.openedBy)
+      return { changed: updates, renamed, openers }
     },
     // ── PRDCT-4997: which tab a tab is nested under, on the records ──
     // The rule (`nest-rules.ts`) reads every record this host keeps, as the
@@ -330,6 +475,70 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       if (result.changed && !ptyManager.setSessionSpawnedBy(id, result.under))
         throw new NestRefusal('This session keeps no record, so where it is nested cannot be kept')
       return result
+    },
+    // ── PRDCT-5678: a tab hands over to a successor, on the records ──
+    // The rule (`handover-rules.ts`) reads every record this host keeps, as
+    // the nesting does, plus each live session whose record is not on disk
+    // yet. Both tabs must keep a record before anything is written: a
+    // handover half written (the names without the links) would be worse
+    // than none. Then the plan is written in its order: the work first, as
+    // `changeWork` writes it, the names, the nest links (the successor's,
+    // the children's, the holder's), the openers. A plan already made writes
+    // nothing. The preview carries the launch `from` was running on, read
+    // here off its record once for every road (`handover-launch.ts`).
+    previewHandOver: (from) => ({
+      ...handoverPreview(handoverRecords(), from),
+      launch: handoverLaunch(ptyManager.getSessionRecord(from) ?? undefined, manager.get(from))
+    }),
+    handOver: (from, to, options) => {
+      const plan = handoverPlan(handoverRecords(), from, to, options, Date.now())
+      if (!plan.changed) return plan
+      const kept = new Set(ptyManager.listHandoverRecords().map((r) => r.id))
+      for (const id of [from, to])
+        if (!kept.has(id))
+          throw new HandoverRefusal(
+            id === from
+              ? 'This session keeps no record, so the handover cannot be kept'
+              : `The session ${id} keeps no record, so the handover cannot be kept`
+          )
+      // Listed is not enough: the writers must reach both records now. A
+      // terminal this process has not taken back (a restored tab whose start
+      // was refused) keeps its record under its tmux name, which only a
+      // session the backend holds gives, so nothing could be written for it
+      // and the plan would be answered as made with nothing kept. The same
+      // holds for a few seconds after the app's start when its server runs
+      // apart and is still taking the tabs back, which is why the words say
+      // to try again before they say to resume. A terminal whose agent has
+      // exited is still held, and a Clave server's terminals are keyed by
+      // their id: both are written as any other tab.
+      for (const id of [from, to])
+        if (!ptyManager.getSessionRecord(id))
+          throw new HandoverRefusal(
+            id === from
+              ? "This tab's record cannot be written right now: try again in a moment, and if the tab is stopped, resume it first"
+              : `The record of the tab ${id} cannot be written right now: try again in a moment, and if that tab is stopped, resume it first`
+          )
+      // Both records are writable, and a plan that changed always holds a
+      // name or a link for one of them, so its `changed` stands. The lists
+      // hold what the records hold now, nothing more: an earlier session or
+      // a helper whose record cannot be written is left out of the answer,
+      // so the server tells the windows nothing about it and no road places
+      // a row the records do not nest (PRDCT-5678).
+      const work = plan.work.filter((u) => ptyManager.setSessionWork(u.id, u.work))
+      const renamed = plan.renamed.filter((r) =>
+        ptyManager.setSessionDisplayName(r.id, r.name, true)
+      )
+      const nested = plan.nested.filter((n) => ptyManager.setSessionSpawnedBy(n.id, n.under))
+      const openers = plan.openers.filter((o) => ptyManager.setSessionOpenedBy(o.id, o.openedBy))
+      const unnested = new Set(plan.nested.filter((n) => !nested.includes(n)).map((n) => n.id))
+      return {
+        ...plan,
+        work,
+        renamed,
+        nested,
+        openers,
+        fold: plan.fold.filter((id) => !unnested.has(id))
+      }
     },
     setPage: (id, page) => {
       if (!manager.get(id)) throw new Error(`Unknown session: ${id}`)

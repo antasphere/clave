@@ -22,6 +22,7 @@ import type {
 import type { WorkAssignment, WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import type { TabProjects } from '@clave/contract/tab-projects-rules'
 import type { NestResult } from '@clave/contract/nest-rules'
+import type { HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 import type { TimelinePage } from '@clave/contract/timeline'
 
 /** Additive wire contract for adapter stream consumers. Existing PTY IPC is unchanged. */
@@ -580,6 +581,11 @@ export interface SessionRecord {
   permissionDefault?: string
   /** PRDCT-4540: the provider the process went to off its connection. */
   connectionLeftFor?: string
+  /** PRDCT-5399: the limit report still open on the tab, and the plan its
+   *  agent last wrote. A listing says both on every record, null for none;
+   *  a record without the key comes from a host that predates them. */
+  limitReported?: LimitReport | null
+  planFilePath?: string | null
   /** The thread a Codex chat tab resumes on relaunch. */
   codexThreadId?: string
   /** Lane D (PRDCT-4427): the OpenCode session an OpenCode chat tab resumes
@@ -1215,6 +1221,13 @@ export interface ElectronAPI extends FleetDesktopAPI {
   /** PRDCT-4997: nest the tab under another tab, or take it out with null,
    *  through the server; a refusal rejects with the rule's sentence. */
   sessionsNest: (id: string, under: string | null) => Promise<NestResult>
+  /** PRDCT-5678: hand the tab `from` over to the tab `to` through the
+   *  server (the rule decides, the records are written, the windows told);
+   *  a refusal rejects with the rule's sentence, marked. */
+  sessionsHandOver: (from: string, to: string, name?: string) => Promise<HandoverPlan>
+  /** PRDCT-5678: what a successor of `from` would inherit, refused as the
+   *  handover would refuse on `from`'s side. */
+  sessionsPreviewHandOver: (from: string) => Promise<HandoverPreview>
   setSessionWorkspace: (id: string, workspaceId: string | null) => Promise<void>
   tmuxAvailable: () => Promise<boolean>
   listSessionRecords: (filter?: { ids?: string[] }) => Promise<SessionRecord[]>
@@ -1253,6 +1266,11 @@ export interface ElectronAPI extends FleetDesktopAPI {
   /** PRDCT-4997: the tab a tab is nested under changed on its record; null
    *  when it was taken out. */
   onSessionNested: (callback: (payload: { id: string; under: string | null }) => void) => () => void
+  /** PRDCT-5678: the tab a tab answers as its opener changed on its record
+   *  (a handover re-pointed it); null when it answers nobody now. */
+  onSessionOpenerChanged: (
+    callback: (payload: { id: string; openedBy: string | null }) => void
+  ) => () => void
   onSessionPageChanged: (
     callback: (payload: {
       id: string

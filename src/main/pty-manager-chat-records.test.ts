@@ -30,6 +30,8 @@ const mocks = vi.hoisted(() => {
       setSessionClaudeSessionId: vi.fn(),
       setSessionCodexThreadId: vi.fn(),
       setSessionRuntime: vi.fn(),
+      setSessionLimitReported: vi.fn(() => true),
+      setSessionPlanFile: vi.fn(() => true),
       getSessionRecord: vi.fn(() => null),
       tmuxNameOf: vi.fn(() => null),
       waitForTmuxSessionGone: vi.fn(async () => undefined),
@@ -746,6 +748,147 @@ describe('a chat starts on the effort last picked in a composer', () => {
   })
 })
 
+// Valentin's report #423 (PRDCT-5505): a chat started on the effort last
+// picked in another chat, appended after its profile's own and so winning
+// over it. Its own comes first now, the launch's still before both, and the
+// record says from the first frame the level the chat starts on.
+describe("a chat starts on its profile's own effort (#423, PRDCT-5505)", () => {
+  const spawned = (adapter: {
+    spawn: { mock: { calls: unknown[][] } }
+  }): { effort?: string; options: { effort?: string; model?: string } } =>
+    adapter.spawn.mock.calls.at(-1)![0] as {
+      effort?: string
+      options: { effort?: string; model?: string }
+    }
+  const recorded = (): Record<string, unknown> =>
+    (
+      mocks.backend.writeEventSessionRecord.mock.calls.at(-1) as unknown as [
+        Record<string, unknown>
+      ]
+    )[0]
+  const profile = (command: string[], additionalArgs: string[] = []): Record<string, unknown> => ({
+    id: 'claude-chat',
+    name: 'Claude (chat)',
+    family: command.includes('codex') ? 'codex' : 'claude',
+    command,
+    additionalArgs
+  })
+  afterEach(() => {
+    mocks.resolvedProfile = null
+  })
+
+  it("wins over the effort last picked, in Claude's --effort and --effort=", async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    mocks.resolvedProfile = profile(['claude'], ['--effort', 'low'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('low')
+    mocks.resolvedProfile = profile(['claude'], ['--effort=medium'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('medium')
+  })
+
+  it('wins over the effort last picked, in the variable an env wrapper sets for Claude', async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    mocks.resolvedProfile = profile(['env', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('low')
+  })
+
+  it("wins over the effort last picked, in Codex's model_reasoning_effort", async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    const codex = { ...mocks.claude, id: 'codex-chat', provider: 'codex' }
+    mocks.manager.getAdapter.mockReturnValue(codex)
+    for (const args of [
+      ['-c', 'model_reasoning_effort="low"'],
+      ['--config', 'model_reasoning_effort=low'],
+      ['--config=model_reasoning_effort="low"'],
+      ['-cmodel_reasoning_effort="low"']
+    ]) {
+      mocks.resolvedProfile = { ...profile(['codex'], args), id: 'codex-chat' }
+      await ptyManager.spawn('/project', { launchProfileId: 'codex-chat', codexMode: true })
+      expect(spawned(codex).options.effort, args.join(' ')).toBe('low')
+    }
+  })
+
+  it('loses to an effort the launch names', async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    mocks.resolvedProfile = profile(['claude'], ['--effort', 'low'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', effort: 'max' })
+    expect(spawned(mocks.claude).options.effort).toBe('max')
+  })
+
+  it("keeps the level of a Claude profile's variable even over a named effort, as the CLI does, and says it", async () => {
+    // Claude Code runs at CLAUDE_CODE_EFFORT_LEVEL whatever --effort says
+    // (2.1.333, read back through its settings answer): the chat and its
+    // record name the level the CLI runs at.
+    mocks.resolvedProfile = profile(
+      ['env', 'CLAUDE_CODE_EFFORT_LEVEL=low', 'claude'],
+      ['--effort', 'high']
+    )
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', effort: 'max' })
+    expect(spawned(mocks.claude).options.effort).toBe('low')
+    expect(recorded()).toMatchObject({ effort: 'low' })
+  })
+
+  it('leaves the last pick for a profile that names no effort, or one that is not a level', async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    mocks.resolvedProfile = profile(['claude'], ['--effort', 'Max!'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('high')
+    mocks.resolvedProfile = profile(['claude'], ['--verbose'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.effort).toBe('high')
+  })
+
+  // The same precedence for the model (#423 criterion 3; pull request #424's
+  // verifier, round 1, V3): Claude's --model and Codex's -m are Clave's own
+  // flags, so a profile names its model in Claude's ANTHROPIC_MODEL, which
+  // the CLI's --model beats, or in Codex's config override.
+  it('starts on the model its profile names, which the model last picked does not override', async () => {
+    mocks.remembered.mockReturnValue('claude-opus-5-5')
+    mocks.resolvedProfile = profile(['env', 'ANTHROPIC_MODEL=claude-haiku-4-5', 'claude'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options).toMatchObject({ model: 'claude-haiku-4-5' })
+    const codex = { ...mocks.claude, id: 'codex-chat', provider: 'codex' }
+    mocks.manager.getAdapter.mockReturnValue(codex)
+    mocks.remembered.mockReturnValue('gpt-remembered')
+    mocks.resolvedProfile = { ...profile(['codex'], ['-c', 'model="gpt-a"']), id: 'codex-chat' }
+    await ptyManager.spawn('/project', { launchProfileId: 'codex-chat', codexMode: true })
+    expect(spawned(codex).options).toMatchObject({ model: 'gpt-a' })
+    // A model the launch names still wins.
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'codex-chat',
+      codexMode: true,
+      model: 'gpt-named'
+    })
+    expect(spawned(codex).options).toMatchObject({ model: 'gpt-named' })
+  })
+
+  // The lane's verifier, round 1 (F5, F6).
+  it("lets a named effort through when the profile's variable is a value the CLI ignores", async () => {
+    mocks.resolvedProfile = profile(['env', 'CLAUDE_CODE_EFFORT_LEVEL=minimal', 'claude'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', effort: 'max' })
+    expect(spawned(mocks.claude).options.effort).toBe('max')
+    expect(recorded()).toMatchObject({ effort: 'max' })
+  })
+
+  it('adds no last pick to a profile that names a model Clave does not pass on', async () => {
+    mocks.remembered.mockReturnValue('claude-opus-5-5')
+    mocks.resolvedProfile = profile(['env', 'ANTHROPIC_MODEL=claude-sonnet-4-5@20250929', 'claude'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(spawned(mocks.claude).options.model).toBeUndefined()
+  })
+
+  it('writes the effort it starts on to the record from the first frame, the profile’s or the last pick', async () => {
+    mocks.rememberedEffort.mockReturnValue('high')
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(recorded()).toMatchObject({ effort: 'high' })
+    mocks.resolvedProfile = profile(['claude'], ['--effort', 'low'])
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(recorded()).toMatchObject({ effort: 'low' })
+  })
+})
+
 // PRDCT-4191: a chat moved to another mode, model or effort came back from a
 // Resume in the ones it was launched with. The provider's acknowledgements
 // are written back to the record, and a restart reads them from there.
@@ -1227,5 +1370,121 @@ describe('a chat tab starts with its writing style, and keeps it (PRDCT-5166)', 
       expect(plain).not.toContain('--append-system-prompt')
       expect(recorded()).not.toHaveProperty('writingStyle')
     })
+  })
+})
+
+// PRDCT-5399: the limit report still open on a chat tab lives on its record,
+// so a window away when it was told reads it there. A restore brings it back
+// and arms it again; a restart carries it only when it keeps the account and
+// the adapter, since a move closes it in the window at once and a record
+// that kept it would put the pill back at the window's next read.
+describe('the open limit report on a chat tab’s record (PRDCT-5399)', () => {
+  const report = { scope: 'shared', resetsAt: 9_000 } as const
+  const served = {
+    type: 'provider_event',
+    provider: 'claude',
+    payload: { type: 'assistant', message: { model: 'claude-opus-5-5', content: [] } }
+  }
+  const recordWith = (fields: Record<string, unknown>): void => {
+    mocks.backend.getSessionRecord.mockImplementation(((id: string) =>
+      id === TAB ? { id: TAB, adapterId: 'claude-chat', ...fields } : null) as never)
+  }
+  const listen = (id: string): ((event: unknown) => void) => {
+    ptyManager.attachListeners(
+      id,
+      () => undefined,
+      () => undefined
+    )
+    return (event) => mocks.streams.get(id)?.({ kind: 'event', event })
+  }
+
+  it('a restore brings the record’s report back and arms it: the first turn served closes it', async () => {
+    recordWith({ limitReported: report })
+    const cleared: string[] = []
+    const stop = ptyManager.onLimitCleared((id) => cleared.push(id))
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'claude-chat',
+      adoptSessionId: TAB,
+      resumeSessionId: CONVERSATION
+    })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: TAB, limitReported: report })
+    )
+    listen(TAB)(served)
+    stop()
+    expect(cleared).toEqual([TAB])
+    expect(mocks.backend.setSessionLimitReported).toHaveBeenCalledWith(TAB, null)
+  })
+
+  it('a fresh tab starts with none, and a restore of a record with none brings none', async () => {
+    const fresh = await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ limitReported: expect.anything() })
+    )
+    await ptyManager.kill(fresh.id, true)
+    recordWith({})
+    const cleared: string[] = []
+    const stop = ptyManager.onLimitCleared((id) => cleared.push(id))
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat', adoptSessionId: TAB })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ limitReported: expect.anything() })
+    )
+    listen(TAB)(served)
+    stop()
+    expect(cleared).toEqual([])
+  })
+
+  it('a restart on the same account carries the record’s report; a move to another account or adapter closes it', async () => {
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'claude-chat',
+      adoptSessionId: TAB,
+      claudeProfileId: 'work',
+      claudeProfileLabel: 'Work'
+    })
+    recordWith({ limitReported: report, claudeProfileId: 'work' })
+    expect(ptyManager.restartSpawn(TAB, {})?.options.limitReported).toEqual(report)
+    expect(
+      ptyManager.restartSpawn(TAB, { claudeProfileId: 'work', claudeProfileLabel: 'Work' })?.options
+        .limitReported
+    ).toEqual(report)
+    expect(
+      ptyManager.restartSpawn(TAB, { claudeProfileId: 'play', claudeProfileLabel: 'Play' })?.options
+        .limitReported
+    ).toBeNull()
+    expect(
+      ptyManager.restartSpawn(TAB, {
+        adapterId: 'codex-chat',
+        model: 'gpt-5.5',
+        codexAccountId: 'c1',
+        codexAccountLabel: 'Codex 1'
+      })?.options.limitReported
+    ).toBeNull()
+    expect(ptyManager.restartSpawn(TAB, { adapterId: 'pty' })?.options.limitReported).toBeNull()
+    // A record with none carries none, whatever the spawn's own options held.
+    recordWith({ claudeProfileId: 'work' })
+    expect(ptyManager.restartSpawn(TAB, {})?.options.limitReported).toBeUndefined()
+  })
+
+  it('the spawn a move made writes no report, though the record it replaces had one', async () => {
+    recordWith({ limitReported: report })
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'claude-chat',
+      adoptSessionId: TAB,
+      limitReported: null
+    })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ limitReported: expect.anything() })
+    )
+    // And a restart's carried one wins over the record's.
+    const carried = { scope: { family: 'Fable' } }
+    await ptyManager.kill(TAB, true)
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'claude-chat',
+      adoptSessionId: TAB,
+      limitReported: carried
+    })
+    expect(mocks.backend.writeEventSessionRecord).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limitReported: carried })
+    )
   })
 })

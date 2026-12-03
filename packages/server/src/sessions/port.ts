@@ -36,8 +36,16 @@ import type {
 } from '@clave/contract/sessions'
 import type { WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import type { NestResult } from '@clave/contract/nest-rules'
+import type { HandoverLaunch, HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 
 export type Unsubscribe = () => void
+
+/** A tab's rename: the tab as it stands, and the names its chain took
+ *  (PRDCT-5678). */
+export interface RenameOutcome {
+  readonly session: Session
+  readonly chain: ReadonlyArray<{ readonly id: string; readonly name: string }>
+}
 
 export interface StartInput {
   readonly cwd: string
@@ -97,15 +105,27 @@ export interface SessionHostService extends SessionStreamSource {
   readonly release: (ids: ReadonlyArray<string>, fallbackWindowKey?: string) => ReleaseOutcome
   // ── Wave 4, lane D: the last agent tools (PRDCT-3377) ──
   /** The tab's name, on the record, protected from the auto-title; throws
-   *  when the session is unknown. */
-  readonly rename: (id: string, name: string) => Session
+   *  when the session is unknown. Since PRDCT-5678 a rename carries the
+   *  chain: the sessions numbered under the tab's old name are renamed under
+   *  the new one in the same act (`chainRenames`), written as a rename is,
+   *  and answered in `chain`, in the order they were written. */
+  readonly rename: (id: string, name: string) => RenameOutcome
   /** The page on the tab's row, on the record; null takes it off. Throws
    *  when the session is unknown. */
   readonly setPage: (id: string, page: SessionPage | null) => void
   /** Wave 6, lane A: what the window keeps on the tab's record, written
    *  when it has one; a field left out is left as it is. Nothing is
-   *  published. */
-  readonly keepOnRecord: (id: string, fields: SessionRecordFields) => void
+   *  published for the tab itself. A name write that changes the name the
+   *  tab shows carries the chain as `rename` does, whatever `userRenamed`
+   *  says (PRDCT-5678): a person's rename, the reset a `/clear` makes, an
+   *  automatic title the record keeps. The answer is the chain written,
+   *  which the server tells; empty for a title the record drops (an
+   *  automatic title over a name a rename gave) or a name that did not
+   *  change. */
+  readonly keepOnRecord: (
+    id: string,
+    fields: SessionRecordFields
+  ) => ReadonlyArray<{ readonly id: string; readonly name: string }>
   /** PRDCT-4123: one change to a session's work assignment, applied over
    *  every record this host keeps (`applyWorkChange`), the records it answers
    *  rewritten, the subject's first, and the names an accepted handover gave
@@ -119,6 +139,20 @@ export interface SessionHostService extends SessionStreamSource {
    *  `NestSessionUnknown` when either session is unknown, and `NestRefusal`
    *  when the rule says no or the subject keeps no record. */
   readonly nest: (id: string, under: string | null) => NestResult
+  /** PRDCT-5678: what a successor not opened yet will inherit from the tab
+   *  `from` hands over (`handoverPreview`), read over every record this host
+   *  keeps. Throws `HandoverSessionUnknown` when `from` is unknown, and
+   *  `HandoverRefusal` when it cannot hand over; writes nothing. Always with
+   *  the launch `from` was running on, read off its record by this host: the
+   *  one reading every road starts a successor on. */
+  readonly previewHandOver: (from: string) => HandoverPreview & { readonly launch: HandoverLaunch }
+  /** PRDCT-5678: the tab `to` takes over from the tab `from`, the plan
+   *  (`handoverPlan`) applied over every record this host keeps and written
+   *  in its order: the work, the names, the nest links, the openers. Throws
+   *  `HandoverSessionUnknown` when either is unknown, and `HandoverRefusal`
+   *  when the rule says no or either keeps no record. A plan with `changed`
+   *  false writes nothing. */
+  readonly handOver: (from: string, to: string, options: { name?: string }) => HandoverPlan
   /** The last `lines` rendered lines of a terminal session. Throws when the
    *  session is unknown; rejects with `SessionScreenUnavailable` when it has
    *  no screen this host kept (a chat tab). */
@@ -202,7 +236,7 @@ export class SessionHost extends Context.Tag('@clave/server/SessionHost')<
       throw NO_SESSIONS
     },
     // ── Wave 4, lane D ──
-    rename: (id) => {
+    rename: (id): RenameOutcome => {
       throw new Error(`Unknown session: ${id}`)
     },
     setPage: (id) => {
@@ -215,6 +249,12 @@ export class SessionHost extends Context.Tag('@clave/server/SessionHost')<
       throw NO_SESSIONS
     },
     nest: () => {
+      throw NO_SESSIONS
+    },
+    previewHandOver: () => {
+      throw NO_SESSIONS
+    },
+    handOver: () => {
       throw NO_SESSIONS
     },
     screen: (id) => Promise.reject(new Error(`Unknown session: ${id}`)),

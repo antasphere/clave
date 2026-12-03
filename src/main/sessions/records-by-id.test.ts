@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionRecord } from './adapters/pty-backend'
-import { hostedListing, markHosted, recordsForIds } from './records-by-id'
+import { hostedListing, listedRecord, markHosted, recordsForIds } from './records-by-id'
 
 const record = (id: string, extra: Partial<SessionRecord> = {}): SessionRecord => ({
   id,
@@ -142,5 +142,28 @@ describe('the whole listing', () => {
       recordOf: () => undefined
     })
     expect(out).toBe(listing)
+  })
+})
+
+describe('a record as a listing says it (PRDCT-5399)', () => {
+  const base = {
+    id: 's1',
+    cwd: '/w',
+    folderName: 'w',
+    claudeMode: true,
+    antigravityMode: false,
+    codexMode: false,
+    piMode: false,
+    claudeAgentsMode: false,
+    dangerousMode: false
+  } satisfies SessionRecord
+  it('says the open limit report and the plan on every record, null for none', () => {
+    expect(listedRecord(base)).toEqual({ ...base, limitReported: null, planFilePath: null })
+    const open = { ...base, limitReported: { scope: 'shared' as const }, planFilePath: '/p.md' }
+    expect(listedRecord(open)).toEqual(open)
+  })
+  it('changes nothing else of the record', () => {
+    const work = { ...base, displayName: 'Lane', running: true }
+    expect(listedRecord(work)).toMatchObject(work)
   })
 })

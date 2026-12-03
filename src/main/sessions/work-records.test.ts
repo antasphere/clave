@@ -211,7 +211,7 @@ describe('the host’s change of work (ChangeSessionWork)', () => {
     work: { unit: 'stable-wave/lane-a', kind: 'lane', label: 'Lane A', role: 'lead' }
   } as const
 
-  it('gives the successor its predecessor’s name on accept, and the predecessor a generation', async () => {
+  it('gives the successor its predecessor’s name on accept, and the predecessor its rank', async () => {
     const holder = await spawn()
     const successor = await spawn()
     host.changeWork(holder, assignLead)
@@ -220,14 +220,55 @@ describe('the host’s change of work (ChangeSessionWork)', () => {
     const { renamed } = host.changeWork(successor, { type: 'accept' })
     // The predecessor first: two open tabs never share the name.
     expect(renamed).toEqual([
-      { id: holder, name: 'Lane A · lead · gen 1' },
+      { id: holder, name: '(1/2) Lane A · lead' },
       { id: successor, name: 'Lane A · lead' }
     ])
     expect(readRecord(successor)).toMatchObject({ displayName: 'Lane A · lead', userRenamed: true })
     expect(readRecord(holder)).toMatchObject({
-      displayName: 'Lane A · lead · gen 1',
+      displayName: '(1/2) Lane A · lead',
       userRenamed: true
     })
+  })
+
+  it('re-points the openers on accept as a handover in one call does, kept by a restart (PRDCT-5678)', async () => {
+    const opener = await spawn()
+    const holder = await spawn({ openedBy: opener })
+    const successor = await spawn({ openedBy: holder })
+    const helper = await spawn({ openedBy: holder })
+    host.changeWork(holder, assignLead)
+    expect(host.changeWork(holder, { type: 'offer', to: successor }).openers).toEqual([])
+    expect(readRecord(successor).openedBy).toBe(holder)
+    const { openers } = host.changeWork(successor, { type: 'accept' })
+    expect(openers).toEqual([
+      { id: successor, openedBy: opener },
+      { id: helper, openedBy: successor }
+    ])
+    expect(readRecord(successor).openedBy).toBe(opener)
+    expect(readRecord(helper).openedBy).toBe(successor)
+    expect(readRecord(holder).openedBy).toBe(opener)
+    // A restart of either keeps the new opener.
+    await restartSession(successor, {})
+    await restartSession(helper, {})
+    expect(readRecord(successor).openedBy).toBe(opener)
+    expect(readRecord(helper).openedBy).toBe(successor)
+  })
+
+  it('renumbers the first predecessor at a second handover (PRDCT-5678)', async () => {
+    const holder = await spawn()
+    const second = await spawn()
+    const third = await spawn()
+    host.changeWork(holder, assignLead)
+    ptyManager.setSessionDisplayName(holder, 'Lane B · lead', true)
+    host.changeWork(holder, { type: 'offer', to: second })
+    host.changeWork(second, { type: 'accept' })
+    host.changeWork(second, { type: 'offer', to: third })
+    expect(host.changeWork(third, { type: 'accept' }).renamed).toEqual([
+      { id: holder, name: '(1/3) Lane B · lead' },
+      { id: second, name: '(2/3) Lane B · lead' },
+      { id: third, name: 'Lane B · lead' }
+    ])
+    expect(readRecord(holder)).toMatchObject({ displayName: '(1/3) Lane B · lead' })
+    expect(readRecord(second)).toMatchObject({ displayName: '(2/3) Lane B · lead' })
   })
 
   it('rewrites both records of an accepted handover, the predecessor’s waiting in a record', async () => {

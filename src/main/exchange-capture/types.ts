@@ -68,7 +68,7 @@ export type TabSpawnCapturePayload = Omit<TabSpawnEvent, 'v' | 'kind'>
  *  reaches the main process). */
 export type SessionStateCapturePayload = Omit<SessionStateEvent, 'v' | 'kind'>
 
-/** A tab closed: `by: 'user'` from the UI (sidebar, header, Cmd+Backspace),
+/** A tab closed: `by: 'user'` from the UI (sidebar, header, the Kill session shortcut),
  *  `'agent'` from clave_close_session (`closer` = the calling tab), `'app'`
  *  from a kill-all. An app QUIT emits nothing: the session survives in tmux. */
 export type TabClosedCapturePayload = Omit<TabClosedEvent, 'v' | 'kind'>

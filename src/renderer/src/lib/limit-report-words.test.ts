@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { limitOutLabel } from './limit-report-words'
+import { limitOutLabel, limitOutWords, type LimitOutWords } from './limit-report-words'
 
 const now = Date.UTC(2026, 10, 9, 12, 0, 0)
 const fable = {
@@ -29,5 +29,43 @@ describe('limitOutLabel', () => {
     )
     expect(limitOutLabel({ scope: 'unknown' }, null, now)).toBe('Out')
     expect(limitOutLabel(null, null, now)).toBe('Out')
+  })
+})
+
+describe('limitOutWords', () => {
+  const joined = (w: LimitOutWords): string => (w.when ? `${w.out} · ${w.back}${w.when}` : w.out)
+
+  it('cuts the label where the pill does: the cap, the joining words, the time', () => {
+    expect(limitOutWords({ scope: 'shared' }, fable, now)).toEqual({
+      out: 'Fable out',
+      back: 'back in ',
+      when: '2d 5h'
+    })
+    expect(limitOutWords({ scope: { family: 'Opus' } }, null, now)).toEqual({
+      out: 'Opus out',
+      back: '',
+      when: null
+    })
+    // Under a minute the time is a word of its own, joined by "back" alone.
+    expect(limitOutWords({ scope: 'shared', resetsAt: now + 20_000 }, null, now)).toEqual({
+      out: 'Out',
+      back: 'back ',
+      when: 'shortly'
+    })
+  })
+
+  it('joined, reads exactly the label, on every road the label takes', () => {
+    const cases: Array<Parameters<typeof limitOutWords>> = [
+      [{ scope: 'shared' }, fable, now],
+      [{ scope: 'shared' }, { ...fable, resetsAt: now + 20_000 }, now],
+      [{ scope: 'shared' }, { ...fable, resetsAt: null }, now],
+      [{ scope: { family: 'Fable' }, resetsAt: fable.resetsAt }, null, now],
+      [{ scope: { family: 'Opus' } }, null, now],
+      [{ scope: 'credits' }, null, now],
+      [{ scope: 'shared', resetsAt: now + 3_600_000 }, null, now],
+      [{ scope: 'shared', resetsAt: now + 20_000 }, null, now],
+      [null, null, now]
+    ]
+    for (const args of cases) expect(joined(limitOutWords(...args))).toBe(limitOutLabel(...args))
   })
 })

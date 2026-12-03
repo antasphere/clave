@@ -23,6 +23,7 @@ import {
   UnwatchWorkspaceFile,
   WatchWorkspaceFile,
   WorkspaceFileExists,
+  WorkspaceFileRevision,
   WriteWorkspaceFile
 } from '@clave/contract/workspace-files'
 import { ServerEvents } from '../events'
@@ -70,6 +71,7 @@ export const workspaceFilesHandlers = [
   CommandHandler.make(WatchWorkspaceFile, (p) => call((f) => f.watch(p.path, p.holder))),
   CommandHandler.make(UnwatchWorkspaceFile, (p) => call((f) => f.unwatch(p.path, p.holder))),
   QueryHandler.make(WorkspaceFileExists, (p) => call((f) => f.exists(p.path))),
+  QueryHandler.make(WorkspaceFileRevision, (p) => call((f) => f.revisionOf(p.path))),
   QueryHandler.make(DiscoverWorkspaceFiles, (p) => call((f) => f.discover(p.folder))),
   QueryHandler.make(DiscoverWorkspaceFilesRecursive, (p) =>
     call((f) =>

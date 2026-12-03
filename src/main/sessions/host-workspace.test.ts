@@ -33,7 +33,8 @@ vi.mock('../pty-manager', () => ({
   ptyManager: {
     getSessionRecord: mocks.getSessionRecord,
     getSession: () => ({ folderName: 'repo' }),
-    setSessionDisplayName: mocks.setSessionDisplayName
+    setSessionDisplayName: mocks.setSessionDisplayName,
+    listHandoverRecords: () => []
   }
 }))
 vi.mock('./lifecycle', () => ({
@@ -216,10 +217,10 @@ describe('current workspace stamps on live sessions', () => {
       workspaceId: 'workspace-one'
     })
     f.records.set('one', record('one', 'moved'))
-    expect(f.host.rename('one', 'Renamed').workspaceId).toBe('moved')
+    expect(f.host.rename('one', 'Renamed').session.workspaceId).toBe('moved')
     f.records.delete('one')
     expect(f.host.setView('one', null)).not.toHaveProperty('workspaceId')
-    expect(f.host.rename('one', 'Renamed')).not.toHaveProperty('workspaceId')
+    expect(f.host.rename('one', 'Renamed').session).not.toHaveProperty('workspaceId')
   })
 
   it('preserves the empty opaque string allowed by both public session schemas', () => {

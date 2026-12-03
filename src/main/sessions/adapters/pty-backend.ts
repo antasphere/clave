@@ -43,7 +43,9 @@ import { recordHarnessStart } from '../../usage-ledger'
 import { sanitizeWork, type WorkAssignment } from '@clave/contract/work-rules'
 import { sanitizeTabProjects, type TabProjects } from '@clave/contract/tab-projects-rules'
 import type { NestRecord } from '@clave/contract/nest-rules'
+import type { HandoverRecord } from '@clave/contract/handover-rules'
 import type { ContinuedFrom } from '@clave/contract/sessions'
+import { sameReport, sanitizeLimitReport, type LimitReport } from '../../../shared/limit-report'
 import {
   buildAgentArgv,
   withStyleText,
@@ -626,6 +628,18 @@ export interface SessionRecord {
    *  as Clave's Pi extension reported it; absent while it is on it. Every
    *  start writes the record afresh, so a restart begins on the connection. */
   connectionLeftFor?: string
+  /** The limit report still open on the tab (PRDCT-5399): which cap its CLI
+   *  reported and when it comes back, kept from the report to the first turn
+   *  the account serves again, so a window that was away when it was told
+   *  reads it here. A restart onto another account, provider or view closes
+   *  it (`restartSpawn`); a restart on the same account and a restore carry
+   *  it. Absent while none is open; null only in a listing, where it says the
+   *  host knows the field (`sessions/records.ts`). */
+  limitReported?: LimitReport | null
+  /** The plan the tab's agent last wrote (PRDCT-5399), as its transcript
+   *  named it, so a window that was away when it was detected shows its
+   *  button. Absent until one is; null only in a listing, as above. */
+  planFilePath?: string | null
   /** The thread a Codex chat tab resumes: the app-server's own id, from the
    *  tab's first `session_meta`. Absent until the thread is up, and for every
    *  other kind of session. */
@@ -801,8 +815,24 @@ function readSessionRecord(key: string): SessionRecord | null {
   sessionRecordsDir()
   const raw = readJson(lazyTerminalPorts.storage, recordDocument(key))
   return raw && typeof raw === 'object'
-    ? withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+    ? withValidReport(
+        withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+      )
     : null
+}
+
+/**
+ * The workspace a record belongs to. Legacy inference, implemented once:
+ * records written before the workspace model (or spawned with none active)
+ * are placed by cwd, under a registered root → that workspace; else none,
+ * for the renderer to assign to the active workspace. The adoptable listing
+ * and the nesting and handover rules' readings read it here, so a rule never
+ * calls two tabs the window shows in one workspace different (PRDCT-5678).
+ */
+export function recordWorkspaceOf(workspaceId: unknown, cwd: unknown): string | undefined {
+  if (typeof workspaceId === 'string' && workspaceId) return workspaceId
+  if (typeof cwd !== 'string' || !cwd) return undefined
+  return workspaceManager.resolveWorkspaceForCwd(cwd) ?? undefined
 }
 
 /** A record as it is read back keeps its work assignment only when it is a
@@ -827,6 +857,30 @@ function withValidProjects(meta: SessionRecord): SessionRecord {
   if (projects) meta.projects = projects
   else delete meta.projects
   return meta
+}
+
+/** The same rule for the open limit report and the plan's path (PRDCT-5399,
+ *  `sanitizeLimitReport`): a malformed one is dropped alone and the record
+ *  loads whole. A path is an absolute one of a sane length, nothing else. */
+function withValidReport(meta: SessionRecord): SessionRecord {
+  if ('limitReported' in meta) {
+    const report = sanitizeLimitReport(meta.limitReported)
+    if (report) meta.limitReported = report
+    else delete meta.limitReported
+  }
+  if ('planFilePath' in meta && !isPlanPath(meta.planFilePath)) delete meta.planFilePath
+  return meta
+}
+
+/** A plan's path as a record keeps it: absolute, one line, of a sane length. */
+export function isPlanPath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.startsWith('/') &&
+    value.length <= 4096 &&
+    // eslint-disable-next-line no-control-regex
+    !/[\u0000-\u001f\u007f]/.test(value)
+  )
 }
 
 function deleteSessionRecord(key: string): void {
@@ -1056,6 +1110,12 @@ export interface PtySpawnOptions {
   work?: WorkAssignment
   /** The reading a restart carries (PRDCT-5179), the same way as `work`. */
   projects?: TabProjects
+  /** The open limit report a restart decides (PRDCT-5399): the one a
+   *  restart on the same account carries, read from the record before the
+   *  kill as `work` is; null when the restart moves the tab
+   *  (`restartMovesTab`), which closes it; absent, the previous record's is
+   *  kept (a restore). Never from a client. */
+  limitReported?: LimitReport | null
   /** The restart that changes the tab's provider says where the conversation
    *  came from (PRDCT-4300); written to the record, read by the first card. */
   continuedFrom?: ContinuedFrom
@@ -1624,6 +1684,9 @@ export class PtyBackend {
           ? (previous?.startedAt ?? Date.now())
           : Date.now(),
       workspaceId: previous?.workspaceId ?? options?.workspaceId,
+      // The plan the agent last wrote (PRDCT-5399), kept across an adoption
+      // until the transcript is read again; nothing for a tab with none.
+      ...(isPlanPath(previous?.planFilePath) ? { planFilePath: previous.planFilePath } : {}),
       // The asking window is the home from now on — an adoption or a move
       // re-stamps; only a windowless spawn keeps what the record had.
       windowKey: options?.windowKey ?? previous?.windowKey,
@@ -1938,14 +2001,31 @@ export class PtyBackend {
     return this.sessions.get(id)?.tmuxName ?? null
   }
 
-  setSessionDisplayName(id: string, displayName: string | null, userRenamed: boolean): void {
+  /**
+   * Persist a session's name on its record. A name a rename gave is never
+   * replaced by an automatic one (PRDCT-5678): a write of a name with
+   * `userRenamed: false` over a record a rename named is dropped, since a
+   * window that had not heard of the rename yet writes its tab's automatic
+   * title back after it, and a handover's names carry the chain. A reset (no
+   * name, the folder's put back) and every rename still go through. Answers
+   * what became of the write: `kept` when the record holds the name now
+   * (written, or already so), `dropped` when it was refused, `none` when the
+   * session keeps no record (PRDCT-5678: a handover lists only what it wrote).
+   */
+  setSessionDisplayName(
+    id: string,
+    displayName: string | null,
+    userRenamed: boolean
+  ): 'kept' | 'dropped' | 'none' {
     const key = this.recordKeyForSession(id)
-    if (!key) return
+    if (!key) return 'none'
     const meta = readSessionRecord(key)
-    if (!meta) return
+    if (!meta) return 'none'
     const next = displayName?.trim() || undefined
-    if (meta.displayName === next && !!meta.userRenamed === userRenamed) return
+    if (next !== undefined && !userRenamed && meta.userRenamed === true) return 'dropped'
+    if (meta.displayName === next && !!meta.userRenamed === userRenamed) return 'kept'
     writeSessionRecord({ ...meta, displayName: next, userRenamed })
+    return 'kept'
   }
 
   /** Persist (or clear, with null) a session's attached web view in its
@@ -2024,8 +2104,7 @@ export class PtyBackend {
       out.push({
         id,
         under: lineageOf(id, meta.spawnedBy, undefined) ?? null,
-        workspaceId:
-          typeof meta.workspaceId === 'string' && meta.workspaceId ? meta.workspaceId : null,
+        workspaceId: recordWorkspaceOf(meta.workspaceId, meta.cwd) ?? null,
         windowKey: typeof meta.windowKey === 'string' && meta.windowKey ? meta.windowKey : null,
         ...(meta.link ? { hidden: true } : {}),
         ...(work ? { work: { label: work.label, kind: work.kind } } : {})
@@ -2044,6 +2123,52 @@ export class PtyBackend {
     const meta = readSessionRecord(key)
     if (!meta) return false
     return writeSessionRecord({ ...meta, spawnedBy: under ?? undefined })
+  }
+
+  /** Every record as the handover rule reads it (PRDCT-5678): the nesting
+   *  rule's reading (`listNestRecords`), plus the name the tab shows (its
+   *  display name, else its folder name; empty when it has neither, for the
+   *  host to read the live title), its opener and its whole assignment. */
+  listHandoverRecords(): HandoverRecord[] {
+    sessionRecordsDir()
+    const storage = lazyTerminalPorts.storage
+    const out: HandoverRecord[] = []
+    for (const file of storage.list(SESSION_RECORDS_FOLDER).filter((f) => f.endsWith('.json'))) {
+      const raw = readJson(storage, `${SESSION_RECORDS_FOLDER}/${file}`)
+      if (!raw || typeof raw !== 'object') continue
+      const meta = raw as Partial<Record<keyof SessionRecord, unknown>>
+      const id = meta.id
+      if (typeof id !== 'string' || !id) continue
+      const work = sanitizeWork(meta.work)
+      const text = (v: unknown): string => (typeof v === 'string' ? v : '')
+      out.push({
+        id,
+        name: text(meta.displayName) || text(meta.folderName),
+        under: lineageOf(id, meta.spawnedBy, undefined) ?? null,
+        openedBy: lineageOf(id, meta.openedBy, undefined) ?? null,
+        workspaceId: recordWorkspaceOf(meta.workspaceId, meta.cwd) ?? null,
+        windowKey: typeof meta.windowKey === 'string' && meta.windowKey ? meta.windowKey : null,
+        ...(meta.link ? { hidden: true } : {}),
+        ...(work ? { work } : {})
+      })
+    }
+    return out
+  }
+
+  /** Persist (or clear, with null) the tab that opened a session, its
+   *  record's `openedBy` (PRDCT-5678): the one write behind a handover's
+   *  openers. Mirrors setSessionSpawnedBy, and answers whether a record was
+   *  written: false for a session that keeps none, and for an opener that is
+   *  no session id or the session itself (`lineageOf`'s rule), which the
+   *  record never carries. */
+  setSessionOpenedBy(id: string, openedBy: string | null): boolean {
+    const next = openedBy === null ? undefined : lineageOf(id, openedBy, undefined)
+    if (openedBy !== null && next === undefined) return false
+    const key = this.recordKeyForSession(id)
+    if (!key) return false
+    const meta = readSessionRecord(key)
+    if (!meta) return false
+    return writeSessionRecord({ ...meta, openedBy: next })
   }
 
   /**
@@ -2124,6 +2249,36 @@ export class PtyBackend {
     if (provider === null) delete next.connectionLeftFor
     else next.connectionLeftFor = provider
     writeSessionRecord(next)
+    return true
+  }
+
+  /** PRDCT-5399: the limit report its CLI made, on the tab's record, or null
+   *  once the account served a turn again. Written BEFORE the windows are
+   *  told, so the next read of the record agrees with what they heard. True
+   *  when the record changed. */
+  setSessionLimitReported(id: string, report: LimitReport | null): boolean {
+    const key = this.recordKeyForSession(id)
+    if (!key) return false
+    const meta = readSessionRecord(key)
+    if (!meta) return false
+    const kept = report ? (sanitizeLimitReport(report) ?? null) : null
+    if (sameReport(meta.limitReported ?? null, kept)) return false
+    const next: SessionRecord = { ...meta }
+    if (kept === null) delete next.limitReported
+    else next.limitReported = kept
+    writeSessionRecord(next)
+    return true
+  }
+
+  /** PRDCT-5399: the plan the tab's agent wrote, on its record, the same way:
+   *  written before the windows are told. True when the record changed. */
+  setSessionPlanFile(id: string, planPath: string): boolean {
+    if (!isPlanPath(planPath)) return false
+    const key = this.recordKeyForSession(id)
+    if (!key) return false
+    const meta = readSessionRecord(key)
+    if (!meta || meta.planFilePath === planPath) return false
+    writeSessionRecord({ ...meta, planFilePath: planPath })
     return true
   }
 
@@ -2214,7 +2369,9 @@ export class PtyBackend {
       const raw = readJson(storage, `${SESSION_RECORDS_FOLDER}/${file}`)
       const meta: SessionRecord | null =
         raw && typeof raw === 'object'
-          ? withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+          ? withValidReport(
+              withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+            )
           : null
       if (meta && meta.antigravityMode === undefined) {
         // Legacy records (written before the Antigravity switch) carry the old
@@ -2262,12 +2419,8 @@ export class PtyBackend {
       if (!alreadyAdopted) {
         adoptable.push({
           ...meta,
-          // Legacy inference, implemented once: records written before the
-          // workspace model (or spawned with none active) are placed by cwd —
-          // under a registered root → that workspace; else left unstamped for
-          // the renderer to assign to the active workspace.
-          workspaceId:
-            meta.workspaceId ?? workspaceManager.resolveWorkspaceForCwd(meta.cwd) ?? undefined,
+          // The legacy inference, implemented once (`recordWorkspaceOf`).
+          workspaceId: recordWorkspaceOf(meta.workspaceId, meta.cwd),
           live: isLive
         })
       }

@@ -28,7 +28,13 @@ export const SessionSchema = z.object({
   /** Which process under this id this is (1 at the first spawn, one more at
    *  every spawn under the same id since the host started); a `state_change`
    *  carries the run it belongs to (PRDCT-4191). Absent on a stopped record. */
-  run: z.number().optional()
+  run: z.number().optional(),
+  /** When a turn last came to rest under this id, on the host's clock
+   *  (`finishesTurn`, PRDCT-5397): a window that was away while a whole turn
+   *  ran sees it changed since its last read of the host's list, and marks
+   *  the tab unread. Absent until a turn has ended since the host started.
+   *  The contract's `Session` carries the same field. */
+  turnEndedAt: z.number().optional()
 })
 export type Session = z.infer<typeof SessionSchema>
 
@@ -446,6 +452,29 @@ export const SessionEventSchema = z.discriminatedUnion('type', [
         messages: z.array(WaitingMessageSchema)
       })
       .optional()
+  }),
+  /* The calls the conversation's own turn is still waiting on, as the host
+     holds them (`src/shared/open-calls.ts`, PRDCT-5397): told whole to a view
+     that subscribes, never part of the transcript, so a view whose connection
+     dropped, or that opens while a subagent runs, draws the work the turn
+     waits on as it is. Mirrors `packages/contract/src/sessions.ts`. */
+  z.object({
+    type: z.literal('open_calls'),
+    /** The host's clock when it told them: a view reads the calls' times as
+     *  ages at that moment, never against its own clock. */
+    now: z.number(),
+    calls: z.array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        input: z.unknown(),
+        startedAt: z.number(),
+        lastActiveAt: z.number(),
+        toolCount: z.number(),
+        contextUsed: z.number().nullable(),
+        model: z.string().nullable()
+      })
+    )
   })
 ])
 export type SessionEvent = z.infer<typeof SessionEventSchema>

@@ -47,6 +47,10 @@ export interface FleetSnapshot {
   sessions: Session[]
   records: SessionRecord[]
   layout: LayoutSnapshot
+  /** When this window began reading it, on this window's clock (PRDCT-5399):
+   *  a word the window said or heard on a tab after that moment is newer
+   *  than what the read can tell. Absent on a snapshot cached before it. */
+  readAt?: number
 }
 export interface FleetRequests {
   serverId: string

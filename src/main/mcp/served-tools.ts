@@ -30,6 +30,7 @@ import {
   getSession,
   groupOfSession,
   groupOptions,
+  layoutNestRecords,
   modeOf,
   resolveGroupRef,
   resolveWorkspace,
@@ -38,9 +39,10 @@ import {
   workspaceForSpawn,
   workspaceNameOf
 } from './served-core'
-import { sessionTools } from './served-session-tools'
+import { parentOfSession, sessionTools } from './served-session-tools'
 import { workTools } from './served-work-tools'
 import { nestTools } from './served-nest-tools'
+import { withNested } from '@clave/contract/nest-rules'
 import { isServerTabRef } from './session-targets'
 import { ATTACHED_COMMANDS, attachedShell } from './served-attached'
 import {
@@ -200,24 +202,29 @@ async function moveSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
   }
 
   const groupRef = str(p.groupId) ?? ''
+  // The renderer resolved the group in the window the session lives in.
+  const layout = await ctx.api.sidebar.getLayout(placeKey)
+  // The tab moves with the tabs nested under it, as the sidebar's own move
+  // takes them (PRDCT-4997): left behind, they would come out of the group
+  // as rows of their own each time it folds (PRDCT-5484). Only those this
+  // window's layout holds: a tab moved here from another window comes alone.
+  const itemIds = withNested(layoutNestRecords(ctx, layout), [id])
   if (groupRef === 'root') {
     await ctx.api.sidebar.moveItems({
       windowKey: placeKey,
-      itemIds: [id],
+      itemIds,
       targetId: null,
       position: 'after'
     })
     return { sessionId: id, groupId: null }
   }
-  // The renderer resolved the group in the window the session lives in.
-  const layout = await ctx.api.sidebar.getLayout(placeKey)
   const { group } = resolveGroupRef([layout], placeKey, groupRef, groupOptions(ctx))
   const recordWs = ctx.shell.record(id)?.workspaceId ?? null
   // Aligning a tab's workspace to its group's is the window's work still.
   if (!moved && (group.workspaceId ?? null) !== recordWs) return NOT_SERVED
   await ctx.api.sidebar.moveItems({
     windowKey: placeKey,
-    itemIds: [id],
+    itemIds,
     targetId: group.id,
     position: 'inside'
   })
@@ -374,12 +381,12 @@ async function list(ctx: Ctx, key: string, p: Payload): Promise<unknown> {
     .map(({ s, record }) => ({
       id: s.id,
       // The tab "parent" reaches from it, as the daemon's road and the
-      // window's say (PRDCT-4507): main's lineage, else the opener the record
-      // keeps, else the tab it is nested under. That last one was missing on
-      // this road alone, so the same tab had a parent in one listing and none
-      // in another (PRDCT-4997); the messaging tools always had it
-      // (`parentOfSession`).
-      ...parentIdOf(ctx.shell.parentOf(s.id) ?? record?.openedBy ?? record?.spawnedBy),
+      // window's say (PRDCT-4507), by the messaging tools' own rule
+      // (`parentOfSession`, PRDCT-5678): the record's opener, else the tab it
+      // is nested under, main's lineage only for a tab with no record here.
+      // One rule, so the same tab never has a parent in one listing and
+      // another in a message (PRDCT-4997).
+      ...parentIdOf(parentOfSession(ctx, s.id)),
       name: s.title,
       cwd: s.cwd,
       mode: modeOf(record, s.provider),
@@ -395,6 +402,8 @@ async function list(ctx: Ctx, key: string, p: Payload): Promise<unknown> {
       account: record ? ctx.shell.accountOf(record) : null,
       // PRDCT-4540: a tab whose process left its connection says so.
       connectionLeft: record ? providerConnectionLeft(record) : null,
+      // PRDCT-5399: the limit its CLI reported, open until a turn is served.
+      limit: record?.limitReported ?? null,
       groupId: groupOfSession(layouts, s.id)?.id ?? null,
       view: record?.view ? { url: record.view.url, title: record.view.title ?? null } : null,
       workspaceId: record?.workspaceId ?? null,

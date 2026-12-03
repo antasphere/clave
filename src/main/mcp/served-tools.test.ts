@@ -140,6 +140,8 @@ function setup(partial: Partial<World> = {}): Harness {
     pins: () => [],
     parentOf: () => null,
     setParent: (child, parent) => note('setParent', [child, parent]),
+    forgetParent: (child) => note('forgetParent', child),
+    childrenOf: () => [],
     captureMessage: (payload) => note('captureMessage', payload),
     captureTabSpawn: (payload) => note('captureTabSpawn', payload),
     publish: (event, windowKey) => note('publish', [event, windowKey]),
@@ -280,6 +282,35 @@ describe('serveCommand', () => {
       await expect(move(h, { sessionId: 'zz', groupId: 'root' })).rejects.toThrow(
         'No session with id "zz"'
       )
+    })
+
+    it('takes the tabs nested under the tab along, those its window holds only (PRDCT-5484)', async () => {
+      // s1 stands at the top level with a tab nested under it, nested again
+      // under that one; a tab of the other window is nested under s1 too.
+      const h = setup({
+        layouts: [
+          {
+            ...layout('wA', [group('g1', { name: 'Build', workspaceId: 'ws1' })]),
+            displayOrder: ['g1', 's1', 'kid', 'other', 'grandkid']
+          },
+          { ...layout('wB', []), displayOrder: ['far-kid'] }
+        ],
+        sessions: ['s1', 'kid', 'grandkid', 'other', 'far-kid'].map((id) => session(id)),
+        records: {
+          s1: record('s1', { workspaceId: 'ws1' }),
+          kid: record('kid', { workspaceId: 'ws1', spawnedBy: 's1' }),
+          grandkid: record('grandkid', { workspaceId: 'ws1', spawnedBy: 'kid' }),
+          other: record('other', { workspaceId: 'ws1' }),
+          'far-kid': record('far-kid', { workspaceId: 'ws1', spawnedBy: 's1' })
+        }
+      })
+      const s1 = { sessionId: 's1' }
+      expect(await move(h, { ...s1, groupId: 'Build' })).toEqual({ ...s1, groupId: 'g1' })
+      expect(await move(h, { ...s1, groupId: 'root' })).toEqual({ ...s1, groupId: null })
+      expect(h.argsOf('sidebar.moveItems')).toEqual([
+        { windowKey: 'wA', itemIds: ['s1', 'kid', 'grandkid'], targetId: 'g1', position: 'inside' },
+        { windowKey: 'wA', itemIds: ['s1', 'kid', 'grandkid'], targetId: null, position: 'after' }
+      ])
     })
 
     it('leaves a cross-workspace placement to the window', async () => {
@@ -483,14 +514,15 @@ describe('serveCommand', () => {
       model: null,
       launchProfileId: null
     })
-    // PRDCT-4507: the tab's parent, as the daemon's road says it: main's
-    // lineage first, else the record's opener; none for a tab nobody opened.
+    // PRDCT-4507: the tab's parent, as the daemon's road says it; since
+    // PRDCT-5678 the record is the only word for a tab it names, so main's
+    // lineage does not give a parent to a tab whose record names none.
     const shell = {
       ...h.ctx().shell,
       parentOf: (id: string) => (id === 'pi' ? 'opener-lineage' : null)
     }
     const withParents = (await serveCommand('list', {}, h.ctx({ shell }))) as Listing
-    expect(withParents.sessions.find((s) => s.id === 'pi')?.parentId).toBe('opener-lineage')
+    expect(withParents.sessions.find((s) => s.id === 'pi')).not.toHaveProperty('parentId')
     expect(withParents.sessions.find((s) => s.id === 'plain')).not.toHaveProperty('parentId')
   })
 
@@ -509,10 +541,11 @@ describe('serveCommand', () => {
     const listed = (await serveCommand('list', {}, h.ctx({ shell }))) as Listing
     expect(listed.sessions.find((s) => s.id === 'opened')?.parentId).toBe('opener-on-record')
     expect(listed.sessions.find((s) => s.id === 'plain')).not.toHaveProperty('parentId')
-    // The lineage in memory, when there is one, still wins over the record.
+    // The record wins over the lineage in memory, which a handover made by
+    // another caller may have left behind (PRDCT-5678).
     const both = { ...h.ctx().shell, parentOf: (id: string) => (id === 'opened' ? 'live' : null) }
     const withLineage = (await serveCommand('list', {}, h.ctx({ shell: both }))) as Listing
-    expect(withLineage.sessions.find((s) => s.id === 'opened')?.parentId).toBe('live')
+    expect(withLineage.sessions.find((s) => s.id === 'opened')?.parentId).toBe('opener-on-record')
   })
 
   it('says where each tab is nested, apart from who opened it (PRDCT-4997)', async () => {
@@ -570,6 +603,24 @@ describe('serveCommand', () => {
       ]
     })
     expect(listed.sessions.find((s) => s.id === 'unread')).not.toHaveProperty('projects')
+  })
+
+  it('says the limit a tab’s CLI reported while no turn has served since, null for none (PRDCT-5399)', async () => {
+    const h = setup({
+      layouts: [layout('wA', [group('gA', { sessionIds: ['out', 'fine'] })])],
+      sessions: [session('out'), session('fine')],
+      records: {
+        out: record('out', { limitReported: { scope: { family: 'Fable' }, resetsAt: 9 } }),
+        fine: record('fine', { limitReported: null })
+      }
+    })
+    type Listing = { sessions: Record<string, unknown>[] }
+    const listed = (await serveCommand('list', {}, h.ctx())) as Listing
+    expect(listed.sessions.find((s) => s.id === 'out')?.limit).toEqual({
+      scope: { family: 'Fable' },
+      resetsAt: 9
+    })
+    expect(listed.sessions.find((s) => s.id === 'fine')?.limit).toBeNull()
   })
 
   it('says the writing style each tab was opened with, and no style key for a tab on none (PRDCT-5166)', async () => {

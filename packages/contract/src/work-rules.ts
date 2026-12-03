@@ -25,6 +25,7 @@
  * sidebar; the wire schema in `work.ts` mirrors these types and `work.test.ts`
  * holds the two together.
  */
+import { legacyGeneration, numbered, numberedName } from './handover-names'
 
 export const WORK_KINDS = ['wave', 'lane'] as const
 export type WorkKind = (typeof WORK_KINDS)[number]
@@ -198,11 +199,12 @@ export interface WorkRename {
   name: string
 }
 
-/** What a change did: the records it rewrote, the subject's first, and the
- *  names an accepted handover gave. */
+/** What a change did: the records it rewrote, the subject's first, the
+ *  names an accepted handover gave, and the openers it re-pointed (PRDCT-5678). */
 export interface WorkChangeResult {
   changed: WorkUpdate[]
   renamed: WorkRename[]
+  openers: { id: string; openedBy: string | null }[]
 }
 
 /** A change the records refuse, in words an agent or a person can act on. */
@@ -492,18 +494,50 @@ function accept(
 }
 
 /**
+ * Whether a change is a takeover, and of whom (PRDCT-5678): an accept that
+ * left its subject current with a `from`, that predecessor superseded by the
+ * same change in the same unit and role. What the names (`takeoverRenames`)
+ * and the openers (`handoverOpeners`) of an accepted handover both open
+ * with, so the two never drift. Null for any other change.
+ */
+export function takeoverOf(
+  updates: ReadonlyArray<WorkUpdate>,
+  subject: string,
+  change: WorkChange
+): { predecessor: string } | null {
+  if (change.type !== 'accept') return null
+  const mine = updates.find((u) => u.id === subject)?.work
+  if (!mine || mine.standing !== 'current' || !mine.from) return null
+  const predecessor = mine.from
+  const stepped = updates.find((u) => u.id === predecessor)?.work
+  if (
+    !stepped ||
+    stepped.standing !== 'superseded' ||
+    stepped.unit !== mine.unit ||
+    stepped.role !== mine.role
+  )
+    return null
+  return { predecessor }
+}
+
+/**
  * The names a handover gives when the successor accepts it (Valentin,
- * 6 November 2026): the successor takes its predecessor's exact name, the
- * name the lane's tab is known by, and the predecessor is renamed
- * `<name> · gen <n>`, n its generation among the role's superseded holders in
- * the unit, raised past any `<name> · gen <n>` an open tab already bears
- * (`namesInUse`, the names of every open session: a holder that left the unit
- * keeps its generation's name while its tab is open), so no two open tabs
- * share the name a message is addressed by. The predecessor first, then the
- * successor, in that order. Nothing for any other change, for an accept whose
- * predecessor this change did not supersede (gone, or no longer the holder),
- * or when the predecessor's name is not known: `nameOf` answers only for a
- * session whose tab is open.
+ * 6 November 2026; one naming with the fold since PRDCT-5678): the successor
+ * takes its predecessor's exact name X, the name the lane's tab is known by,
+ * and the chain is numbered under it as a fold numbers it
+ * (`handover-names.ts`): the predecessor becomes `(g/N) X`, g the count of
+ * the role's superseded holders in the unit after the change, raised past
+ * every rank an open tab of this chain already bears (`namesInUse`, the names
+ * of every open session: a holder that left the unit keeps its rank's name
+ * while its tab is open), and N = g + 1. A name of this chain is `(k/M) X` or
+ * the `X · gen <k>` this function gave before. Each earlier superseded holder
+ * of the role whose name is of this chain keeps its rank and is renumbered
+ * `(k/N) X`; one a person renamed otherwise is left alone. So no two open
+ * tabs share the name a message is addressed by. The earlier holders first
+ * by rank, then the predecessor, then the successor, in that order. Nothing
+ * for any other change, for an accept whose predecessor this change did not
+ * supersede (gone, or no longer the holder), or when the predecessor's name
+ * is not known: `nameOf` answers only for a session whose tab is open.
  */
 export function takeoverRenames(
   before: ReadonlyArray<WorkRecord>,
@@ -513,31 +547,46 @@ export function takeoverRenames(
   nameOf: (id: string) => string | undefined,
   namesInUse: ReadonlySet<string>
 ): WorkRename[] {
-  if (change.type !== 'accept') return []
-  const mine = updates.find((u) => u.id === subject)?.work
-  if (!mine || mine.standing !== 'current' || !mine.from) return []
-  const predecessor = mine.from
-  const stepped = updates.find((u) => u.id === predecessor)?.work
-  if (
-    !stepped ||
-    stepped.standing !== 'superseded' ||
-    stepped.unit !== mine.unit ||
-    stepped.role !== mine.role
-  )
-    return []
+  const takeover = takeoverOf(updates, subject, change)
+  if (!takeover) return []
+  const { predecessor } = takeover
+  const mine = updates.find((u) => u.id === subject)!.work!
   const current = nameOf(predecessor)
   const name = current?.trim()
   if (!name) return []
   const after = new Map(before.map((r) => [r.id, r.work ? sanitizeWork(r.work) : undefined]))
   for (const u of updates) after.set(u.id, u.work ?? undefined)
-  let generation = [...after.values()].filter(
-    (w) => w?.unit === mine.unit && w.role === mine.role && w.standing === 'superseded'
-  ).length
+  const superseded = [...after].filter(
+    (entry): entry is [string, WorkAssignment] =>
+      entry[1]?.unit === mine.unit &&
+      entry[1].role === mine.role &&
+      entry[1].standing === 'superseded'
+  )
+  // The rank a name of this chain bears, numbered or of the old naming.
+  const rankOf = (candidate: string | undefined): number | null => {
+    if (candidate === undefined) return null
+    const n = numbered(candidate)
+    if (n) return n.base === name ? n.rank : null
+    return legacyGeneration(candidate, name)
+  }
   // The predecessor's own name is about to change, so it never counts.
-  const taken = (candidate: string): boolean => candidate !== current && namesInUse.has(candidate)
-  while (taken(`${name} · gen ${generation}`)) generation += 1
+  let highest = 0
+  for (const inUse of namesInUse) {
+    const rank = inUse === current ? null : rankOf(inUse)
+    if (rank !== null && rank > highest) highest = rank
+  }
+  const rank = Math.max(superseded.length, highest + 1)
+  const total = rank + 1
+  const earlier = superseded
+    .filter(([id]) => id !== predecessor && id !== subject)
+    .map(([id]) => ({ id, rank: rankOf(nameOf(id)) }))
+    .filter((e): e is { id: string; rank: number } => e.rank !== null)
+    .sort((a, b) => a.rank - b.rank)
   return [
-    { id: predecessor, name: `${name} · gen ${generation}` },
+    ...earlier
+      .map((e) => ({ id: e.id, name: numberedName(e.rank, total, name) }))
+      .filter((r) => r.name !== nameOf(r.id)),
+    { id: predecessor, name: numberedName(rank, total, name) },
     { id: subject, name }
   ]
 }

@@ -298,7 +298,10 @@ it('uses the shared shell/profile/account path, writes NDJSON and keeps secrets 
   expect(inputs[2]).toMatchObject({
     response: { request_id: 'p', response: { behavior: 'allow', updatedInput: { x: 1 } } }
   })
-  expect(inputs[3]).toMatchObject({ type: 'control_request', request: { subtype: 'interrupt' } })
+  expect(inputs[3]).toMatchObject({ type: 'control_request' })
+  // A stop ends the turn alone: the CLI is told to spare the background
+  // agents, which a plain interrupt kills (PRDCT-5691).
+  expect(inputs[3].request).toEqual({ subtype: 'interrupt', spare_background_tasks: true })
   expect(inputs).toHaveLength(4)
   child.emit('close', 7)
   expect(events.at(-1)).toEqual({ type: 'state_change', state: 'ended' })
@@ -2036,7 +2039,9 @@ describe('the default resolved at ready (PRDCT-4256)', () => {
     const { adapter, handle, child } = await readied()
     const [ask, ...rest] = requests(child)
     expect(rest).toEqual([])
-    expect(ask.request).toEqual({ subtype: 'initialize' })
+    // The initialize declares the per-task stop the cards draw, so the CLI
+    // spares the background work on a stop (PRDCT-5691).
+    expect(ask.request).toEqual({ subtype: 'initialize', perTaskStopAffordance: true })
     expect(metas()).toEqual([null])
     answer(child, ask.request_id, DEFAULT_LIST)
     await new Promise((resolve) => setImmediate(resolve))

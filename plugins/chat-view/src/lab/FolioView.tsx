@@ -94,6 +94,7 @@ import { shownTitle } from './title'
 import { useConversation } from './use-conversation'
 import { VoiceCard } from './VoiceCard'
 import { FolioWork } from './FolioWork'
+import { workStopFor } from '../WorkMenu'
 import { LAB_VIEW } from './meta'
 
 /* Folio: the conversation as a book of pages, one per question. The reader's
@@ -1273,6 +1274,12 @@ export function FolioView({
         <FolioWork
           agents={work}
           logs={subagents}
+          // A right-click stops this one card's work and nothing else
+          // (PRDCT-5692): Escape and Interrupt leave it running.
+          stopOf={workStopFor(session.provider)}
+          onStop={(agent) => {
+            if (agent.taskId) void write({ type: 'stop_task', taskId: agent.taskId }).catch(report)
+          }}
           canRelaunch={(agent) => agent.fromAgentTool || session.provider === 'claude'}
           onRelaunch={(agent, alias) => {
             if (!agent.taskId) return

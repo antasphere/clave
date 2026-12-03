@@ -8,7 +8,7 @@ import { useSessionStore } from '../../store/session-store'
 import type { LimitRung } from '../../store/session-types'
 import { effectiveSwitchMode } from '../../store/account-policy-store'
 import { acceptRung, dismissAccountProposal } from '../../lib/account-policy'
-import { limitOutLabel } from '../../lib/limit-report-words'
+import { limitOutLabel, limitOutWords } from '../../lib/limit-report-words'
 import { sessionAccountUsage } from '../../lib/switch-account'
 import { capStatus, useClaudeAccountsUsage, useCodexAccountsUsage } from '../../store/usage-store'
 
@@ -20,13 +20,16 @@ import { capStatus, useClaudeAccountsUsage, useCodexAccountsUsage } from '../../
  * provider, when that road exists). One click takes the rung; the cross
  * puts the ladder away until it changes. In automatic mode on a working tab
  * the first rung says what is about to happen.
+ *
+ * The pill draws those words short (PRDCT-5393): "Fable out · 2d 5h", then
+ * each rung as its glyph and its target ("⇄ Play"). The joining words
+ * ("back in", "Switch to") stay in the text as screen-reader text and in
+ * each tooltip; a narrow header keeps the glyphs alone (`.limit-proposal`).
  */
 function verbOf(rung: LimitRung, automatic: boolean, primary: boolean): string {
-  if (rung.kind === 'account') {
-    return automatic && primary ? `Moving to ${rung.label}` : `Switch to ${rung.label}`
-  }
-  if (rung.kind === 'model' && automatic && primary) return `Continuing on ${rung.label}`
-  return `Continue on ${rung.label}`
+  if (rung.kind === 'account') return automatic && primary ? 'Moving to' : 'Switch to'
+  if (rung.kind === 'model' && automatic && primary) return 'Continuing on'
+  return 'Continue on'
 }
 
 function iconOf(rung: LimitRung): React.JSX.Element {
@@ -47,6 +50,7 @@ export function AccountProposal({ sessionId }: { sessionId: string }): React.JSX
   // of the session's own view, else from the CLI's report.
   const stopping = capStatus(sessionAccountUsage(session))?.stopping ?? null
   const why = limitOutLabel(session.limitReported, stopping)
+  const words = limitOutWords(session.limitReported, stopping)
   const first = proposal.rungs[0]
   const accountRung = proposal.rungs.find((r) => r.kind === 'account')
   const modelRung = proposal.rungs.find((r) => r.kind === 'model')
@@ -59,32 +63,49 @@ export function AccountProposal({ sessionId }: { sessionId: string }): React.JSX
       : `${why}. Switch the tab to ${first.label}; the conversation carries on there.`
   return (
     <span
-      className="badge flex items-center gap-1 flex-shrink-0 bg-surface-100"
+      className="badge limit-proposal"
       data-limit-proposal={proposal.reason}
       data-account-proposal={accountRung?.kind === 'account' ? accountRung.accountId : undefined}
       data-model-proposal={modelRung?.kind === 'model' ? modelRung.model : undefined}
       title={title}
     >
-      <span className="text-status-waiting">{why}</span>
-      {proposal.rungs.map((rung, i) => (
-        <button
-          key={`${rung.kind}:${rung.label}`}
-          className="flex items-center gap-1 text-text-primary hover:underline"
-          onClick={() => void acceptRung(sessionId, rung)}
-          {...(rung.kind === 'account'
-            ? { 'data-account-proposal-accept': rung.accountId }
-            : rung.kind === 'model'
-              ? { 'data-model-proposal-accept': rung.model }
-              : { 'data-provider-proposal-accept': rung.adapterId })}
-        >
-          {iconOf(rung)}
-          {verbOf(rung, automatic, i === 0)}
-        </button>
-      ))}
+      <span className="limit-proposal-why">
+        {words.out}
+        {words.when && (
+          <>
+            {' · '}
+            <span className="sr-only">{words.back}</span>
+            {words.when}
+          </>
+        )}
+      </span>
+      {proposal.rungs.map((rung, i) => {
+        const verb = verbOf(rung, automatic, i === 0)
+        return (
+          <button
+            key={`${rung.kind}:${rung.label}`}
+            type="button"
+            className="limit-proposal-rung"
+            title={`${verb} ${rung.label}`}
+            onClick={() => void acceptRung(sessionId, rung)}
+            {...(rung.kind === 'account'
+              ? { 'data-account-proposal-accept': rung.accountId }
+              : rung.kind === 'model'
+                ? { 'data-model-proposal-accept': rung.model }
+                : { 'data-provider-proposal-accept': rung.adapterId })}
+          >
+            {iconOf(rung)}
+            <span className="sr-only">{`${verb} `}</span>
+            <span className="limit-proposal-label">{rung.label}</span>
+          </button>
+        )
+      })}
       <button
-        className="text-text-tertiary hover:text-text-primary"
+        type="button"
+        className="limit-proposal-dismiss"
         onClick={() => dismissAccountProposal(sessionId)}
         aria-label="Dismiss"
+        title="Dismiss"
         data-account-proposal-dismiss
       >
         <XMarkIcon className="w-3 h-3" />

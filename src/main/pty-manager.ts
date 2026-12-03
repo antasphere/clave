@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
   buildAgentArgv,
+  chatStartEffort,
   isCodexRung,
+  profileModel,
+  profileNamesModel,
   profileSetsPermissions,
   sanitizeCarriedLaunchProfile,
   type LauncherFamily
@@ -10,7 +13,8 @@ import {
 import { HARNESS_BY_ID, sanitizeHarnessSettings } from '../shared/harness'
 import { preferencesManager } from './preferences-manager'
 import { findExecutable } from './shell-launch'
-import { accountOverrides } from './restart-overrides'
+import { accountOverrides, restartMovesTab } from './restart-overrides'
+import { setPlanRecorder } from './plan-record'
 import { dismissSessionOffers } from './copy-offer-manager'
 import { terminalJournal } from './terminal-journal'
 import {
@@ -45,7 +49,7 @@ import { connectionVariableNames } from './connection-handover'
 import { ledgerLineForReport } from './connection-watch'
 import { lineageOf } from './sessions/lineage'
 import { limitLiftedBy, limitReportOf } from './sessions/limit-report'
-import type { LimitReport } from '../shared/limit-report'
+import { sanitizeLimitReport, type LimitReport } from '../shared/limit-report'
 import { runtimeChoices } from '../shared/runtime-choices'
 import { appliedStyleFile, decideLaunchStyle } from './writing-styles/launch'
 import { withOpencodeInstructions } from './clave-tools-launch'
@@ -180,6 +184,11 @@ sessionManager.registerAdapter(piChatAdapter)
 // PRDCT-4540: a Pi tab's own report of its connection (Clave's Pi extension,
 // read by the state folder's watch on the Mac and on a Clave server) goes on
 // the tab's record, which `clave_list` reads, and to the windows.
+// PRDCT-5399: a plan a terminal Claude tab writes goes on its record before
+// the windows are told, so a window away at the time shows its button.
+setPlanRecorder((id, planPath) => {
+  ptyBackend.setSessionPlanFile(id, planPath)
+})
 setConnectionReportListener((id, leftFor, at) => {
   ptyBackend.setSessionConnectionLeft(id, leftFor)
   sessionConnectionChanged(id, leftFor)
@@ -482,29 +491,43 @@ class PtyManager {
       !piSessionWritten(options.resumeSessionId, cwd, piSessionLookupEnv(options.connectionId))
     )
       options = { ...options, piSessionId: options.resumeSessionId, resumeSessionId: undefined }
-    // A fresh chat that names no model starts on the one last picked in a
-    // chat composer. A restored or resumed tab keeps its own, and a launch
-    // that names a model (MCP, a .clave file) gets exactly that.
+    // A fresh chat that names no model starts on the one its profile names,
+    // else the one last picked in a chat composer (#423, PRDCT-5505: the
+    // last pick, passed as the CLI's own flag, overrode a profile's model).
+    // A profile that names one Clave does not pass on (a Vertex id) gets no
+    // last pick either: the CLI reads the profile's own. A
+    // restored or resumed tab keeps its own, and a launch that names a model
+    // (MCP, a .clave file) gets exactly that.
     // A Pi or OpenCode chat on a stored connection is not: the connection
     // decides what an open naming no model starts on, as its terminal does
     // (`providerInjectionForSpawn`, PRDCT-4496), never a model last picked on
     // another provider.
     const onConnection =
       !!options?.connectionId && (adapter.id === 'pi-chat' || adapter.id === 'opencode-chat')
-    const remembered =
+    const startModel =
       events &&
       !onConnection &&
       !options?.model &&
       !options?.adoptSessionId &&
       !options?.resumeSessionId
-        ? rememberedChatModel(adapter.id)
+        ? profileNamesModel(ownProfile)
+          ? profileModel(ownProfile)
+          : rememberedChatModel(adapter.id)
         : undefined
-    if (remembered) options = { ...options, model: remembered }
-    // The effort last picked goes with every chat, a restored one included:
-    // the record does not keep the one a tab ran at, and the last pick is
-    // what the reader would pick again.
-    // A launch that names an effort (a routine, ADR 0004) gets exactly that.
-    const effort = isEvents ? (options?.effort ?? rememberedChatEffort(adapter.id)) : undefined
+    if (startModel) options = { ...options, model: startModel }
+    // The effort a chat starts on (#423, PRDCT-5505): the launch's (a
+    // routine's, an agent's open, a restored tab's record), else its
+    // profile's own, else the one last picked in a composer, which until
+    // then came after the profile's own `--effort` and won. The record says
+    // it from the first frame; the provider's own word overwrites it.
+    const effort = isEvents
+      ? chatStartEffort({
+          named: options?.effort,
+          profile: ownProfile,
+          remembered: rememberedChatEffort(adapter.id)
+        })
+      : undefined
+    if (isEvents && effort !== options?.effort) options = { ...options, effort }
     const session: PtySession = isEvents
       ? {
           // A restored chat tab keeps its id, as a restored terminal does: the
@@ -580,7 +603,13 @@ class PtyManager {
       windowKey: options?.windowKey ?? '',
       state: reattached ? (lastHookState(session.id) ?? 'idle') : 'idle',
       createdAt: Date.now(),
-      title: session.folderName,
+      // A session taken back keeps the name its record holds (PRDCT-5686), as a
+      // relaunch puts it back (`lifecycle.ts`): registered under its folder, a
+      // named tab was listed by its folder to every agent after a restart. Read
+      // only: the record, its event and `userRenamed` are left as they are.
+      title:
+        (reattached ? ptyBackend.getSessionRecord(session.id)?.displayName?.trim() : undefined) ||
+        session.folderName,
       groupId: options?.link?.kind === 'group-terminal' ? options.link.groupId : undefined,
       // The tab's own view when a restart carries it; else the view a new
       // chat opens in (the interaction mode's, `initialChatView`), or the
@@ -885,6 +914,15 @@ class PtyManager {
     // only there, so it must be carried over or the tab survives one restart
     // with its name and comes back as its folder at the next.
     const previous = options?.adoptSessionId ? ptyBackend.getSessionRecord(session.id) : null
+    // The open limit report the tab comes back with (PRDCT-5399): the one a
+    // restart decided (null when it moved the tab), else the record's, which
+    // a restore at launch brings back. Armed again in this process's memory,
+    // which the record outlives, so the first turn served closes both.
+    const report =
+      options?.limitReported !== undefined
+        ? sanitizeLimitReport(options.limitReported)
+        : sanitizeLimitReport(previous?.limitReported)
+    if (report) this.reported.add(session.id)
     ptyBackend.writeEventSessionRecord({
       adapterId,
       transport: 'events',
@@ -942,6 +980,9 @@ class PtyManager {
       work: sanitizeWork(options?.work) ?? sanitizeWork(previous?.work),
       // Which projects it works on (PRDCT-5179), the same way.
       projects: sanitizeTabProjects(options?.projects) ?? sanitizeTabProjects(previous?.projects),
+      // The open limit report (PRDCT-5399): a restart's word, else the
+      // record's (a restore). Nothing for a tab with none.
+      ...(report ? { limitReported: report } : {}),
       // The writing style the agent was given (PRDCT-5166), by its id, so the
       // tab keeps it at every later launch; nothing for a tab given none.
       ...(options?.writingStyle && options.writingStyleText
@@ -1046,12 +1087,17 @@ class PtyManager {
           // change resends it.
           if (last) this.openReports.set(id, last)
           this.reported.add(id)
+          // On the tab's record first (PRDCT-5399): a window away when the
+          // news goes out reads it there, and one reading the server right
+          // after it agrees with what it heard.
+          ptyBackend.setSessionLimitReported(id, report)
           for (const listener of this.limitListeners) listener(id, report)
         } else if (
           this.reported.has(id) &&
           limitLiftedBy(stream.event.provider, stream.event.payload)
         ) {
           this.reported.delete(id)
+          ptyBackend.setSessionLimitReported(id, null)
           for (const listener of this.clearedListeners) listener(id)
         }
       }
@@ -1311,6 +1357,19 @@ class PtyManager {
     // A move to another provider (PRDCT-4300): the same tab, the other
     // adapter, the conversation converted there or carried as a message.
     const switching = adapterId !== undefined && adapterId !== record?.adapterId
+    // The open limit report (PRDCT-5399): a move to another account or
+    // adapter closes it on the record now, the moment the window closes its
+    // own, or a read between the move and the first answer would put the
+    // « out » pill back; the memory above still waits for that answer, so
+    // the windows present still hear it close. A restart on the same
+    // account carries it, read now: the kill takes the record.
+    const limitReported = restartMovesTab(
+      { ...previous, adapterId: record?.adapterId },
+      account,
+      adapterId
+    )
+      ? null
+      : record?.limitReported
     const options: PtySpawnOptions = {
       ...previous,
       adoptSessionId: id,
@@ -1334,7 +1393,9 @@ class PtyManager {
       // options would bring the old link back, as the work line below says
       // for work. A session with no record keeps the spawn's.
       spawnedBy: record ? record.spawnedBy : previous.spawnedBy,
-      openedBy: previous.openedBy ?? ptyBackend.getSessionRecord(id)?.openedBy,
+      // The opener the same way (PRDCT-5678): a handover re-points it on the
+      // record alone, and the spawn's would bring the old opener back.
+      openedBy: record ? record.openedBy : previous.openedBy,
       // Which work it does (PRDCT-4123): the record's, read now, for the same
       // reason. Never the spawn's own options: a restart carried one into
       // them, and a change of work since (a handover accepted, a lane left)
@@ -1343,6 +1404,8 @@ class PtyManager {
       // Which projects it works on (PRDCT-5179): the record's, for the same
       // reason; a reading made since the spawn wrote the record alone.
       projects: ptyBackend.getSessionRecord(id)?.projects,
+      // The open limit report, as decided above (PRDCT-5399).
+      limitReported,
       // The writing style it was given (PRDCT-5166), read now for the same
       // reason; the spawn applies it again, never the machine's default.
       writingStyle: record ? record.writingStyle : previous.writingStyle,
@@ -1445,10 +1508,17 @@ class PtyManager {
   tmuxNameOf(id: string): string | null {
     return ptyBackend.tmuxNameOf(id)
   }
-  setSessionDisplayName(id: string, name: string | null, userRenamed: boolean): void {
+  /** The tab's name, on its record and on the live tab. Answers whether the
+   *  record holds the name now: false when the session keeps no record or the
+   *  write was refused (PRDCT-5678: a handover lists only what it wrote). */
+  setSessionDisplayName(id: string, name: string | null, userRenamed: boolean): boolean {
+    // An automatic title the record refuses over a rename (PRDCT-5678)
+    // leaves the live title on the renamed name too.
+    const outcome = ptyBackend.setSessionDisplayName(id, name, userRenamed)
+    if (outcome === 'dropped') return false
     const session = this.getSession(id)
     if (session) sessionManager.update(id, { title: name?.trim() || session.folderName })
-    ptyBackend.setSessionDisplayName(id, name, userRenamed)
+    return outcome === 'kept'
   }
   setSessionWindowKey(id: string, windowKey: string): void {
     if (sessionManager.get(id)) sessionManager.update(id, { windowKey })
@@ -1480,6 +1550,19 @@ class PtyManager {
    *  (PRDCT-4997). */
   listNestRecords(): ReturnType<typeof ptyBackend.listNestRecords> {
     return ptyBackend.listNestRecords()
+  }
+  /** Every record as the handover rule reads it, without side effects
+   *  (PRDCT-5678). */
+  listHandoverRecords(): ReturnType<typeof ptyBackend.listHandoverRecords> {
+    return ptyBackend.listHandoverRecords()
+  }
+  /** The tab that opened the session, on its record (PRDCT-5678); false when
+   *  it keeps no record or the opener is no session id. The host's
+   *  `handOver` is the only caller. The record alone is written, as for the
+   *  nest link: a respawn reads the opener from the record (`restartSpawn`),
+   *  never from the spawn's own options, so a re-pointed opener stays. */
+  setSessionOpenedBy(id: string, openedBy: string | null): boolean {
+    return ptyBackend.setSessionOpenedBy(id, openedBy)
   }
   /** The persisted record of a live session, as it is now. */
   getSessionRecord = ptyBackend.getSessionRecord.bind(ptyBackend)

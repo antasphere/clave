@@ -7,6 +7,9 @@
  * are rewritten there, and the windows follow through `session.work_changed`.
  * Any tab may assign or hand over to any tab of the server, as the messaging
  * tools reach any tab (PRDCT-4236); the call must carry a tab identity.
+ * Since PRDCT-5678 `clave_hand_over` names its subject (`sessionId`, the
+ * caller by default), and a subject that works on no wave or lane hands
+ * over at once through `HandOverSession` (`served-handover.ts`).
  */
 import type { WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import {
@@ -15,8 +18,11 @@ import {
   setWorkChange,
   workToolAnswer
 } from '../../shared/work-tools'
+import { handoverAnswer } from '../../shared/handover-tools'
 import { ownSessionRef } from '../../shared/own-session-ref'
 import { type Ctx, type Payload, getSession, str, tagOf } from './served-core'
+import { handOver as handOverTab, placeHandover } from './served-handover'
+import { parentOfSession } from './served-session-tools'
 
 function callerOf(ctx: Ctx, tool: string): string {
   if (!ctx.callerSessionId)
@@ -46,15 +52,32 @@ async function setWork(ctx: Ctx, _key: string, p: Payload): Promise<unknown> {
   return workToolAnswer(target.id, await changeWork(ctx, target.id, change))
 }
 
-async function handOver(ctx: Ctx, _key: string, p: Payload): Promise<unknown> {
+async function handOver(ctx: Ctx, key: string, p: Payload): Promise<unknown> {
   const caller = callerOf(ctx, 'clave_hand_over')
+  const ref = str(p.sessionId) ?? 'mine'
+  const subject = (await getSession(ctx, ownSessionRef(ref, caller), ref)).id
   const request = handOverRequest(p)
   if (request.type !== 'offer')
-    return workToolAnswer(caller, await changeWork(ctx, caller, handOverChange(request)))
-  const successor = await getSession(ctx, request.to, request.to)
+    return workToolAnswer(subject, await changeWork(ctx, subject, handOverChange(request)))
+  // « mine » names the caller's own tab here as in sessionId (PRDCT-5678): a
+  // successor that makes sure of the fold itself names its predecessor.
+  const successor = await getSession(ctx, ownSessionRef(request.to, caller, 'to'), request.to)
+  // A tab that works on no wave or lane hands over at once (PRDCT-5678): the
+  // fold, remembered and placed as an open with handover is.
+  if (!ctx.shell.record(subject)?.work) {
+    const plan = await handOverTab(ctx, subject, successor.id, {})
+    await ctx.shell.syncRecords?.()
+    const groupId = await placeHandover(ctx, key, subject, successor.id, plan)
+    return {
+      sessionId: subject,
+      to: successor.id,
+      groupId,
+      handover: handoverAnswer(plan, parentOfSession(ctx, successor.id))
+    }
+  }
   return workToolAnswer(
-    caller,
-    await changeWork(ctx, caller, handOverChange(request, successor.id))
+    subject,
+    await changeWork(ctx, subject, handOverChange(request, successor.id))
   )
 }
 

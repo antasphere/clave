@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resourceKey } from '@clave/contract/fleet'
 import type { FleetSnapshot } from '../../../preload/fleet-types'
 import type { Session } from './session-types'
+import { sessionConnection, sessionConnectionLeft } from '../lib/session-connection'
 let store: typeof import('./session-store')
 let fleet: typeof import('./fleet-store')
 const spawn = vi.fn()
@@ -99,6 +100,32 @@ describe('desktop fleet adoption and shared-layout boundaries', () => {
     const serverWorkspace = resourceKey('workspace', a.serverId, 'server-ws')
     expect(store.inActiveWorkspace({ workspaceId: serverWorkspace }, 'mac-workspace')).toBe(false)
     expect(store.inActiveWorkspace({ workspaceId: serverWorkspace }, serverWorkspace)).toBe(true)
+  })
+  it('keeps a server’s toolbar terminal out of the tabs, the tab beside it in (PRDCT-5370)', () => {
+    const a = snapshot(`a-${serial}`)
+    const shell = resourceKey('session', a.serverId, 'toolbar-shell')
+    fleet.applyFleetSnapshot({
+      ...a,
+      sessions: [
+        ...a.sessions,
+        { ...a.sessions[0], id: shell, provider: 'terminal', transport: 'pty', adapterId: 'pty' }
+      ],
+      records: [
+        {
+          id: shell,
+          cwd: '/server/repo',
+          folderName: 'repo',
+          claudeMode: false,
+          antigravityMode: false,
+          codexMode: false,
+          running: true,
+          link: { kind: 'toolbar', key: 'pin-1:0' }
+        } as FleetSnapshot['records'][number]
+      ]
+    })
+    const ids = store.useSessionStore.getState().sessions.map((s) => s.id)
+    expect(ids).toContain(a.sessions[0].id)
+    expect(ids).not.toContain(shell)
   })
   it('preserves client collapse and selection when another client renames the shared group', () => {
     const a = snapshot(`a-${serial}`)
@@ -406,6 +433,91 @@ describe('a snapshot catches up on what happened while the desktop was away (PRD
     expect(id).toBe(tab(owner).id)
   })
 
+  // PRDCT-5397: a whole turn ran while the window was away, so no snapshot
+  // ever showed the tab at work; only its server's stamp of the turn's end
+  // moved between the snapshot before the drop and the catch-up after it.
+  describe('a turn that ran whole while the window was away', () => {
+    const ending = (owner: string, state: WireState, turnEndedAt?: number): FleetSnapshot => {
+      const base = at(owner, state)
+      return {
+        ...base,
+        sessions: [{ ...base.sessions[0], ...(turnEndedAt !== undefined ? { turnEndedAt } : {}) }]
+      }
+    }
+    const reconnected = (owner: string): void =>
+      fleet.noteFleetConnection({ serverId: owner, state: 'connected' })
+    it('marks the tab unread out of view at the catch-up, from the stamp alone', () => {
+      const owner = `whole-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
+      expect(tab(owner)).toMatchObject({ agentState: 'idle', hasUnseenActivity: true })
+    })
+    it('marks a tab whose first turn since its server started ran meanwhile', () => {
+      const owner = `whole-first-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle'))
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
+      expect(tab(owner).hasUnseenActivity).toBe(true)
+    })
+    it('while connected the stamp is no news: a turn watched to its end in view stays read once left', () => {
+      // The verifier's race of round 1: the turn ended in view, the tab was
+      // left, and the snapshot the turn's end asked for landed after.
+      const owner = `whole-live-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+      // Only the first snapshot after the connection opened catches up.
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 300))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+    })
+    it('does not mark the tab in view', () => {
+      const owner = `whole-view-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
+      store.useSessionStore.setState({ selectedSessionIds: [tab(owner).id] })
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+    })
+    it('a stamp the same again, or gone because its server restarted, is no news', () => {
+      const owner = `whole-same-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle'))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+    })
+    it('a cached stamp is the base of the first live snapshot', () => {
+      const owner = `whole-quit-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100), { cached: true })
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 300))
+      expect(tab(owner).hasUnseenActivity).toBe(true)
+    })
+    it('a cached snapshot with no stamp, written before stamps existed, sets no base', () => {
+      const owner = `whole-old-cache-${serial}`
+      fleet.applyFleetSnapshot(ending(owner, 'idle'), { cached: true })
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 300))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+    })
+    it('a tab that left its server’s list and came back is a first sight, its stamp no news', () => {
+      const owner = `whole-back-${serial}`
+      const gone: FleetSnapshot = { ...ending(owner, 'idle', 100), sessions: [], records: [] }
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 100))
+      fleet.applyFleetSnapshot(gone)
+      reconnected(owner)
+      fleet.applyFleetSnapshot(ending(owner, 'idle', 200))
+      expect(tab(owner).hasUnseenActivity).toBe(false)
+    })
+  })
+
   it('a cached snapshot is not written back over the stored one', () => {
     const owner = `cached-store-${serial}`
     fleet.applyFleetSnapshot(at(owner, 'working'), { cached: true })
@@ -452,6 +564,26 @@ describe('who opened a server tab, named as this window names it (PRDCT-4193)', 
     fleet.applyFleetSnapshot(plain)
     expect(tabOf(plain)?.writingStyle).toBeUndefined()
   })
+  // PRDCT-5397: the record is the server's word on the connection a Pi or
+  // OpenCode tab runs on and on whether its process went off it (PRDCT-4540);
+  // a window that was away when it went off, or came back on, learns it from
+  // its next snapshot, and says it in the words a person reads.
+  it('takes from each snapshot the tab’s connection, and whether its process left it', () => {
+    const owner = `s-${serial}`
+    const tabOf = (snap: FleetSnapshot): Session | undefined =>
+      store.useSessionStore.getState().sessions.find((s) => s.id === snap.sessions[0].id)
+    const onIt = { piMode: true, connectionId: 'conn-1', connectionLabel: 'Kimi at work' }
+    const off = withRecord(owner, { ...onIt, connectionLeftFor: 'anthropic' })
+    fleet.applyFleetSnapshot(off)
+    expect(sessionConnectionLeft(tabOf(off))).toBe(
+      "Pi runs on anthropic now, not on this tab's connection."
+    )
+    expect(sessionConnection(tabOf(off), {})).toBeNull()
+    const back = withRecord(owner, onIt)
+    fleet.applyFleetSnapshot(back)
+    expect(sessionConnectionLeft(tabOf(back))).toBeNull()
+    expect(sessionConnection(tabOf(back), {})).toEqual({ id: 'conn-1', label: 'Kimi at work' })
+  })
   it('leaves both undefined when the record names nobody', () => {
     const a = withRecord(`s-${serial}`, {})
     fleet.applyFleetSnapshot(a)
@@ -496,5 +628,258 @@ describe('who opened a server tab, named as this window names it (PRDCT-4193)', 
     const child = sessions.find((s) => s.id === childId)
     expect(child?.spawnedBy).toBe(parentId)
     expect(sessions.some((s) => s.id === child?.spawnedBy)).toBe(true)
+  })
+})
+
+// PRDCT-5399: what a server tab's record keeps beyond its name and state: the
+// limit report still open, the plan its agent wrote, the wave or lane it
+// works on, the projects Jev read. A window away when any of them was told
+// learns it at its next read of the server; a read begun before the window's
+// own word on a tab never overwrites that word.
+describe('what a server tab’s record says, read at every snapshot (PRDCT-5399)', () => {
+  const recordOf = (
+    owner: string,
+    extra: Record<string, unknown>,
+    readAt?: number
+  ): FleetSnapshot => {
+    const base = snapshot(owner)
+    return {
+      ...base,
+      ...(readAt !== undefined ? { readAt } : {}),
+      records: [
+        {
+          id: base.sessions[0].id,
+          cwd: '/server/repo',
+          folderName: 'repo',
+          claudeMode: true,
+          running: true,
+          ...extra
+        } as unknown as FleetSnapshot['records'][number]
+      ]
+    }
+  }
+  const tabOf = (owner: string): Session | undefined =>
+    store.useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === resourceKey('session', owner, 'same'))
+  const report = { scope: { family: 'Fable' }, resetsAt: 7_000 }
+
+  it('the open limit report: taken when the record says it, closed when it says null', () => {
+    const owner = `limit-${serial}`
+    fleet.applyFleetSnapshot(recordOf(owner, { limitReported: report }))
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+    fleet.applyFleetSnapshot(recordOf(owner, { limitReported: null }))
+    expect(tabOf(owner)?.limitReported).toBeNull()
+    fleet.applyFleetSnapshot(recordOf(owner, { limitReported: { scope: 'credits' } }))
+    expect(tabOf(owner)?.limitReported).toEqual({ scope: 'credits' })
+  })
+
+  it('a record that does not say it (a server older than the field) leaves the window’s', () => {
+    const owner = `older-${serial}`
+    fleet.applyFleetSnapshot(recordOf(owner, {}))
+    store.useSessionStore.setState((s) => ({
+      sessions: s.sessions.map((x) =>
+        x.id === resourceKey('session', owner, 'same') ? { ...x, limitReported: report } : x
+      )
+    }))
+    fleet.applyFleetSnapshot(recordOf(owner, {}))
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+    // A tab with no record at all says nothing either.
+    fleet.applyFleetSnapshot({ ...snapshot(owner), records: [] })
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+  })
+
+  it('a read begun before the window heard the report live never takes it back; one begun after does', () => {
+    vi.useFakeTimers()
+    try {
+      const owner = `race-${serial}`
+      const id = resourceKey('session', owner, 'same')
+      vi.setSystemTime(1_000)
+      fleet.applyFleetSnapshot(recordOf(owner, { limitReported: null }, 900))
+      vi.setSystemTime(2_000)
+      store.useSessionStore.getState().setLimitReported(id, report)
+      // A read that left before the report was heard lands after it.
+      fleet.applyFleetSnapshot(recordOf(owner, { limitReported: null }, 1_500))
+      expect(tabOf(owner)?.limitReported).toEqual(report)
+      // The same moment is not after it either.
+      fleet.applyFleetSnapshot(recordOf(owner, { limitReported: null }, 2_000))
+      expect(tabOf(owner)?.limitReported).toEqual(report)
+      // The read the report queued, begun after it, is the server's word.
+      fleet.applyFleetSnapshot(recordOf(owner, { limitReported: null }, 2_001))
+      expect(tabOf(owner)?.limitReported).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an account switch made in the window never brings its old report back', () => {
+    vi.useFakeTimers()
+    try {
+      const owner = `switch-${serial}`
+      const id = resourceKey('session', owner, 'same')
+      vi.setSystemTime(1_000)
+      fleet.applyFleetSnapshot(
+        recordOf(owner, { limitReported: report, claudeProfileId: 'work' }, 900)
+      )
+      expect(tabOf(owner)?.limitReported).toEqual(report)
+      vi.setSystemTime(3_000)
+      store.useSessionStore
+        .getState()
+        .applySessionRestart(id, { claudeProfileId: 'play', claudeProfileLabel: 'Play' })
+      expect(tabOf(owner)?.limitReported).toBeNull()
+      // A read that left before the move still says the old report.
+      fleet.applyFleetSnapshot(
+        recordOf(owner, { limitReported: report, claudeProfileId: 'work' }, 2_500)
+      )
+      expect(tabOf(owner)?.limitReported).toBeNull()
+      // The server closed it on the record at the move: every later read agrees.
+      fleet.applyFleetSnapshot(
+        recordOf(owner, { limitReported: null, claudeProfileId: 'play' }, 3_100)
+      )
+      expect(tabOf(owner)?.limitReported).toBeNull()
+      // A restart on the same account is no move: the window keeps the report
+      // and later reads take the server's as usual.
+      fleet.applyFleetSnapshot(
+        recordOf(owner, { limitReported: report, claudeProfileId: 'play' }, 3_200)
+      )
+      expect(tabOf(owner)?.limitReported).toEqual(report)
+      vi.setSystemTime(4_000)
+      store.useSessionStore.getState().applySessionRestart(id, {})
+      expect(tabOf(owner)?.limitReported).toEqual(report)
+      fleet.applyFleetSnapshot(
+        recordOf(owner, { limitReported: report, claudeProfileId: 'play' }, 3_900)
+      )
+      expect(tabOf(owner)?.limitReported).toEqual(report)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a move to the tab’s other view or to another provider closes the window’s report as the server closes it on the record; a Resume keeps it', () => {
+    vi.useFakeTimers()
+    try {
+      const owner = `view-${serial}`
+      const id = resourceKey('session', owner, 'same')
+      vi.setSystemTime(1_000)
+      fleet.applyFleetSnapshot(
+        recordOf(owner, { limitReported: report, launchProfileId: 'chat:claude:x' }, 900)
+      )
+      store.useSessionStore.setState((s) => ({
+        sessions: s.sessions.map((x) =>
+          x.id === id ? { ...x, launchProfileId: 'chat:claude:x' } : x
+        )
+      }))
+      vi.setSystemTime(2_000)
+      // A Resume: the same profile, the same account.
+      store.useSessionStore.getState().applySessionRestart(id, { launchProfileId: 'chat:claude:x' })
+      expect(tabOf(owner)?.limitReported).toEqual(report)
+      vi.setSystemTime(3_000)
+      // The terminal of the same harness: another profile.
+      store.useSessionStore.getState().applySessionRestart(id, { launchProfileId: 'claude' })
+      expect(tabOf(owner)?.limitReported).toBeNull()
+      // A read that left before the move still says the report: kept closed.
+      fleet.applyFleetSnapshot(recordOf(owner, { limitReported: report }, 2_500))
+      expect(tabOf(owner)?.limitReported).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a Resume heard with no profile named, or made on a tab whose profile the window does not know, keeps the report', () => {
+    const owner = `resume-${serial}`
+    const id = resourceKey('session', owner, 'same')
+    fleet.applyFleetSnapshot(recordOf(owner, { limitReported: report }))
+    const setProfile = (launchProfileId: string | undefined): void =>
+      store.useSessionStore.setState((s) => ({
+        sessions: s.sessions.map((x) => (x.id === id ? { ...x, launchProfileId } : x))
+      }))
+    // Heard from the server or another window: the account alone, unchanged.
+    setProfile('chat:claude:x')
+    store.useSessionStore.getState().applySessionRestart(id, {})
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+    store.useSessionStore.getState().applySessionRestart(id, { launchProfileId: undefined })
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+    // The window's own Resume, its answer naming the profile of a tab whose
+    // profile this window never knew.
+    setProfile(undefined)
+    store.useSessionStore.getState().applySessionRestart(id, { launchProfileId: 'chat:claude:x' })
+    expect(tabOf(owner)?.limitReported).toEqual(report)
+  })
+
+  it('the plan: the record’s path as a file of that server, and a record naming none leaves the window’s', () => {
+    const owner = `plan-${serial}`
+    fleet.applyFleetSnapshot(recordOf(owner, {}))
+    expect(tabOf(owner)?.planFilePath).toBeNull()
+    fleet.applyFleetSnapshot(recordOf(owner, { planFilePath: '/plans/one.md' }))
+    expect(tabOf(owner)?.planFilePath).toBe(resourceKey('file', owner, '/plans/one.md'))
+    fleet.applyFleetSnapshot(recordOf(owner, { planFilePath: null }))
+    expect(tabOf(owner)?.planFilePath).toBe(resourceKey('file', owner, '/plans/one.md'))
+    fleet.applyFleetSnapshot(recordOf(owner, { planFilePath: '/plans/two.md' }))
+    expect(tabOf(owner)?.planFilePath).toBe(resourceKey('file', owner, '/plans/two.md'))
+  })
+
+  it('the work assignment, the tab a handover came from keyed as that server’s tabs are', () => {
+    const owner = `work-${serial}`
+    const work = {
+      unit: 'wave/lane-a',
+      kind: 'lane',
+      label: 'Lane A',
+      role: 'lead',
+      standing: 'current',
+      joinedAt: 1,
+      since: 2,
+      from: '0b7d4c1e-5f6a-4b3c-8d2e-1f0a9b8c7d6e'
+    }
+    fleet.applyFleetSnapshot(recordOf(owner, { work }))
+    expect(tabOf(owner)?.work).toEqual({
+      ...work,
+      from: resourceKey('session', owner, '0b7d4c1e-5f6a-4b3c-8d2e-1f0a9b8c7d6e')
+    })
+    const { from: _from, ...alone } = work
+    void _from
+    fleet.applyFleetSnapshot(recordOf(owner, { work: alone }))
+    expect(tabOf(owner)?.work).toEqual(alone)
+    // The record says the tab left its lane: the entry goes with it.
+    fleet.applyFleetSnapshot(recordOf(owner, {}))
+    expect(tabOf(owner)?.work).toBeUndefined()
+  })
+
+  it('the project reading, and a read begun before the window heard a work change or a reading keeps the window’s', () => {
+    vi.useFakeTimers()
+    try {
+      const owner = `projects-${serial}`
+      const id = resourceKey('session', owner, 'same')
+      const projects = {
+        status: 'decided',
+        picks: [{ file: '/w/quill/.clave/workspaces/default.clave', name: 'Quill', p: 0.9 }],
+        fits: 0.9,
+        readAt: 1,
+        model: 'jev',
+        basis: 'b'
+      }
+      vi.setSystemTime(1_000)
+      fleet.applyFleetSnapshot(recordOf(owner, { projects }, 900))
+      expect(tabOf(owner)?.projects).toEqual(projects)
+      vi.setSystemTime(2_000)
+      const lane = {
+        unit: 'wave/lane-b',
+        kind: 'lane' as const,
+        label: 'Lane B',
+        role: 'lead' as const,
+        standing: 'current' as const,
+        joinedAt: 1,
+        since: 1
+      }
+      store.useSessionStore.getState().applyServedWork(id, lane)
+      store.useSessionStore.getState().applyServedProjects(id, null)
+      fleet.applyFleetSnapshot(recordOf(owner, { projects }, 1_900))
+      expect(tabOf(owner)?.work).toEqual(lane)
+      expect(tabOf(owner)?.projects).toBeUndefined()
+      fleet.applyFleetSnapshot(recordOf(owner, { work: lane }, 2_100))
+      expect(tabOf(owner)?.work).toEqual(lane)
+      expect(tabOf(owner)?.projects).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

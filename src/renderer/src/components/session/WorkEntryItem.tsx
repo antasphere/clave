@@ -128,14 +128,6 @@ export interface WorkEntryItemProps {
 export function WorkEntryItem(props: WorkEntryItemProps): React.JSX.Element {
   const { entry, sessionsById } = props
   const [open, setOpen] = useState(false)
-  const holder = entry.target ? sessionsById.get(entry.target) : undefined
-  const words = unresolvedWords(entry) ?? vacantWords(entry)
-  const title = [
-    breadcrumbOf(entry),
-    holder ? `${ROLE_LABEL[entry.ownerRole]}: ${holder.name}` : (words ?? null)
-  ]
-    .filter(Boolean)
-    .join(' · ')
   return (
     <div
       className="work-entry"
@@ -147,7 +139,6 @@ export function WorkEntryItem(props: WorkEntryItemProps): React.JSX.Element {
       <SidebarTabItem
         id={entry.anchor}
         name={entry.label}
-        title={title}
         isSelected={props.isSelected}
         renameable={false}
         onRename={() => {}}

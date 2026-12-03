@@ -182,14 +182,10 @@ export const KEYMAP_ACTIONS: readonly KeymapActionDefinition[] = [
   action('newOpencode', 'New OpenCode session', 'Sessions', 'global', []),
   action('newOpencodeAtFolder', 'New OpenCode session in chosen folder', 'Sessions', 'global', []),
   action('closeFocused', 'Close focused tab or window', 'Sessions', 'global', ['Mod+W']),
-  action(
-    'killFocusedSession',
-    'Kill session',
-    'Sessions',
-    'global',
-    ['Mod+Backspace', 'MouseMiddle'],
-    true
-  ),
+  // No key by default (PRDCT-5693): ⌘⌫ is the text field's own "delete to the
+  // line's start", one key from ⌥⌫, and closing a tab took no confirmation. The
+  // middle click on a sidebar row stays; Settings → Keymaps binds a key.
+  action('killFocusedSession', 'Kill session', 'Sessions', 'global', ['MouseMiddle'], true),
   action('archiveAndKillSession', 'Archive and kill session', 'Sessions', 'global', [], true),
   action('previousSession', 'Previous session', 'Sessions', 'global', ['Mod+Shift+[']),
   action('nextSession', 'Next session', 'Sessions', 'global', ['Mod+Shift+]']),

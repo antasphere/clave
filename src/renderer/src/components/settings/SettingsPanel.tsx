@@ -446,8 +446,9 @@ function DensitySection(): React.JSX.Element {
 
 /** What the chat views fold away (PRDCT-4212): the agent's working notes,
  *  the lines it writes between its tool runs on the way to an answer, into
- *  one card once the turn is over. The toolbar's button flips the same
- *  choice. Off, every line stays in the transcript at full size. */
+ *  one card once the turn is over. The one place the choice is made: a
+ *  default, not a toolbar control (PRDCT-5371). Off, every line stays in the
+ *  transcript at full size. */
 function ConversationSection(): React.JSX.Element {
   const fold = useSessionStore((s) => s.foldWorkNotes)
   const setFold = useSessionStore((s) => s.setFoldWorkNotes)
@@ -456,7 +457,7 @@ function ConversationSection(): React.JSX.Element {
       <SettingsCard>
         <ToggleRow
           label="Fold the agent's working notes"
-          description="Once a turn is over, the notes the agent wrote between its tool calls settle into one titled card. Its answer, its questions and its errors always stay in the transcript. Also on the toolbar."
+          description="Once a turn is over, the notes the agent wrote between its tool calls settle into one titled card. Its answer, its questions and its errors always stay in the transcript."
           checked={fold}
           onChange={setFold}
         />

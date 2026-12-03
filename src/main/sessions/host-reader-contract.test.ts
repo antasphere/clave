@@ -237,6 +237,8 @@ describe('what the hosts tell a view that binds, read by the conversation reader
     expect(types(pane.told)).toEqual([
       'background_tasks',
       'effort',
+      // PRDCT-5397: the calls the turn waits on, told whole, empty included.
+      'open_calls',
       'permission_request',
       'session_meta',
       'state_change',

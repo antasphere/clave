@@ -3,6 +3,7 @@ import {
   applyWorkChange,
   deriveWorkUnits,
   sanitizeWork,
+  takeoverOf,
   takeoverRenames,
   WorkChangeRefusal,
   type WorkAssignment,
@@ -477,11 +478,43 @@ describe('deriveWorkUnits', () => {
   })
 })
 
+describe('takeoverOf (PRDCT-5678)', () => {
+  it('names the predecessor of an accepted handover, and nothing for any other change', () => {
+    const s = store([{ id: ID.lead, work: lane() }, { id: ID.next }])
+    const offer = s.change(ID.lead, { type: 'offer', to: ID.next })
+    expect(takeoverOf(offer, ID.lead, { type: 'offer', to: ID.next })).toBeNull()
+    const accept = s.change(ID.next, { type: 'accept' })
+    expect(takeoverOf(accept, ID.next, { type: 'accept' })).toEqual({ predecessor: ID.lead })
+    // The same updates read for another subject, or as another change: none.
+    expect(takeoverOf(accept, ID.lead, { type: 'accept' })).toBeNull()
+    expect(takeoverOf(accept, ID.next, { type: 'cancel' })).toBeNull()
+    // A predecessor this change did not supersede: no takeover.
+    const mine = accept.find((u) => u.id === ID.next)!
+    expect(takeoverOf([mine], ID.next, { type: 'accept' })).toBeNull()
+    const stepped = accept.find((u) => u.id === ID.lead)!
+    expect(
+      takeoverOf([mine, { ...stepped, work: { ...stepped.work!, role: 'verifier' } }], ID.next, {
+        type: 'accept'
+      })
+    ).toBeNull()
+    expect(
+      takeoverOf([mine, { ...stepped, work: { ...stepped.work!, unit: 'lane-b' } }], ID.next, {
+        type: 'accept'
+      })
+    ).toBeNull()
+    expect(
+      takeoverOf([mine, { ...stepped, work: { ...stepped.work!, standing: 'current' } }], ID.next, {
+        type: 'accept'
+      })
+    ).toBeNull()
+  })
+})
+
 describe('takeoverRenames', () => {
   const names: Record<string, string> = { [ID.lead]: 'Lane A · lead', [ID.next]: 'Successor' }
   const nameOf = (id: string): string | undefined => names[id]
 
-  it('gives the successor its predecessor’s name and the predecessor its generation, predecessor first', () => {
+  it('gives the successor its predecessor’s name and numbers the predecessor, predecessor first', () => {
     const s = store([{ id: ID.lead, work: lane() }, { id: ID.next }, { id: ID.third }])
     s.change(ID.lead, { type: 'offer', to: ID.next })
     const before = s.all()
@@ -496,24 +529,149 @@ describe('takeoverRenames', () => {
         new Set(['Lane A · lead', 'Successor'])
       )
     ).toEqual([
-      { id: ID.lead, name: 'Lane A · lead · gen 1' },
+      { id: ID.lead, name: '(1/2) Lane A · lead' },
       { id: ID.next, name: 'Lane A · lead' }
     ])
-    // The next handover is the second generation.
+  })
+
+  it('renumbers the earlier holders at a second handover, by rank', () => {
+    const s = store([{ id: ID.lead, work: lane() }, { id: ID.next }, { id: ID.third }])
+    s.change(ID.lead, { type: 'offer', to: ID.next })
+    s.change(ID.next, { type: 'accept' })
     s.change(ID.next, { type: 'offer', to: ID.third })
     const again = s.all()
     const second = s.change(ID.third, { type: 'accept' })
+    const open: Record<string, string> = {
+      [ID.lead]: '(1/2) Lane A · lead',
+      [ID.next]: 'Lane A · lead',
+      [ID.third]: 'Third'
+    }
     expect(
       takeoverRenames(
         again,
         second,
         ID.third,
         { type: 'accept' },
-        (id) => (id === ID.next ? 'Lane A · lead' : undefined),
-        new Set(['Lane A · lead · gen 1', 'Lane A · lead'])
+        (id) => open[id],
+        new Set(Object.values(open))
       )
     ).toEqual([
-      { id: ID.next, name: 'Lane A · lead · gen 2' },
+      { id: ID.lead, name: '(1/3) Lane A · lead' },
+      { id: ID.next, name: '(2/3) Lane A · lead' },
+      { id: ID.third, name: 'Lane A · lead' }
+    ])
+  })
+
+  it('renumbers the earlier holders by rank whatever the records’ order, and reads no other chain', () => {
+    // The records list the chain's holders out of its order: lead, then
+    // next, then other held the role, and other hands it to third.
+    const s = store([
+      { id: ID.other },
+      { id: ID.next },
+      { id: ID.lead, work: lane() },
+      { id: ID.third }
+    ])
+    s.change(ID.lead, { type: 'offer', to: ID.next })
+    s.change(ID.next, { type: 'accept' })
+    s.change(ID.next, { type: 'offer', to: ID.other })
+    s.change(ID.other, { type: 'accept' })
+    s.change(ID.other, { type: 'offer', to: ID.third })
+    const before = s.all()
+    const updates = s.change(ID.third, { type: 'accept' })
+    const open: Record<string, string> = {
+      [ID.lead]: '(1/3) Lane A · lead',
+      [ID.next]: '(2/3) Lane A · lead',
+      [ID.other]: 'Lane A · lead',
+      [ID.third]: 'Third',
+      // Another chain's ranks are its own.
+      [ID.plain]: '(7/9) Lane B · lead'
+    }
+    expect(
+      takeoverRenames(
+        before,
+        updates,
+        ID.third,
+        { type: 'accept' },
+        (id) => open[id],
+        new Set(Object.values(open))
+      )
+    ).toEqual([
+      { id: ID.lead, name: '(1/4) Lane A · lead' },
+      { id: ID.next, name: '(2/4) Lane A · lead' },
+      { id: ID.other, name: '(3/4) Lane A · lead' },
+      { id: ID.third, name: 'Lane A · lead' }
+    ])
+  })
+
+  it('rewrites no earlier holder whose name already reads so', () => {
+    const s = store([
+      { id: ID.lead, work: lane() },
+      { id: ID.other },
+      { id: ID.next },
+      { id: ID.third }
+    ])
+    s.change(ID.lead, { type: 'offer', to: ID.other })
+    s.change(ID.other, { type: 'accept' })
+    s.change(ID.other, { type: 'offer', to: ID.next })
+    s.change(ID.next, { type: 'accept' })
+    s.change(ID.next, { type: 'offer', to: ID.third })
+    const before = s.all()
+    const updates = s.change(ID.third, { type: 'accept' })
+    // The first holder already reads as rank 1 of 4; the second was renamed
+    // by a person and is left alone.
+    const open: Record<string, string> = {
+      [ID.lead]: '(1/4) Lane A · lead',
+      [ID.other]: 'Spike on the CSV parser',
+      [ID.next]: 'Lane A · lead',
+      [ID.third]: 'Third'
+    }
+    expect(
+      takeoverRenames(
+        before,
+        updates,
+        ID.third,
+        { type: 'accept' },
+        (id) => open[id],
+        new Set(Object.values(open))
+      )
+    ).toEqual([
+      { id: ID.next, name: '(3/4) Lane A · lead' },
+      { id: ID.third, name: 'Lane A · lead' }
+    ])
+  })
+
+  it('reads the old generation names as ranks, and leaves a holder a person renamed', () => {
+    const s = store([
+      { id: ID.lead, work: lane() },
+      { id: ID.other },
+      { id: ID.next },
+      { id: ID.third }
+    ])
+    s.change(ID.lead, { type: 'offer', to: ID.other })
+    s.change(ID.other, { type: 'accept' })
+    s.change(ID.other, { type: 'offer', to: ID.next })
+    s.change(ID.next, { type: 'accept' })
+    s.change(ID.next, { type: 'offer', to: ID.third })
+    const again = s.all()
+    const third = s.change(ID.third, { type: 'accept' })
+    const open: Record<string, string> = {
+      [ID.lead]: 'Lane A · lead · gen 1',
+      [ID.other]: 'Spike on the CSV parser',
+      [ID.next]: 'Lane A · lead',
+      [ID.third]: 'Third'
+    }
+    expect(
+      takeoverRenames(
+        again,
+        third,
+        ID.third,
+        { type: 'accept' },
+        (id) => open[id],
+        new Set(Object.values(open))
+      )
+    ).toEqual([
+      { id: ID.lead, name: '(1/4) Lane A · lead' },
+      { id: ID.next, name: '(3/4) Lane A · lead' },
       { id: ID.third, name: 'Lane A · lead' }
     ])
   })
@@ -553,7 +711,7 @@ describe('takeoverRenames', () => {
     ).toEqual([])
   })
 
-  it('never gives a generation an open tab bears: a predecessor that left keeps its own', () => {
+  it('never gives a rank an open tab bears: a predecessor that left keeps its own', () => {
     const s = store([{ id: ID.lead, work: lane() }, { id: ID.next }, { id: ID.third }])
     // The open tabs' names, as the host keeps them: each rename lands here.
     const open: Record<string, string> = {
@@ -577,15 +735,16 @@ describe('takeoverRenames', () => {
     }
     s.change(ID.lead, { type: 'offer', to: ID.next })
     expect(accept(ID.next)).toEqual([
-      { id: ID.lead, name: 'Lane A · lead · gen 1' },
+      { id: ID.lead, name: '(1/2) Lane A · lead' },
       { id: ID.next, name: 'Lane A · lead' }
     ])
-    // L leaves the lane while its tab stays open as "Lane A · lead · gen 1":
-    // the lane counts one superseded lead again, V, once V hands over.
+    // L leaves the lane while its tab stays open as "(1/2) Lane A · lead":
+    // the lane counts one superseded lead again, V, once V hands over, and
+    // L's rank pushes V's to 2. L is no holder of the lane: it keeps its name.
     s.change(ID.lead, { type: 'leave' })
     s.change(ID.next, { type: 'offer', to: ID.third })
     expect(accept(ID.third)).toEqual([
-      { id: ID.next, name: 'Lane A · lead · gen 2' },
+      { id: ID.next, name: '(2/3) Lane A · lead' },
       { id: ID.third, name: 'Lane A · lead' }
     ])
   })

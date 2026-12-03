@@ -9,8 +9,10 @@ import {
 import type { LayoutSnapshot } from '@clave/contract/sidebar/layout'
 import type { FleetPendingRequest as PendingRequest } from '../../../preload/fleet-types'
 import type { FleetSnapshot } from '../../../preload/fleet-types'
-import { useSessionStore } from './session-store'
+import { forgetLiveWords, liveWordAt, useSessionStore, type LiveWord } from './session-store'
 import type { Session, SessionGroup } from './session-types'
+import type { WorkAssignment } from '@clave/contract/work-rules'
+import { reportFromWire } from '../../../shared/limit-report'
 import { isRemoteKey, ownerOf, partitionLayout } from '../lib/fleet-identity'
 import { finishesTurn } from '../lib/tab-status'
 import { createSavePipeline, type SavePipeline } from '../lib/sidebar-save-pipeline'
@@ -57,6 +59,16 @@ export function reportFleetError(error: unknown): void {
 export function ownedSessionRef(serverId: string, id: string | undefined): string | undefined {
   if (!id) return undefined
   return isRemoteKey(id) ? id : resourceKey('session', serverId, id)
+}
+/** A server's work assignment as this window names that server's tabs
+ *  (PRDCT-5399): the tab a handover came from is a tab of the same server,
+ *  keyed as `openedBy` is, or a successor's history names no tab here. */
+export function ownedWork(
+  serverId: string,
+  work: WorkAssignment | null | undefined
+): WorkAssignment | undefined {
+  if (!work) return undefined
+  return work.from ? { ...work, from: ownedSessionRef(serverId, work.from) } : work
 }
 type DesktopLayout = { groups: SessionGroup[]; displayOrder: string[] }
 const bases = new Map<string, DesktopLayout>()
@@ -133,6 +145,12 @@ function pipeline(serverId: string): SavePipeline<LayoutSnapshot> {
   pipelines.set(serverId, p)
   return p
 }
+/** Resolves once every edit of a server's sidebar made so far is saved (or
+ *  refused) on that server (PRDCT-5678); at once for a server this window
+ *  saves nothing to. */
+export function fleetSidebarSaved(serverId: string): Promise<void> {
+  return pipelines.get(serverId)?.settled() ?? Promise.resolve()
+}
 /**
  * A server's sessions as a snapshot lists them. A snapshot is read at every
  * connection (the catch-up after a socket died) and at every `session.*`
@@ -150,6 +168,47 @@ function pipeline(serverId: string): SavePipeline<LayoutSnapshot> {
  * is still marked unread. Read once, then forgotten for that server.
  */
 const cachedStates = new Map<string, Session['agentState']>()
+
+/**
+ * When each server tab's last turn came to rest, as the last snapshot of its
+ * server said it (`turnEndedAt`, PRDCT-5397). The stamp moving across a gap
+ * is a turn that ended in it, which the states alone cannot show when the
+ * whole turn ran while this window was away: it never saw the tab at work.
+ * Compared only with the same server's earlier stamp, never with this Mac's
+ * clock, and only by the first snapshot after the connection opened
+ * (`catchingUp`): while connected, the live state says when a turn ends, and
+ * a snapshot that lands after the turn was watched to its end in view must
+ * not call it news once the tab is left. A cached snapshot sets the stamp
+ * too, when it holds one, so a turn that ended while the app was quit counts
+ * at the first live snapshot; a tab seen for the first time has no stamp to
+ * compare, and its last turn is not news.
+ */
+const turnEnds = new Map<string, number | undefined>()
+/** The servers whose connection opened since their last live snapshot: the
+ *  next one catches up on what happened while the window was away. */
+const catchingUp = new Set<string>()
+/** A server's connection changed (`startDesktopFleet`): one that opens, after
+ *  boot or after a drop, makes its next snapshot the catch-up. Read before
+ *  the store takes the new status. */
+export function noteFleetConnection(status: ServerConnectionStatus): void {
+  const was = useFleetStore.getState().statuses[status.serverId]?.state
+  if (status.state === 'connected' && was !== 'connected') catchingUp.add(status.serverId)
+}
+
+/**
+ * The tabs of a server whose close is under way (PRDCT-5315): their rows left
+ * the sidebar the moment the person confirmed, and the server still lists
+ * them until its stop returns. A snapshot landing in between leaves them out,
+ * or the row would come back for the length of the stop. Released when the
+ * stop returns, either way: a failed stop puts the tab back itself.
+ */
+const closingTabs = new Set<string>()
+export function holdClosingTab(id: string): void {
+  closingTabs.add(id)
+}
+export function releaseClosingTab(id: string): void {
+  closingTabs.delete(id)
+}
 
 export function applyFleetSnapshot(
   snapshot: FleetSnapshot,
@@ -177,9 +236,27 @@ export function applyFleetSnapshot(
       /* unavailable browser storage does not block live discovery */
     }
   const serverId = snapshot.serverId
+  const catchUp = !cached && catchingUp.delete(serverId)
+  // A record's word on a tab's limit, work or projects counts unless the
+  // window said or heard its own after this read began (PRDCT-5399): the
+  // read that change queued, begun after it, brings the server's word.
+  const readAt = snapshot.readAt
+  const current = (id: string, word: LiveWord): boolean => {
+    const heard = liveWordAt(id, word)
+    return readAt === undefined || heard === undefined || readAt > heard
+  }
   const stateById = new Map(snapshot.sessions.map((s) => [s.id, s]))
   const records = new Map(snapshot.records.map((r) => [r.id, r]))
-  const ids = new Set([...stateById.keys(), ...records.keys()])
+  // A toolbar button's terminal is its button's, never a tab of this window
+  // (PRDCT-5370): the popover attaches it by id, as it does one of this Mac.
+  const toolbar = new Set(
+    snapshot.records.filter((r) => r.link?.kind === 'toolbar').map((r) => r.id)
+  )
+  const ids = new Set(
+    [...stateById.keys(), ...records.keys()].filter(
+      (id) => !closingTabs.has(id) && !toolbar.has(id)
+    )
+  )
   useSessionStore.setState((state) => {
     const previous = new Map<string, Session>(state.sessions.map((s) => [s.id, s] as const))
     const sessions: Session[] = [...ids].map((id) => {
@@ -189,10 +266,16 @@ export function applyFleetSnapshot(
       const cwd = record?.cwd ?? wire?.cwd ?? old?.cwd ?? '/'
       const agentState = cached || wire?.state === 'ended' ? undefined : wire?.state
       const before = old?.agentState ?? remembered.get(id)
+      const ended = wire?.turnEndedAt
+      const turnRan =
+        catchUp && turnEnds.has(id) && ended !== undefined && ended !== turnEnds.get(id)
+      // A cached snapshot from before the stamp existed knows none: it sets
+      // no base, or every turn its server ever ended would read as news.
+      if (!cached || ended !== undefined) turnEnds.set(id, ended)
       const unread =
         !cached &&
         old !== undefined &&
-        finishesTurn(before, agentState) &&
+        (finishesTurn(before, agentState) || turnRan) &&
         !state.selectedSessionIds.includes(id)
       return {
         ...old,
@@ -243,8 +326,39 @@ export function applyFleetSnapshot(
         // The writing style its agent was given, as its server's record keeps
         // it (PRDCT-5166), so this window's clave_list says it.
         writingStyle: record?.writingStyle,
+        // The stored connection a Pi or OpenCode tab runs on (PRDCT-4427), and
+        // whether its process last went off it (PRDCT-4540), as its server's
+        // record keeps them: read from every snapshot, so the tab names its
+        // connection here as on its server, and a window that was away when
+        // the process went off it, or came back on it, says so from its next
+        // connection on (PRDCT-5397). The label is the server's store's.
+        connectionId: record?.connectionId,
+        connectionLabel: record?.connectionLabel,
+        connectionLeftFor: record?.connectionLeftFor,
+        // The limit report still open on it (PRDCT-5399), as its server's
+        // record keeps it from the report to the first turn served again: a
+        // window away when it was reported, or when the account served
+        // again, says so from its next read. A record that does not say it
+        // (a server older than the field, a tab with no record) leaves the
+        // window's, which the live events keep.
+        limitReported:
+          record?.limitReported !== undefined && current(id, 'limit')
+            ? record.limitReported && reportFromWire(record.limitReported)
+            : old?.limitReported,
+        // The plan its agent last wrote, the same way, as this window names
+        // that server's files: a plan is only ever replaced, so a record
+        // naming none (a restart rewrote it before the transcript was read
+        // again) leaves the window's.
+        planFilePath: record?.planFilePath
+          ? resourceKey('file', serverId, record.planFilePath)
+          : (old?.planFilePath ?? null),
+        // Which wave or lane it works on (PRDCT-4123) and which projects Jev
+        // read it works on (PRDCT-5179), as its record keeps them: the
+        // sidebar's lane entries and a group's name come from them. Before
+        // PRDCT-5399 a server's tabs carried neither here.
+        work: record && current(id, 'work') ? ownedWork(serverId, record.work) : old?.work,
+        projects: record && current(id, 'projects') ? record.projects : old?.projects,
         userRenamed: record?.userRenamed ?? false,
-        planFilePath: old?.planFilePath ?? null,
         // A remote localhost page cannot be interpreted as a Mac-local preview.
         view: record?.view
           ? {
@@ -261,9 +375,15 @@ export function applyFleetSnapshot(
       }
     })
     const all = [...state.sessions.filter((s) => ownerOf(s.id) !== serverId), ...sessions]
-    const removed = new Set(
+    const removed = new Set<string>(
       state.sessions.filter((s) => ownerOf(s.id) === serverId && !ids.has(s.id)).map((s) => s.id)
     )
+    // A tab gone from its server's list is a first sight if it comes back
+    // (`old` is undefined then); its stamp goes with it, for memory's sake.
+    for (const id of removed) {
+      turnEnds.delete(id)
+      forgetLiveWords(id)
+    }
     return {
       sessions: all,
       selectedSessionIds: state.selectedSessionIds.filter((id) => !removed.has(id)),
@@ -294,6 +414,7 @@ export function startDesktopFleet(): void {
     useFleetStore.setState((s) => ({ requests: { ...s.requests, [serverId]: pending } }))
   )
   api.onFleetStatus((status) => {
+    noteFleetConnection(status)
     useFleetStore.setState((s) => ({
       statuses: { ...s.statuses, [status.serverId]: status },
       ...(status.state !== 'connected'

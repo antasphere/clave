@@ -41,6 +41,8 @@ import {
 import type { MergeMethod, PullRef, ReviewEvent } from '../shared/github-pull'
 import type { WritingStyleDraft, WritingStylesView } from '../shared/writing-styles'
 import { NEST_SERVER_NOT_NAMED, nestAnswerError } from '../shared/nest-tools'
+import { HANDOVER_SERVER_NOT_NAMED, handoverAnswerError } from '../shared/handover-tools'
+import type { HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 import type { ElevenLabsModelId, ElevenLabsVoice, IntegrationsStatus } from '../shared/elevenlabs'
 import type { DecisionPreference, DecisionPreferencePatch } from '../shared/decision-preferences'
 import type { TabProjects } from '@clave/contract/tab-projects-rules'
@@ -268,6 +270,10 @@ const tellRefusal = (refusal: ServerRefusal | null): void => {
  *  anything else is thrown as it came. */
 const plainNestRefusal = (error: unknown): never => {
   throw nestAnswerError(error)
+}
+/** A handover the server answered with a no (PRDCT-5678), the same way. */
+const plainHandoverRefusal = (error: unknown): never => {
+  throw handoverAnswerError(error)
 }
 /** `serverRouter.route`, with the refusal relay around every routed call. */
 const viaServer = <A extends unknown[], R>(
@@ -1592,18 +1598,25 @@ const electronAPI = {
   listSessions: () => ipcRenderer.invoke('pty:list'),
 
   // A tab's name and page, kept on the records the next launch restores it
-  // from (wave 6, lane A, PRDCT-3526): main's first (`alsoMain`) and the
-  // server's once main names it, because the window's boot still lists the
+  // from (wave 6, lane A, PRDCT-3526): the server's once main names it and
+  // main's (`alsoMain`) after it, because the window's boot still lists the
   // records to bring back from main's folder (PRDCT-3530) and a tab renamed
   // on the server's record alone came back under its old name.
   setSessionDisplayName: viaServer<[string, string | null, boolean], void>({
     ipc: (id, displayName, userRenamed) =>
       ipcRenderer.invoke('session:set-display-name', id, displayName, userRenamed),
+    // The server's record first since PRDCT-5678: a person's rename carries
+    // the chain there, read off the name the tab showed BEFORE the write, and
+    // main's copy written first would already show the new name when main is
+    // the server (in process), so nothing would be carried.
     server: async ({ api }, id, displayName, userRenamed) => {
-      await alsoMain('session:set-display-name', id, displayName, userRenamed)
-      await api.sessions.keepOnRecord(id, {
-        name: { displayName, userRenamed: userRenamed === true }
-      })
+      try {
+        await api.sessions.keepOnRecord(id, {
+          name: { displayName, userRenamed: userRenamed === true }
+        })
+      } finally {
+        await alsoMain('session:set-display-name', id, displayName, userRenamed)
+      }
     }
   }),
   setSessionViewRecord: viaServer<
@@ -1644,6 +1657,21 @@ const electronAPI = {
   sessionsNest: viaServer<[string, string | null], NestResult>({
     ipc: () => Promise.reject(new Error(NEST_SERVER_NOT_NAMED)),
     server: ({ api }, id, under) => api.sessions.nest(id, under).catch(plainNestRefusal)
+  }),
+
+  // ── PRDCT-5678: a tab handed over to its successor, on the records ──
+  // The server's command alone, as the nesting's, its refusal a plain Error
+  // carrying the rule's sentence, marked.
+  sessionsHandOver: viaServer<[string, string, string | undefined], HandoverPlan>({
+    ipc: () => Promise.reject(new Error(HANDOVER_SERVER_NOT_NAMED)),
+    server: ({ api }, from, to, name) =>
+      api.sessions
+        .handOver(from, to, name !== undefined ? { name } : {})
+        .catch(plainHandoverRefusal)
+  }),
+  sessionsPreviewHandOver: viaServer<[string], HandoverPreview>({
+    ipc: () => Promise.reject(new Error(HANDOVER_SERVER_NOT_NAMED)),
+    server: ({ api }, from) => api.sessions.previewHandOver(from).catch(plainHandoverRefusal)
   }),
 
   // Kept on the server's record once main names it, like the name (round 1
@@ -1725,6 +1753,11 @@ const electronAPI = {
   // PRDCT-4997: the tab a tab is nested under, as its record now keeps it.
   onSessionNested: (callback: (payload: { id: string; under: string | null }) => void) =>
     onServerEventOf('session.nested', (event) => callback({ id: event.id, under: event.under })),
+  // PRDCT-5678: the tab a tab answers as its opener, as its record now keeps it.
+  onSessionOpenerChanged: (callback: (payload: { id: string; openedBy: string | null }) => void) =>
+    onServerEventOf('session.opener_changed', (event) =>
+      callback({ id: event.id, openedBy: event.openedBy })
+    ),
   onSessionPageChanged: (
     callback: (payload: {
       id: string

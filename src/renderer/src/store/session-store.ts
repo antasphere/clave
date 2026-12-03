@@ -12,7 +12,7 @@ import { usePluginUIStore } from '../components/plugins/plugin-ui-store'
 import type { GitRangeDirection } from '../../../shared/git-range'
 import type { WorkAssignment } from '@clave/contract/work-rules'
 import type { TabProjects } from '@clave/contract/tab-projects-rules'
-import { nestedUnder, nestRefusal, type NestRecord } from '@clave/contract/nest-rules'
+import { nestedUnder, nestRefusal, withNested, type NestRecord } from '@clave/contract/nest-rules'
 import { nestApi } from '../lib/nest-api'
 import { NEST_SERVER_NOT_NAMED, NestRefused } from '../../../shared/nest-tools'
 import { SERVER_SILENT } from '../../../shared/helper-preferences'
@@ -63,6 +63,12 @@ import {
 import { withDirToggled } from '../lib/panel-expansion'
 import { createSavePipeline } from '../lib/sidebar-save-pipeline'
 import { withoutGroup, withoutSession } from '../lib/sidebar-reflect'
+import {
+  restoreGroupPlace,
+  restoreTabPlace,
+  type GroupPlace,
+  type TabPlace
+} from '../lib/tab-place'
 
 // Re-export types and constants so existing imports continue to work
 export type {
@@ -307,7 +313,15 @@ interface SessionState {
    *  owner in the same breath. The spawn paths inline this; the boot restore
    *  needs it as an action (see lib/adopt-record.ts). */
   addHiddenSession: (session: Session) => void
-  removeSession: (id: string) => void
+  /** `keepServing` leaves the tab's session-view serving process running and
+   *  in the store: a close that may still fail (PRDCT-5315) stops it only once
+   *  the tab's own stop has gone through. */
+  removeSession: (id: string, options?: { keepServing?: boolean }) => void
+  /** Put back a tab whose close failed (PRDCT-5315) where it sat when the
+   *  close began (`lib/tab-place.ts`). Takes no focus: the person has moved on. */
+  restoreClosedTab: (place: TabPlace) => void
+  /** Put back a deleted group holding the tabs whose close failed. */
+  restoreClosedGroup: (place: GroupPlace, failed: Set<string>) => void
   /** Remove a tab because its session RE-HOMED to another window — drop it
    *  from this store WITHOUT killing the pty (it is alive, just moved). */
   removeSessionForRehome: (id: string) => void
@@ -465,6 +479,10 @@ interface SessionState {
   /** The server renamed the tab (a served clave_rename): the name as the
    *  record keeps it, protected from the auto-title, written back nowhere. */
   applyServedRename: (id: string, name: string) => void
+  /** PRDCT-5678: the tab a tab answers as its opener changed on its record
+   *  (a handover re-pointed it; null: it answers nobody now). The record
+   *  already holds it, nothing is written back. */
+  applyServedOpener: (id: string, openedBy: string | null) => void
   /** The server put a page on the tab's row, or took it off (a served
    *  clave_set_session_view): the record already holds it, nothing is
    *  written back; the serving session the view had before leaves the store. */
@@ -573,6 +591,26 @@ interface SessionState {
   hideAgentSession: (sessionId: string) => void
 }
 
+/** The words this window said or heard itself on a tab (PRDCT-5399): its
+ *  limit report (a live report or clear, the window's own close at a move),
+ *  its work, its projects, each with when, on this window's clock. A read of
+ *  the tab's server begun before that moment can only tell an older word, so
+ *  it does not overwrite this one (`applyFleetSnapshot`); the read the same
+ *  change queued, begun after it, brings the server's word just behind. */
+export type LiveWord = 'limit' | 'work' | 'projects'
+const liveWords = new Map<string, number>()
+const liveWordKey = (id: string, word: LiveWord): string => `${word}:${id}`
+export function liveWordAt(id: string, word: LiveWord): number | undefined {
+  return liveWords.get(liveWordKey(id, word))
+}
+function heardLive(id: string, word: LiveWord): void {
+  liveWords.set(liveWordKey(id, word), Date.now())
+}
+/** A tab gone from the store takes its words with it. */
+export function forgetLiveWords(id: string): void {
+  for (const word of ['limit', 'work', 'projects'] as const) liveWords.delete(liveWordKey(id, word))
+}
+
 /** What the server said about a tab this window has not taken in yet
  *  (PRDCT-5000). A tab the server opened joins the store from a record read a
  *  moment earlier (`adoptServerStartedSessions`). A fact published in between,
@@ -581,12 +619,17 @@ interface SessionState {
  *  so until a restart. The fact is kept here instead, the newest of each kind,
  *  and applied as the tab enters the store (`normalizeSession`). It is kept
  *  for the time a tab takes to join and no longer: a word about a tab that
- *  never comes here (another window's) is forgotten. */
+ *  never comes here (another window's) is forgotten.
+ *  The name a rename gave and the opener a handover re-pointed are kept the
+ *  same way (PRDCT-5678): a handover renames its successor a few
+ *  milliseconds after it started, before most windows hold it. */
 type EarlyFacts = {
   at: number
   work?: WorkAssignment | null
   under?: string | null
   projects?: TabProjects | null
+  name?: string
+  openedBy?: string | null
 }
 const EARLY_FACT_MS = 30_000
 const earlyFacts = new Map<string, EarlyFacts>()
@@ -597,7 +640,9 @@ function keepEarlyFact(id: string, fact: Omit<EarlyFacts, 'at'>): void {
   earlyFacts.set(id, { ...earlyFacts.get(id), ...fact, at: now })
 }
 
-function takeEarlyFacts(id: string): Pick<Session, 'work' | 'spawnedBy' | 'projects'> {
+function takeEarlyFacts(
+  id: string
+): Partial<Pick<Session, 'work' | 'spawnedBy' | 'projects' | 'name' | 'userRenamed' | 'openedBy'>> {
   const kept = earlyFacts.get(id)
   if (!kept) return {}
   earlyFacts.delete(id)
@@ -605,7 +650,9 @@ function takeEarlyFacts(id: string): Pick<Session, 'work' | 'spawnedBy' | 'proje
   return {
     ...('work' in kept ? { work: kept.work ?? undefined } : {}),
     ...('under' in kept ? { spawnedBy: kept.under ?? undefined } : {}),
-    ...('projects' in kept ? { projects: kept.projects ?? undefined } : {})
+    ...('projects' in kept ? { projects: kept.projects ?? undefined } : {}),
+    ...(kept.name !== undefined ? { name: kept.name, userRenamed: true } : {}),
+    ...('openedBy' in kept ? { openedBy: kept.openedBy ?? undefined } : {})
   }
 }
 
@@ -710,6 +757,13 @@ export function setSidebarBase(snapshot: SidebarLayoutSnapshot): void {
   })
 }
 
+/** Resolves once every edit of this Mac's sidebar made so far is saved (or
+ *  refused) on the server (PRDCT-5678): a road that places rows answers
+ *  only once they are stored. */
+export function localSidebarSaved(): Promise<void> {
+  return savePipeline.settled()
+}
+
 /** Tests only. */
 export function sidebarRevisionForTests(): number {
   return savePipeline.revision()
@@ -801,6 +855,22 @@ function sessionIdentity(session: Session): string {
     session.launchProfileId,
     session.view
   ])
+}
+
+/** Whether a restart's patch moves the session off what its limit report
+ *  was about (PRDCT-5399): another account, or another launch profile, which
+ *  is another provider or the same harness's other view. The server's rule
+ *  for the tab's record is the same (`restartMovesTab`). */
+function restartMoves(
+  session: Session,
+  patch: Partial<Pick<Session, 'claudeProfileId' | 'codexAccountId' | 'launchProfileId'>>
+): boolean {
+  if (accountMoved(session, patch)) return true
+  return (
+    patch.launchProfileId !== undefined &&
+    session.launchProfileId !== undefined &&
+    patch.launchProfileId !== session.launchProfileId
+  )
 }
 
 /** Whether a restart's patch puts the session on another account. */
@@ -1756,7 +1826,25 @@ export const useSessionStore = create<SessionState>((set) => ({
     set(reflect)
   },
 
-  removeSession: (id) =>
+  restoreClosedGroup: (place, failed) =>
+    set((state) =>
+      restoreGroupPlace(
+        { sessions: state.sessions, groups: state.groups, displayOrder: getDisplayOrder(state) },
+        place,
+        failed
+      )
+    ),
+
+  restoreClosedTab: (place) =>
+    set((state) => {
+      const next = restoreTabPlace(
+        { sessions: state.sessions, groups: state.groups, displayOrder: getDisplayOrder(state) },
+        place
+      )
+      return next
+    }),
+
+  removeSession: (id, options) =>
     set((state) => {
       if (linkedEditorBlocksClose(id)) return state
       // A closed tab's unsent prompt goes with it, from storage too: the draft
@@ -1767,7 +1855,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       // A closed session takes its hidden serving session (session.view) with
       // it: nothing else owns that process, and an orphan would idle invisibly.
       const owner = state.sessions.find((s) => s.id === id)
-      const servingId = owner?.view?.serverSessionId ?? null
+      const servingId = options?.keepServing ? null : (owner?.view?.serverSessionId ?? null)
       if (servingId) {
         window.electronAPI?.killSession?.(servingId).catch(() => {})
       }
@@ -1862,13 +1950,18 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   setFocusedSession: (id) => set(() => ({ focusedSessionId: id })),
 
-  createGroup: (sessionIds, name?, workspaceId?, options?) => {
+  createGroup: (requestedIds, name?, workspaceId?, options?) => {
     let created: string | undefined
     set((state) => {
+      // A tab goes into the group with the tabs nested under it, as a move
+      // takes them along (PRDCT-4997): left where they were, they would come
+      // out of the group as rows of their own each time it folds (PRDCT-5484).
+      const sessionIds = withNested(nestRecordsOf(state), requestedIds)
       const sidebarUndoStack = pushSidebarSnapshot(state.sidebarUndoStack, snapshotSidebar(state))
       groupCounter++
       const groupName = name || `Group ${groupCounter}`
-      const firstSession = state.sessions.find((s) => sessionIds.includes(s.id))
+      // The group's folder and home are read from a tab the caller named.
+      const firstSession = state.sessions.find((s) => requestedIds.includes(s.id))
       if (sessionIds.some((id) => ownerOf(id) !== ownerOf(firstSession?.id))) return {}
       const newGroup: SessionGroup = {
         id: resourceKey('group', ownerOf(firstSession?.id), `group-${Date.now()}-${groupCounter}`),
@@ -2152,16 +2245,9 @@ export const useSessionStore = create<SessionState>((set) => ({
       // one place per id, no group inside a group, only a group emptied by
       // this move is dropped. A no-op drop records no undo step.
       // A tab moves with the tabs nested under it (PRDCT-4997), so they stay
-      // right behind it wherever it lands; groups and file tabs move alone.
-      const records = nestRecordsOf(state)
-      const sessionIds = new Set(state.sessions.map((s) => s.id))
-      const ids: string[] = []
-      for (const itemId of itemIds) {
-        if (!ids.includes(itemId)) ids.push(itemId)
-        if (!sessionIds.has(itemId)) continue
-        for (const nested of nestedUnder(records, itemId))
-          if (!ids.includes(nested)) ids.push(nested)
-      }
+      // right behind it wherever it lands; groups and file tabs move alone,
+      // nothing being nested under them. The rule every road follows.
+      const ids = withNested(nestRecordsOf(state), itemIds)
       const next = moveLayoutItems(
         { groups: state.groups, displayOrder: getDisplayOrder(state) },
         ids,
@@ -2357,6 +2443,9 @@ export const useSessionStore = create<SessionState>((set) => ({
 
   applySessionRestart: (id, patch) => {
     preservePendingSession(id)
+    // The window closes the report itself at a move (below): its word.
+    const moving = useSessionStore.getState().sessions.find((s) => s.id === id)
+    if (moving && restartMoves(moving, patch)) heardLive(id, 'limit')
     set((state) => ({
       sessions: state.sessions.map((s) =>
         s.id === id
@@ -2365,8 +2454,10 @@ export const useSessionStore = create<SessionState>((set) => ({
               ...patch,
               // The CLI's limit report is the old account's: a restart onto
               // another account, by hand or by the policy, closes it, or the
-              // chip reads "Out" on an account with headroom left.
-              limitReported: accountMoved(s, patch) ? null : s.limitReported,
+              // chip reads "Out" on an account with headroom left. So does a
+              // move to another provider or to the tab's other view
+              // (PRDCT-5399), as the server closes it on the tab's record.
+              limitReported: restartMoves(s, patch) ? null : s.limitReported,
               alive: true,
               restarting: false,
               activityStatus: 'idle' as const,
@@ -2460,6 +2551,7 @@ export const useSessionStore = create<SessionState>((set) => ({
     set((state) => {
       const session = state.sessions.find((s) => s.id === id)
       if (!session) return state
+      heardLive(id, 'limit')
       if (sameReport(session.limitReported ?? null, report)) return state
       return {
         sessions: state.sessions.map((s) => (s.id === id ? { ...s, limitReported: report } : s))
@@ -2572,11 +2664,35 @@ export const useSessionStore = create<SessionState>((set) => ({
     }),
 
   applyServedRename: (id, name) =>
-    set((state) => ({
-      sessions: state.sessions.map((s) =>
-        s.id === id ? { ...s, name: name.trim() || s.folderName, userRenamed: true } : s
-      )
-    })),
+    set((state) => {
+      if (!state.sessions.some((s) => s.id === id)) {
+        // Not in this window yet: kept for the moment it joins (PRDCT-5678),
+        // an empty name being no name to keep.
+        if (name.trim()) keepEarlyFact(id, { name: name.trim() })
+        return state
+      }
+      return {
+        sessions: state.sessions.map((s) =>
+          s.id === id ? { ...s, name: name.trim() || s.folderName, userRenamed: true } : s
+        )
+      }
+    }),
+
+  applyServedOpener: (id, openedBy) =>
+    set((state) => {
+      const session = state.sessions.find((s) => s.id === id)
+      if (!session) {
+        // Not in this window yet: kept for the moment it joins, as a rename is.
+        keepEarlyFact(id, { openedBy })
+        return state
+      }
+      if ((session.openedBy ?? null) === openedBy) return state
+      return {
+        sessions: state.sessions.map((s) =>
+          s.id === id ? { ...s, openedBy: openedBy ?? undefined } : s
+        )
+      }
+    }),
 
   applyServedPage: (id, view) =>
     set((state) => {
@@ -2599,6 +2715,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         keepEarlyFact(id, { work })
         return state
       }
+      heardLive(id, 'work')
       return {
         sessions: state.sessions.map((s) => (s.id === id ? { ...s, work: work ?? undefined } : s))
       }
@@ -2611,6 +2728,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         keepEarlyFact(id, { projects })
         return state
       }
+      heardLive(id, 'projects')
       return {
         sessions: state.sessions.map((s) =>
           s.id === id ? { ...s, projects: projects ?? undefined } : s
@@ -2769,7 +2887,11 @@ export const useSessionStore = create<SessionState>((set) => ({
     const session = useSessionStore.getState().sessions.find((s) => s.id === id)
     if (!session || session.userRenamed) return
     const next = name.trim() || session.name
-    persistSessionName(id, next, session.folderName, false)
+    // An automatic title never sends a reset (PRDCT-5678): « no name » with
+    // `userRenamed: false` is what a person's reset sends, and the record
+    // would clear a name a rename or a handover gave, which this window may
+    // not have heard of yet. The folder's name is shown, nothing is kept.
+    if (next !== session.folderName) persistSessionName(id, next, session.folderName, false)
     set((state) => ({
       sessions: state.sessions.map((s) => (s.id === id ? { ...s, name: next } : s))
     }))
