@@ -2204,6 +2204,9 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     await expect(
       run(h, 'openSession', { handover: 'mine', resumeSessionId: 'abc' })
     ).rejects.toThrow('handover and resume do not go together')
+    await expect(run(h, 'openSession', { handover: 'mine', workspace: 'ws2' })).rejects.toThrow(
+      'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
+    )
     await expect(run(h, 'openSession', { handover: 'ghost' })).rejects.toThrow(
       'No session with id "ghost"'
     )

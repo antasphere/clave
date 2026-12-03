@@ -8,6 +8,7 @@ import {
   HANDOVER_WITH_ATTACH,
   HANDOVER_WITH_GROUP,
   HANDOVER_WITH_RESUME,
+  HANDOVER_WITH_WORKSPACE,
   SET_WORK_DESCRIPTION,
   answeredBy,
   handoverAnswer,
@@ -51,7 +52,11 @@ describe('the refusals of an open with handover', () => {
       HANDOVER_WITH_ATTACH
     )
     expect(handoverOpenRefusal({ groupId: 'g', resume: 'r' })).toBe(HANDOVER_WITH_GROUP)
-    expect(handoverOpenRefusal({ resume: 'r' })).toBe(HANDOVER_WITH_RESUME)
+    expect(handoverOpenRefusal({ resume: 'r', workspace: 'w' })).toBe(HANDOVER_WITH_RESUME)
+    expect(handoverOpenRefusal({ workspace: 'w' })).toBe(HANDOVER_WITH_WORKSPACE)
+    expect(HANDOVER_WITH_WORKSPACE).toBe(
+      'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
+    )
     expect(handoverOpenRefusal({ attachToParent: false })).toBeNull()
     expect(handoverOpenRefusal({})).toBeNull()
   })

@@ -948,6 +948,13 @@ function buildServer(
     },
     async (input) => {
       let args = input
+      // A successor's refusals first, in the words every road gives
+      // (PRDCT-5678): `workspace` with `handover` says why a successor takes
+      // none, before this server says it takes no workspace at all.
+      if (args.handover !== undefined) {
+        const refusal = handoverOpenRefusal(args)
+        if (refusal) throw new Error(refusal)
+      }
       const unsupported = (launch ? DESKTOP_ONLY : DESKTOP_ONLY_WITHOUT_LAUNCH).filter(
         (key) => (args as Record<string, unknown>)[key] !== undefined
       )
@@ -963,13 +970,7 @@ function buildServer(
       // preview read off its record for every road. ──
       const handoverFrom = args.handover !== undefined ? known(args.handover) : undefined
       const preview =
-        handoverFrom !== undefined
-          ? ((): ReturnType<typeof sessions.previewHandOver> => {
-              const refusal = handoverOpenRefusal(args)
-              if (refusal) throw new Error(refusal)
-              return sessions.previewHandOver(handoverFrom)
-            })()
-          : undefined
+        handoverFrom !== undefined ? sessions.previewHandOver(handoverFrom) : undefined
       if (preview !== undefined)
         args = inheritedOpenArgs(args, preview.launch, profileFamily) as typeof args
       const mode = args.mode ?? 'claude'

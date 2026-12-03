@@ -890,7 +890,8 @@ async function openSuccessor(payload: OpenSessionPayload): Promise<unknown> {
   const refused = handoverOpenRefusal({
     attachToParent: payload.attachToParent === true,
     groupId: payload.groupId,
-    resume: payload.resumeSessionId
+    resume: payload.resumeSessionId,
+    workspace: payload.workspace
   })
   if (refused) throw new Error(refused)
   const from = resolveTargetSession(ownSessionRef(payload.handover!, caller, 'handover'), caller)

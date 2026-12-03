@@ -470,7 +470,8 @@ async function successorOf(
   const refused = handoverOpenRefusal({
     attachToParent: p.attachToParent === true,
     ...(str(p.groupId) !== undefined ? { groupId: str(p.groupId) } : {}),
-    ...(str(p.resumeSessionId) !== undefined ? { resume: str(p.resumeSessionId) } : {})
+    ...(str(p.resumeSessionId) !== undefined ? { resume: str(p.resumeSessionId) } : {}),
+    ...(str(p.workspace) !== undefined ? { workspace: str(p.workspace) } : {})
   })
   if (refused) throw new Error(refused)
   const preview = await previewHandOver(ctx, fromSession.id)

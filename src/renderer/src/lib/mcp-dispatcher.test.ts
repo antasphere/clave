@@ -27,6 +27,7 @@ import {
   HANDOVER_WITH_ATTACH,
   HANDOVER_WITH_GROUP,
   HANDOVER_WITH_RESUME,
+  HANDOVER_WITH_WORKSPACE,
   handoverRefusalMessage
 } from '../../../shared/handover-tools'
 import { ownerOf } from './fleet-identity'
@@ -2693,11 +2694,12 @@ describe('a handover on the window road (PRDCT-5678)', () => {
     })
   })
 
-  it('refuses attachToParent, groupId and resume, and another machine, starting nothing', async () => {
+  it('refuses attachToParent, groupId, resume and workspace, and another machine, starting nothing', async () => {
     for (const [extra, words] of [
       [{ attachToParent: true }, HANDOVER_WITH_ATTACH],
       [{ groupId: 'g1' }, HANDOVER_WITH_GROUP],
       [{ resumeSessionId: 'conv-1' }, HANDOVER_WITH_RESUME],
+      [{ workspace: 'Other' }, HANDOVER_WITH_WORKSPACE],
       [{ server: 'local' }, HANDOVER_DIFFERENT_MACHINES]
     ] as const) {
       const handover = 'server' in extra ? srv('caller') : 'mine'

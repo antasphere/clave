@@ -3139,6 +3139,10 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(errorText(await open(f.client, { handover: 'mine', resume: 'abc' }))).toContain(
       'handover and resume do not go together'
     )
+    // The successor's words, before this server's « not available » of a workspace.
+    expect(errorText(await open(f.client, { handover: 'mine', workspace: 'Other' }))).toContain(
+      'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
+    )
     expect(errorText(await open(f.client, { handover: 'ghost' }))).toContain(
       'Unknown session "ghost".'
     )

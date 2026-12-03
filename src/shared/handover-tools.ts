@@ -16,7 +16,7 @@ import { runtimeChoices, type RuntimeRecord } from './runtime-choices'
  */
 
 export const HANDOVER_ARG_DESCRIPTION =
-  'Open the new tab as the successor of a tab ("hand over", "open my successor", "continue in a fresh tab"): "mine" for your own tab, or a tab\'s session id. The new tab takes that tab\'s name and its place in the sidebar; that tab and the earlier sessions folded under it are nested under the new one and renamed (k/N) <name>; "parent" from the new tab reaches the tab the old one answered, and the tabs the old one opened answer the new one. Folder, harness, model, launch profile, permission flags and writing style default to that tab\'s when you omit them; the connection never does. Not with attachToParent: true, groupId or resume. The answer\'s handover says what was renamed, nested and re-parented.'
+  'Open the new tab as the successor of a tab ("hand over", "open my successor", "continue in a fresh tab"): "mine" for your own tab, or a tab\'s session id. The new tab takes that tab\'s name and its place in the sidebar; that tab and the earlier sessions folded under it are nested under the new one and renamed (k/N) <name>; "parent" from the new tab reaches the tab the old one answered, and the tabs the old one opened answer the new one. Folder, harness, model, launch profile, permission flags and writing style default to that tab\'s when you omit them; the connection never does. Not with attachToParent: true, groupId, workspace or resume. The answer\'s handover says what was renamed, nested and re-parented.'
 
 export const HAND_OVER_DESCRIPTION =
   'Hand a tab\'s role over to a successor tab that exists ("hand over to that tab", "make it my successor"), or take over a role handed to you. A tab that works on no wave or lane hands over at once: pass to: the successor\'s session id, and it takes the tab\'s name and its place in the sidebar, the tab and its earlier sessions nested under it as (k/N) <name>, "parent" re-pointed both ways. To open the successor and hand over in one call, use clave_open_session with handover instead. A tab that holds a role in a wave or lane offers it: the successor shows as taking over and the holder keeps the role until the successor passes accept: true; cancel: true withdraws the offer. sessionId names the tab that hands over, accepts or cancels ("mine", the default, or any tab\'s session id).'
@@ -97,6 +97,8 @@ export const HANDOVER_WITH_GROUP =
   'handover and groupId do not go together: the successor takes the place of the tab it takes over from'
 export const HANDOVER_WITH_RESUME =
   'handover and resume do not go together: a successor starts a new conversation'
+export const HANDOVER_WITH_WORKSPACE =
+  'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
 
 /** Why an open with `handover` cannot be made with the other arguments it
  *  carries, or null when it can. */
@@ -104,10 +106,13 @@ export function handoverOpenRefusal(args: {
   attachToParent?: boolean | undefined
   groupId?: string | undefined
   resume?: string | undefined
+  /** Any value the call names: a successor's workspace is never the call's. */
+  workspace?: unknown
 }): string | null {
   if (args.attachToParent === true) return HANDOVER_WITH_ATTACH
   if (args.groupId !== undefined) return HANDOVER_WITH_GROUP
   if (args.resume !== undefined) return HANDOVER_WITH_RESUME
+  if (args.workspace !== undefined) return HANDOVER_WITH_WORKSPACE
   return null
 }
 
