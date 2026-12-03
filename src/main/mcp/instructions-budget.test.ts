@@ -105,4 +105,25 @@ describe('MCP server instructions', () => {
     expect(src).toContain(USAGE_WORDS)
     expect(readFileSync(join(__dirname, 'standalone-mcp.ts'), 'utf8')).toContain(USAGE_WORDS)
   })
+
+  // An argument the schema does not name is stripped before the handler,
+  // in silence: the handover's two reach the road only if declared here.
+  it('declares handover on clave_open_session and sessionId on clave_hand_over, in the shared words (PRDCT-5678)', () => {
+    const src = readFileSync(join(__dirname, 'mcp-server.ts'), 'utf8')
+    const tool = (name: string): string => {
+      const at = src.indexOf(`server.registerTool(\n    '${name}',`)
+      expect(at).toBeGreaterThanOrEqual(0)
+      return src.slice(at, src.indexOf('\n  )\n', at))
+    }
+    const open = tool('clave_open_session')
+    expect(open).toContain(
+      'handover: z.string().min(1).max(256).optional().describe(HANDOVER_ARG_DESCRIPTION)'
+    )
+    expect(open).toContain("run('openSession', { ...args, callerSessionId })")
+    const handOver = tool('clave_hand_over')
+    expect(handOver).toContain('description: HAND_OVER_DESCRIPTION')
+    expect(handOver).toMatch(/sessionId: z\s*\.string\(\)\s*\.optional\(\)/)
+    expect(handOver).toContain("run('handOver', { ...args, callerSessionId })")
+    expect(tool('clave_set_work')).toContain('description: SET_WORK_DESCRIPTION')
+  })
 })

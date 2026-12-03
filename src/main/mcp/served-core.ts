@@ -138,6 +138,10 @@ export interface ServedShell<W extends ToolWindow = ToolWindow> {
   /** The tab that opened a tab, null when none did (`sessions/lineage.ts`). */
   parentOf(sessionId: string): string | null
   setParent(childId: string, parentId: string): void
+  /** A tab's opener forgotten, and the tabs one opened: what a handover
+   *  re-points (PRDCT-5678). */
+  forgetParent(childId: string): void
+  childrenOf(parentId: string): string[]
   /** Records a delivered message, or a checkpoint, on the exchange capture. */
   captureMessage(payload: MessageCapturePayload): void
   /** Records a tab an agent opened on the exchange capture. */
