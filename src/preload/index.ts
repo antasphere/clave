@@ -41,6 +41,8 @@ import {
 import type { MergeMethod, PullRef, ReviewEvent } from '../shared/github-pull'
 import type { WritingStyleDraft, WritingStylesView } from '../shared/writing-styles'
 import { NEST_SERVER_NOT_NAMED, nestAnswerError } from '../shared/nest-tools'
+import { HANDOVER_SERVER_NOT_NAMED, handoverAnswerError } from '../shared/handover-tools'
+import type { HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 import type { ElevenLabsModelId, ElevenLabsVoice, IntegrationsStatus } from '../shared/elevenlabs'
 import type { DecisionPreference, DecisionPreferencePatch } from '../shared/decision-preferences'
 import type { TabProjects } from '@clave/contract/tab-projects-rules'
@@ -268,6 +270,10 @@ const tellRefusal = (refusal: ServerRefusal | null): void => {
  *  anything else is thrown as it came. */
 const plainNestRefusal = (error: unknown): never => {
   throw nestAnswerError(error)
+}
+/** A handover the server answered with a no (PRDCT-5678), the same way. */
+const plainHandoverRefusal = (error: unknown): never => {
+  throw handoverAnswerError(error)
 }
 /** `serverRouter.route`, with the refusal relay around every routed call. */
 const viaServer = <A extends unknown[], R>(
@@ -1646,6 +1652,21 @@ const electronAPI = {
     server: ({ api }, id, under) => api.sessions.nest(id, under).catch(plainNestRefusal)
   }),
 
+  // ── PRDCT-5678: a tab handed over to its successor, on the records ──
+  // The server's command alone, as the nesting's, its refusal a plain Error
+  // carrying the rule's sentence, marked.
+  sessionsHandOver: viaServer<[string, string, string | undefined], HandoverPlan>({
+    ipc: () => Promise.reject(new Error(HANDOVER_SERVER_NOT_NAMED)),
+    server: ({ api }, from, to, name) =>
+      api.sessions
+        .handOver(from, to, name !== undefined ? { name } : {})
+        .catch(plainHandoverRefusal)
+  }),
+  sessionsPreviewHandOver: viaServer<[string], HandoverPreview>({
+    ipc: () => Promise.reject(new Error(HANDOVER_SERVER_NOT_NAMED)),
+    server: ({ api }, from) => api.sessions.previewHandOver(from).catch(plainHandoverRefusal)
+  }),
+
   // Kept on the server's record once main names it, like the name (round 1
   // of wave 6 lane A's verifier): over IPC it reached main's copy only.
   setSessionWorkspace: viaServer<[string, string | null], void>({
@@ -1725,6 +1746,11 @@ const electronAPI = {
   // PRDCT-4997: the tab a tab is nested under, as its record now keeps it.
   onSessionNested: (callback: (payload: { id: string; under: string | null }) => void) =>
     onServerEventOf('session.nested', (event) => callback({ id: event.id, under: event.under })),
+  // PRDCT-5678: the tab a tab answers as its opener, as its record now keeps it.
+  onSessionOpenerChanged: (callback: (payload: { id: string; openedBy: string | null }) => void) =>
+    onServerEventOf('session.opener_changed', (event) =>
+      callback({ id: event.id, openedBy: event.openedBy })
+    ),
   onSessionPageChanged: (
     callback: (payload: {
       id: string

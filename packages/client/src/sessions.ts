@@ -144,6 +144,23 @@ export function refusedWrite(error: ParseResult.ParseError): string {
   const where = deepest.path.length ? `${deepest.path.join('.')}: ` : ''
   return `Clave could not send this message (${where}${deepest.message}).`
 }
+/** A server released before the handover (PRDCT-5678): its router answers
+ *  the route with its own 404, which a window says in words rather than as
+ *  a transport error. A tab the server does not know is the declared
+ *  `SessionNotFound`, never this. */
+export class HandoverMissing extends Error {
+  readonly _tag = 'HandoverMissing'
+  constructor() {
+    super('This Clave server has no handover route: it is older than this app')
+    this.name = 'HandoverMissing'
+  }
+}
+const handoverRoute = <T>(run: Promise<T>): Promise<T> =>
+  run.catch((error: unknown) => {
+    throw error instanceof Error && Schema.is(NotFoundProblem)(error.cause)
+      ? new HandoverMissing()
+      : error
+  })
 /** A GET carries its numbers as strings. */
 const asParam = (value: number | undefined): string | undefined =>
   value === undefined ? undefined : String(value)
@@ -280,17 +297,20 @@ export const sessionsClient = (call: Call, historyCall: Call = call): SessionsCl
     })),
   // ── PRDCT-5678 ──
   handOver: (from, to, options) =>
-    call((c) =>
-      c.sessions.handOver({
-        payload: { from, to, ...(options?.name !== undefined && { name: options.name }) }
-      })
-    ).then((r) => ({
-      ...r,
-      renamed: [...r.renamed],
-      nested: [...r.nested],
-      openers: [...r.openers],
-      work: [...r.work],
-      fold: [...r.fold]
-    })),
-  previewHandOver: (from) => call((c) => c.sessions.previewHandOver({ payload: { from } }))
+    handoverRoute(
+      call((c) =>
+        c.sessions.handOver({
+          payload: { from, to, ...(options?.name !== undefined && { name: options.name }) }
+        })
+      ).then((r) => ({
+        ...r,
+        renamed: [...r.renamed],
+        nested: [...r.nested],
+        openers: [...r.openers],
+        work: [...r.work],
+        fold: [...r.fold]
+      }))
+    ),
+  previewHandOver: (from) =>
+    handoverRoute(call((c) => c.sessions.previewHandOver({ payload: { from } })))
 })

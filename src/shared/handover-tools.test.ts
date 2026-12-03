@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { LauncherFamily } from './agent-launch'
 import {
+  HANDOVER_SERVER_TOO_OLD,
+  HANDOVER_TAB_GONE,
   HANDOVER_WITH_ATTACH,
   HANDOVER_WITH_GROUP,
   HANDOVER_WITH_RESUME,
+  SET_WORK_DESCRIPTION,
   handoverAnswer,
+  handoverAnswerError,
+  handoverRefusalIn,
+  handoverRefusalMessage,
   handoverOpenRefusal,
   handoverSource,
   inheritedOpenArgs,
@@ -210,5 +216,36 @@ describe('the answer about the handover', () => {
       nested: ['t', 'f'],
       parentId: 'o'
     })
+  })
+})
+
+describe('a handover the server answered with a no, across the bridge', () => {
+  const tagged = (tag: string, message: string, more: Record<string, unknown> = {}): Error =>
+    Object.assign(new Error(message), { _tag: tag, ...more })
+
+  it('is the server’s sentence, marked, and read back as it was', () => {
+    const sentence = 'The tab "Lane · Import/export" holds a role: offer it instead'
+    expect(handoverRefusalIn(handoverRefusalMessage(sentence))).toBe(sentence)
+    expect(handoverRefusalIn(sentence)).toBeNull()
+  })
+
+  it('marks the rule’s refusal and a tab that is gone, and nothing else', () => {
+    const read = (error: unknown): string | null =>
+      handoverRefusalIn((handoverAnswerError(error) as Error).message)
+    expect(read(tagged('HandoverRefused', 'A tab cannot hand over to itself'))).toBe(
+      'A tab cannot hand over to itself'
+    )
+    expect(read(tagged('SessionNotFound', '{}', { id: 'x' }))).toBe(HANDOVER_TAB_GONE)
+    const older = Object.assign(new Error('no route'), { _tag: 'HandoverMissing' })
+    expect(read(older)).toBe(HANDOVER_SERVER_TOO_OLD)
+    const busy = tagged('CapabilityUnavailable', 'EBUSY', { capability: 'sessions' })
+    expect(handoverAnswerError(busy)).toBe(busy)
+    const silent = new Error('socket hang up')
+    expect(handoverAnswerError(silent)).toBe(silent)
+  })
+
+  it('says clave_set_work reaches any tab the caller can reach, true on every road', () => {
+    expect(SET_WORK_DESCRIPTION).toContain('any other tab you can reach')
+    expect(SET_WORK_DESCRIPTION).not.toContain('of this Mac or of a connected Clave server')
   })
 })

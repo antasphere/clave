@@ -33,6 +33,11 @@ import { reportFromWire } from '../shared/limit-report'
 import type { Workspace } from '../shared/workspace-types'
 import { orderByIds } from '../shared/workspace-order'
 import { nestAnswerError, nestRefusalMessage } from '../shared/nest-tools'
+import {
+  HANDOVER_DIFFERENT_MACHINES,
+  handoverAnswerError,
+  handoverRefusalMessage
+} from '../shared/handover-tools'
 import type { HelperPreference } from '../shared/helper-preferences'
 import type { WritingStylesView } from '../shared/writing-styles'
 import type { ElevenLabsVoice, IntegrationsStatus } from '../shared/elevenlabs'
@@ -2157,6 +2162,61 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         }
       )
     },
+    // PRDCT-5678: a handover is between two tabs of one machine, as a
+    // nesting: both go to the server that owns them, by their wire ids, a
+    // pair split across machines refused before any server is asked, and
+    // every id of the plan comes back keyed by that server. A server older
+    // than the handover, or a tab gone from it, is said in words.
+    sessionsHandOver: (from, to, name) => {
+      const owner = parseSessionKey(from).serverId
+      const successor = parseSessionKey(to)
+      if (successor.serverId !== owner)
+        return Promise.reject(new Error(handoverRefusalMessage(HANDOVER_DIFFERENT_MACHINES)))
+      return route(
+        from,
+        (wireId) => local.sessionsHandOver(wireId, successor.sessionId, name),
+        async (b, wireId) => {
+          const plan = await b.api.sessions
+            .handOver(wireId, successor.sessionId, name !== undefined ? { name } : {})
+            .catch((error: unknown) => {
+              throw handoverAnswerError(error)
+            })
+          if (plan.changed) refresh(owner)
+          const k = (id: string): string => key(owner, id)
+          const kn = (id: string | null): string | null => (id === null ? null : k(id))
+          return {
+            ...plan,
+            from: k(plan.from),
+            to: k(plan.to),
+            renamed: plan.renamed.map((r) => ({ id: k(r.id), name: r.name })),
+            nested: plan.nested.map((n) => ({ id: k(n.id), under: kn(n.under) })),
+            openers: plan.openers.map((o) => ({ id: k(o.id), openedBy: kn(o.openedBy) })),
+            work: plan.work.map((u) => ({
+              id: k(u.id),
+              work: u.work?.from ? { ...u.work, from: k(u.work.from) } : u.work
+            })),
+            fold: plan.fold.map(k)
+          }
+        }
+      )
+    },
+    sessionsPreviewHandOver: (from) => {
+      const owner = parseSessionKey(from).serverId
+      return route(
+        from,
+        (wireId) => local.sessionsPreviewHandOver(wireId),
+        async (b, wireId) => {
+          const preview = await b.api.sessions.previewHandOver(wireId).catch((error: unknown) => {
+            throw handoverAnswerError(error)
+          })
+          return {
+            ...preview,
+            under: preview.under === null ? null : key(owner, preview.under),
+            openedBy: preview.openedBy === null ? null : key(owner, preview.openedBy)
+          }
+        }
+      )
+    },
     setSessionViewRecord: (id, view) =>
       route(
         id,
@@ -2354,6 +2414,17 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         local.onSessionNested(cb),
         eventListener('session.nested', (event, owner) =>
           cb({ id: key(owner, event.id), under: event.under ? key(owner, event.under) : null })
+        )
+      ),
+    // PRDCT-5678: a server's opener re-pointed by a handover, both ends keyed.
+    onSessionOpenerChanged: (cb) =>
+      both(
+        local.onSessionOpenerChanged(cb),
+        eventListener('session.opener_changed', (event, owner) =>
+          cb({
+            id: key(owner, event.id),
+            openedBy: event.openedBy ? key(owner, event.openedBy) : null
+          })
         )
       ),
     onSessionTyped: (cb) =>

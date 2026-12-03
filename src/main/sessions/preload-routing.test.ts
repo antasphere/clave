@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nestRefusalIn } from '../../shared/nest-tools'
+import { handoverRefusalIn } from '../../shared/handover-tools'
 import type { ElectronAPI } from '../../preload/index.d'
 import type { SessionInput } from '../../shared/session-model'
 
@@ -1045,5 +1046,63 @@ describe('nesting a tab under another goes to the server alone (PRDCT-4997)', ()
     mocks.emitEvent({ _tag: 'session.nested', id: 's1', under: null })
     mocks.emitEvent({ _tag: 'session.renamed', id: 's1', name: 'Not this one' })
     expect(heard.mock.calls).toEqual([[{ id: 's1', under: 's2' }], [{ id: 's1', under: null }]])
+  })
+})
+
+describe('a handover goes to the server alone (PRDCT-5678)', () => {
+  const plan = { from: 's1', to: 's2', changed: true }
+  it('sends both ids and the name to the server, and answers its plan; the preview too', async () => {
+    answer(onServer)
+    mocks.sessions.handOver = vi.fn(async () => plan)
+    mocks.sessions.previewHandOver = vi.fn(async (from: string) => ({ from, under: null }))
+    expect(await api.sessionsHandOver('s1', 's2')).toEqual(plan)
+    expect(await api.sessionsHandOver('s1', 's2', 'Lane · Invoice export')).toEqual(plan)
+    expect(await api.sessionsPreviewHandOver('s1')).toEqual({ from: 's1', under: null })
+    expect(mocks.sessions.handOver.mock.calls).toEqual([
+      ['s1', 's2', {}],
+      ['s1', 's2', { name: 'Lane · Invoice export' }]
+    ])
+  })
+
+  it('is refused before main names a server, never kept on main’s copy', async () => {
+    answer({ 'server:endpoint': null })
+    await expect(api.sessionsHandOver('s1', 's2')).rejects.toThrow('Clave server is not available')
+    await expect(api.sessionsPreviewHandOver('s1')).rejects.toThrow('Clave server is not available')
+    expect(channels().filter((c) => c !== 'server:endpoint' && c !== 'server:external')).toEqual([])
+  })
+
+  it('a refusal and a tab gone reach the window marked; a call never answered crosses as it came', async () => {
+    answer(onServer)
+    const words = 'A tab cannot hand over to itself'
+    mocks.sessions.handOver = vi.fn(async () => {
+      throw Object.assign(new Error(words), { _tag: 'HandoverRefused' })
+    })
+    mocks.sessions.previewHandOver = vi.fn(async () => {
+      throw Object.assign(new Error('{}'), { _tag: 'SessionNotFound', id: 's1' })
+    })
+    const refused = await api.sessionsHandOver('s1', 's1').catch((e: unknown) => e)
+    expect(handoverRefusalIn((refused as Error).message)).toBe(words)
+    expect(refused).not.toHaveProperty('_tag')
+    const gone = await api.sessionsPreviewHandOver('s1').catch((e: unknown) => e)
+    expect(handoverRefusalIn((gone as Error).message)).toBe('That tab is gone')
+    mocks.sessions.handOver = vi.fn(async () => {
+      throw new Error('socket hang up')
+    })
+    const silent = await api.sessionsHandOver('s1', 's2').catch((e: unknown) => e)
+    expect(handoverRefusalIn((silent as Error).message)).toBeNull()
+  })
+
+  it('hears session.opener_changed off the push channel, a cleared opener as null', async () => {
+    mocks.apiList.mockResolvedValue([])
+    await connectBacking()
+    const heard = vi.fn()
+    api.onSessionOpenerChanged(heard)
+    mocks.emitEvent({ _tag: 'session.opener_changed', id: 's2', openedBy: 'coord' })
+    mocks.emitEvent({ _tag: 'session.opener_changed', id: 's2', openedBy: null })
+    mocks.emitEvent({ _tag: 'session.nested', id: 's2', under: null })
+    expect(heard.mock.calls).toEqual([
+      [{ id: 's2', openedBy: 'coord' }],
+      [{ id: 's2', openedBy: null }]
+    ])
   })
 })

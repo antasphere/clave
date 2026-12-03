@@ -149,6 +149,9 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   sessionsChangeWork: routed,
   // PRDCT-4997: both ends on the server that owns them, a split pair refused.
   sessionsNest: routed,
+  // PRDCT-5678: both tabs on the server that owns them, a split pair refused.
+  sessionsHandOver: routed,
+  sessionsPreviewHandOver: routed,
   setSessionWorkspace: routed,
   tmuxAvailable: local,
   listSessionRecords: localBecause("this Mac's records; a server's come in fleetSnapshot"),
@@ -166,6 +169,7 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   ackRehomed: localBecause("a move between this Mac's windows"),
   onSessionRenamed: routed,
   onSessionNested: routed,
+  onSessionOpenerChanged: routed,
   // PRDCT-5399: each server's work changes and readings, keyed by their server.
   onSessionWorkChanged: routed,
   onSessionProjectsRead: routed,
