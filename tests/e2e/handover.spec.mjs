@@ -145,6 +145,19 @@ async function groupOrderOn(server, groupId) {
   return null
 }
 
+/** Every row of a server's layouts, in order, groups flattened. */
+async function layoutRowsOn(server) {
+  const layouts = await request(server, '/sidebar/layouts')
+  const all = Array.isArray(layouts) ? layouts : Object.values(layouts ?? {})
+  return all.flatMap((l) => {
+    const layout = l.layout ?? l
+    const groups = new Map((layout.groups ?? []).map((g) => [g.id, g]))
+    return (layout.displayOrder ?? []).flatMap((id) =>
+      groups.has(id) ? [id, ...(groups.get(id).sessionIds ?? [])] : [id]
+    )
+  })
+}
+
 /** A picture of the sidebar's rows on screen, when the run asks for one. */
 async function shot(win, name) {
   if (!SHOTS) return null
@@ -556,6 +569,85 @@ export async function run(t) {
         await shot(win, 'part1-after-second-handover')
       }
 
+      const openAgent = async (mcp, name) =>
+        (
+          await ok(mcp, 'clave_open_session', {
+            cwd: ROOT,
+            mode: 'claude',
+            profile: 'builtin-claude',
+            name
+          })
+        ).sessionId
+      // "parent" after a handover another tab made: no restart in between.
+      {
+        const Y = await openAgent(o, 'Lane · Exports')
+        const y = await agentOf(Y)
+        const K = await openAgent(y, 'Exports · probe')
+        const k = await agentOf(K)
+        const made = await ok(o, 'clave_open_session', { handover: Y })
+        const YS = made?.sessionId
+        eq('the opener hands Y over to a successor', made?.handover?.from, Y, { got: made })
+        const sent = await k.call('clave_send_to_session', {
+          sessionId: 'parent',
+          message: 'parent after another caller'
+        })
+        eq(
+          'a tab the predecessor opened: "parent" reaches the successor',
+          toolPayload(sent)?.sessionId,
+          YS,
+          { got: toolPayload(sent) ?? errorText(sent) }
+        )
+        eq('clave_list says so', (await listed())[K]?.parentId ?? null, YS)
+      }
+      // The successor makes sure of the fold itself, in one call.
+      {
+        const P = await openAgent(o, 'Lane · Imports')
+        const Q = await openAgent(o, 'Imports · next')
+        const q = await agentOf(Q)
+        const mine = await q.call('clave_hand_over', { sessionId: P, to: 'mine' })
+        t.check(
+          'to: "mine" is read as the caller’s own tab on the Mac’s served tools',
+          !toolErrored(mine) && toolPayload(mine)?.to === Q,
+          { got: toolPayload(mine) ?? errorText(mine) }
+        )
+        const first = toolErrored(mine)
+          ? await q.call('clave_hand_over', { sessionId: P, to: Q })
+          : mine
+        eq(
+          'the successor makes the fold (changed: true)',
+          toolPayload(first)?.handover?.changed,
+          true,
+          { got: toolPayload(first) ?? errorText(first) }
+        )
+        {
+          const l = await listed()
+          eq(
+            'exactly as if the predecessor had called it',
+            [l[Q]?.name, l[P]?.name, l[P]?.nestedUnder, l[Q]?.parentId],
+            ['Lane · Imports', '(1/2) Lane · Imports', Q, O]
+          )
+        }
+        const facts = async () => {
+          const l = await listed()
+          return [
+            [P, Q].map((id) => [l[id]?.name, l[id]?.nestedUnder, record(id)?.openedBy ?? null]),
+            await storeOrder()
+          ]
+        }
+        const was = await facts()
+        const again = await q.call('clave_hand_over', {
+          sessionId: P,
+          to: toolErrored(mine) ? Q : 'mine'
+        })
+        eq(
+          'when the fold was made already: changed: false',
+          toolPayload(again)?.handover?.changed,
+          false,
+          { got: toolPayload(again) ?? errorText(again) }
+        )
+        eq('and nothing moves', await facts(), was)
+      }
+
       // 8. A restart keeps the names, the nest links and "parent".
       // The names as the records keep them and as the window shows them.
       const chainIds = [S2, X, S, helper]
@@ -965,6 +1057,73 @@ export async function run(t) {
         eq('and the tab the holder opened answers the successor', l[helped]?.parentId ?? null, T)
       }
 
+      // ── "parent" after a handover another tab made ──
+      {
+        const Y = await openChat(o, 'Lane · Exports')
+        const y = await agentOn(server, Y)
+        const K = await openChat(y, 'Exports · probe')
+        const k = await agentOn(server, K)
+        const made = await ok(o, 'clave_open_session', { handover: Y, prompt: 'take over' })
+        const YS = made?.sessionId
+        eq('O hands Y over to a successor', made?.handover?.from, Y, { got: made })
+        const words = `parent after another caller ${world.run.slice(-6)}`
+        const sent = await k.call('clave_send_to_session', { sessionId: 'parent', message: words })
+        eq(
+          'a tab the predecessor opened: "parent" reaches the successor',
+          toolPayload(sent)?.sessionId,
+          YS,
+          { got: toolPayload(sent) ?? errorText(sent) }
+        )
+        const ysConfig = path.join(server.dataDir, 'mcp-configs', `${YS}.json`)
+        await eventually(() => existsSync(ysConfig), 'the successor’s CLI starts')
+        const landed = await until(() => {
+          const pids = new Set(
+            stubLines(server.root, 'claude-stub-processes.jsonl')
+              .filter((p) => p.argv.includes(ysConfig))
+              .map((p) => p.pid)
+          )
+          return stubLines(server.root, 'claude-stub-input.jsonl').some(
+            (i) => pids.has(i.pid) && JSON.stringify(i.frame).includes(words)
+          )
+            ? true
+            : null
+        })
+        t.check('and the message reaches the successor’s own process', landed === true)
+        eq('clave_list says so', (await listOn(o))[K]?.parentId ?? null, YS)
+      }
+
+      // ── The successor makes sure of the fold itself ──
+      {
+        const P = await openChat(o, 'Lane · Imports')
+        const Q = await openChat(o, 'Imports · next')
+        const q = await agentOn(server, Q)
+        const first = await q.call('clave_hand_over', { sessionId: P, to: 'mine' })
+        eq(
+          'to: "mine" is the caller: the successor makes the fold (changed: true)',
+          [toolPayload(first)?.to, toolPayload(first)?.handover?.changed],
+          [Q, true],
+          { got: toolPayload(first) ?? errorText(first) }
+        )
+        eq(
+          'exactly as if the predecessor had called it',
+          [nameOf(Q), nameOf(P), record(P)?.spawnedBy, (await listOn(o))[Q]?.parentId ?? null],
+          ['Lane · Imports', '(1/2) Lane · Imports', Q, O]
+        )
+        const facts = async () => [
+          ...[P, Q].map((id) => [nameOf(id), record(id)?.spawnedBy ?? null, record(id)?.openedBy]),
+          await layoutRowsOn(server)
+        ]
+        const was = await facts()
+        const again = await q.call('clave_hand_over', { sessionId: P, to: 'mine' })
+        eq(
+          'when the fold was made already: changed: false',
+          toolPayload(again)?.handover?.changed,
+          false,
+          { got: toolPayload(again) ?? errorText(again) }
+        )
+        eq('and nothing moves', await facts(), was)
+      }
+
       // ── A chain folded by hand, as agents did before the flag, continued ──
       /** The order of every row of the server's layouts, groups flattened. */
       const flatOn = async () => {
@@ -1136,12 +1295,13 @@ export async function run(t) {
       const workspaceKey = await showServer(mac, 0)
       const workspace = decodeURIComponent(workspaceKey.split(':')[3])
       // The tab that runs out: an agent on the server, in that workspace,
-      // with its own tools. Its first turn's title is let settle before the
-      // agent names its tab.
+      // with its own tools. It names its tab while its first turn's title is
+      // still being made: a name a rename gave is never replaced by a title.
+      // A tab nobody renames: it receives its automatic title.
+      const untitled = await chatOn(server, 'handover-fleet-stub', workspace)
       const first = await chatOn(server, 'handover-fleet-stub', workspace)
       const C = first.id
       const record = (id) => recordIn(server.dataDir, id)
-      await until(() => (record(C)?.displayName ? true : null))
       await ok(first.mcp, 'clave_rename', { target: 'session', id: 'mine', name: CHAIN })
       const { groupId } = await ok(first.mcp, 'clave_create_group', { name: 'Wave · Billing' })
       const notes = (
@@ -1291,6 +1451,44 @@ export async function run(t) {
         [CHAIN, `(1/3) ${CHAIN}`, `(2/3) ${CHAIN}`]
       )
       await shot(win, 'part3-after-second-handover')
+
+      // The automatic titles: the tab nobody renamed receives its own, and
+      // the names the rename and the handovers gave stay through theirs (each
+      // successor was sent its first message at its open).
+      {
+        const titled = await until(
+          () => (record(untitled.id)?.displayName === 'claude stub title' ? true : null),
+          { tries: 120 }
+        )
+        t.check('a tab nobody renamed receives its automatic title', titled === true, {
+          record: record(untitled.id)?.displayName ?? null,
+          store: await storeName(key(untitled.id)),
+          title:
+            (await request(server, '/sessions')).find((s) => s.id === untitled.id)?.title ?? null,
+          inputs: stubLines(server.root, 'claude-stub-input.jsonl').length
+        })
+        // The successors' first turns ended after the control's: their titles
+        // are given the time the control's took.
+        await win.waitForTimeout(5000)
+        const ids = [S2, C, S1]
+        const want = [CHAIN, `(1/3) ${CHAIN}`, `(2/3) ${CHAIN}`]
+        eq(
+          'after the titles were made, the records keep the names, protected',
+          ids.map((id) => [record(id)?.displayName, record(id)?.userRenamed]),
+          want.map((n) => [n, true])
+        )
+        const rows = toolPayload(await first.mcp.call('clave_list', {}))?.sessions ?? []
+        eq(
+          'clave_list on the server too',
+          ids.map((id) => rows.find((s) => s.id === id)?.title ?? null),
+          want
+        )
+        eq(
+          'and the sidebar',
+          [await storeName(key(S2)), await storeName(key(C)), await storeName(key(S1))],
+          want
+        )
+      }
 
       // A tab of the server that carries no workspace (started before any
       // existed) hands over the same way, once the server has a workspace.
