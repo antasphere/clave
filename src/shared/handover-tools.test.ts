@@ -369,7 +369,7 @@ describe('the handover that was not made, in one wording on the three roads', ()
 describe('the words of the handover', () => {
   it('the open says what happens to a role, and clave_hand_over that a role is only offered', () => {
     expect(HANDOVER_ARG_DESCRIPTION).toContain(
-      'For a tab that leads a wave or a lane, the role is handed over instead, offered and accepted in this one call: the new tab becomes the lead, the old one is renamed (k/N) <name>, nothing is nested.'
+      'For a tab that holds a role in a wave or a lane, the role is handed over instead, offered and accepted in this one call: the new tab holds the role, the old one is renamed (k/N) <name>, nothing is nested.'
     )
     expect(HANDOVER_ARG_DESCRIPTION).toContain(
       'Not with attachToParent: true, groupId, workspace or resume.'
