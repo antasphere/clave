@@ -505,15 +505,18 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       // terminal this process has not taken back (a restored tab whose start
       // was refused) keeps its record under its tmux name, which only a
       // session the backend holds gives, so nothing could be written for it
-      // and the plan would be answered as made with nothing kept. A terminal
-      // whose agent has exited is still held, and a Clave server's terminals
-      // are keyed by their id: both are written as any other tab.
+      // and the plan would be answered as made with nothing kept. The same
+      // holds for a few seconds after the app's start when its server runs
+      // apart and is still taking the tabs back, which is why the words say
+      // to try again before they say to resume. A terminal whose agent has
+      // exited is still held, and a Clave server's terminals are keyed by
+      // their id: both are written as any other tab.
       for (const id of [from, to])
         if (!ptyManager.getSessionRecord(id))
           throw new HandoverRefusal(
             id === from
-              ? 'This tab is not running, and its record cannot be written until it runs again: resume it, then hand over'
-              : `The tab ${id} is not running, and its record cannot be written until it runs again: resume it, then hand over`
+              ? "This tab's record cannot be written right now: try again in a moment, and if the tab is stopped, resume it first"
+              : `The record of the tab ${id} cannot be written right now: try again in a moment, and if that tab is stopped, resume it first`
           )
       // Both records are writable, and a plan that changed always holds a
       // name or a link for one of them, so its `changed` stands. The lists
