@@ -9,6 +9,7 @@ import {
   HANDOVER_WITH_GROUP,
   HANDOVER_WITH_RESUME,
   SET_WORK_DESCRIPTION,
+  answeredBy,
   handoverAnswer,
   handoverAnswerError,
   handoverNotMade,
@@ -355,5 +356,24 @@ describe('the handover that was not made, in one wording on the three roads', ()
     expect(handoverNotMade(new Error('The session keeps no record'))).toBe(
       'The tab is open but the handover was not made: The session keeps no record. Make it with clave_hand_over.'
     )
+  })
+})
+
+describe('who a tab answers: the record first (PRDCT-5678)', () => {
+  it('a record that names an opener beats a memory that names another', () => {
+    expect(answeredBy({ openedBy: 'B' }, 'A')).toBe('B')
+    expect(answeredBy({ openedBy: 'B', spawnedBy: 'N' }, 'A')).toBe('B')
+  })
+  it('a record with no opener answers the tab it is nested under', () => {
+    expect(answeredBy({ spawnedBy: 'N' }, 'A')).toBe('N')
+  })
+  it('a record that names nobody beats a memory that names somebody', () => {
+    expect(answeredBy({}, 'R')).toBeNull()
+    expect(answeredBy({ openedBy: null, spawnedBy: null }, 'R')).toBeNull()
+  })
+  it('no record reads the memory', () => {
+    expect(answeredBy(undefined, 'A')).toBe('A')
+    expect(answeredBy(null, 'A')).toBe('A')
+    expect(answeredBy(undefined, null)).toBeNull()
   })
 })

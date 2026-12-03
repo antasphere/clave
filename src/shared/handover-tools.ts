@@ -259,6 +259,26 @@ export function successorRows(
   return withNested(all, [to]).filter((id) => id === to || !folded.has(id))
 }
 
+/**
+ * The tab "parent" reaches from a tab, the same rule on every road
+ * (PRDCT-5678). For a tab whose record this host keeps, the record is the
+ * only word: its opener, else the tab it is nested under, else nobody. A
+ * handover re-points the record by every road and in every server mode, and
+ * the record is read fresh at each call, so nothing has to hear an event. The
+ * memory of the opens (`remembered`) speaks only for a tab this host keeps no
+ * record of: a tab of another machine, or one whose record is not written yet.
+ */
+export function answeredBy(
+  record:
+    | { openedBy?: string | null | undefined; spawnedBy?: string | null | undefined }
+    | null
+    | undefined,
+  remembered: string | null | undefined
+): string | null {
+  if (record) return record.openedBy ?? record.spawnedBy ?? null
+  return remembered ?? null
+}
+
 /** The warning an open with `handover` carries when the tab started and the
  *  handover then failed, in one wording on every road. */
 export function handoverNotMade(err: unknown): string {

@@ -438,10 +438,11 @@ describe('who may reach whom', () => {
       session('parent'),
       session('stranger')
     ],
+    // Every open writes the opener on the record, beside main's memory of it.
     records: {
-      caller: record('caller'),
+      caller: record('caller', { openedBy: 'parent' }),
       mate: record('mate'),
-      child: record('child'),
+      child: record('child', { openedBy: 'caller' }),
       parent: record('parent'),
       stranger: record('stranger', { displayName: 'Far away' })
     },
@@ -504,7 +505,7 @@ describe('who may reach whom', () => {
       sessionId: 'mate'
     })
   })
-  it('resolves "parent" from the lineage and a name from the records, the routed window first', async () => {
+  it('resolves "parent" from the record and a name from the records, the routed window first', async () => {
     const h = setup(world())
     // The twin in another window comes FIRST in the list: the routed window still wins.
     h.w.sessions.unshift(session('far-twin', { windowKey: 'wB' }))
@@ -524,10 +525,96 @@ describe('who may reach whom', () => {
         sessionId: 'clave-owner:session:server-1:81e34f37-0000-4000-8000-000000000000'
       })
     ).toBe(NOT_SERVED)
-    h.w.parents = {}
+    // The record is the only word for a tab it names: one that names nobody
+    // has no parent, whatever main's memory says (PRDCT-5678).
+    h.w.records.caller = record('caller')
     await expect(run(h, 'readSession', { sessionId: 'parent' })).rejects.toThrow(
       'This session has no live parent'
     )
+  })
+  describe("the record first, main's memory only for a tab no record names (PRDCT-5678)", () => {
+    // A handover made by another caller re-pointed K's record to B; main's
+    // memory, which no event reached (a server running apart), still says A.
+    const handedOver = (): Partial<World> => ({
+      layouts: [layout('wA', [])],
+      sessions: [session('K'), session('A'), session('B'), session('T'), session('R')],
+      records: {
+        K: record('K', { openedBy: 'B' }),
+        A: record('A', { displayName: '(1/2) Lane · Ledger' }),
+        B: record('B', { displayName: 'Lane · Ledger' }),
+        T: record('T'),
+        R: record('R')
+      },
+      parents: { K: 'A', T: 'R' }
+    })
+    const attachedWorld = (h: Harness): void => {
+      // Attached, main keeps no record: the server's are fetched for the call.
+      const records = Object.values(h.w.records)
+      h.w.records = {}
+      h.impl['sessions.listAdoptable'] = () => records
+    }
+    for (const road of ['in process', 'attached'] as const) {
+      const over = road === 'attached' ? { attached: true } : {}
+      it(`${road}: "parent" from K reaches the opener its record names, not main's memory`, async () => {
+        const h = setup(handedOver())
+        if (road === 'attached') attachedWorld(h)
+        const out = await run(
+          h,
+          'sendToSession',
+          { sessionId: 'parent', message: 'done' },
+          {
+            ...over,
+            callerSessionId: 'K'
+          }
+        )
+        expect(out).toMatchObject({ delivered: true, sessionId: 'B' })
+        expect(h.argsOf('sessions.type').map((a) => (a as unknown[])[0])).toEqual(['B'])
+      })
+      it(`${road}: a record that names nobody has no parent, whatever main remembers`, async () => {
+        const h = setup(handedOver())
+        if (road === 'attached') attachedWorld(h)
+        await expect(
+          run(
+            h,
+            'sendToSession',
+            { sessionId: 'parent', message: 'done' },
+            {
+              ...over,
+              callerSessionId: 'T'
+            }
+          )
+        ).rejects.toThrow('This session has no live parent')
+      })
+      it(`${road}: a tab no record names reads main's memory`, async () => {
+        const h = setup(handedOver())
+        if (road === 'attached') attachedWorld(h)
+        h.w.sessions.push(session('X'))
+        h.w.parents.X = 'A'
+        const out = await run(
+          h,
+          'sendToSession',
+          { sessionId: 'parent', message: 'done' },
+          {
+            ...over,
+            callerSessionId: 'X'
+          }
+        )
+        expect(out).toMatchObject({ delivered: true, sessionId: 'A' })
+      })
+    }
+    it("the list gives the record's opener as parentId, and none for a record that names nobody", async () => {
+      const h = setup(handedOver())
+      h.w.sessions.push(session('X'))
+      h.w.parents.X = 'A'
+      const out = (await run(h, 'list', {}, { callerSessionId: 'K' })) as {
+        sessions: { id: string; parentId?: string }[]
+      }
+      const parentOf = (id: string): string | undefined =>
+        out.sessions.find((s) => s.id === id)?.parentId
+      expect(parentOf('K')).toBe('B')
+      expect(parentOf('T')).toBeUndefined()
+      expect(parentOf('X')).toBe('A')
+    })
   })
   it('after a restart, reads "parent" from the records (#259), and any other tab', async () => {
     // Main's lineage is memory, empty after a restart; the records still say.

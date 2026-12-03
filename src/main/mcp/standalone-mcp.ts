@@ -108,6 +108,7 @@ import {
   HAND_OVER_TO_DESCRIPTION,
   HANDOVER_ARG_DESCRIPTION,
   SET_WORK_DESCRIPTION,
+  answeredBy,
   handoverAnswer,
   handoverNotMade,
   handoverOpenRefusal,
@@ -359,13 +360,12 @@ function buildServer(
   /** The workspace the calling tab belongs to, from its record; undefined
    *  when it has none or this host keeps no records. */
   const callerWorkspace = (id: string): string | undefined => recordOf(id)?.workspaceId || undefined
-  /** The tab that opened this one: this listener's memory of the open, else
-   *  the record, which is what still says it after this server restarted
-   *  (PRDCT-4192): the opener nested or not, else the nesting parent. */
-  const parentOf = (id: string): string | null => {
-    const record = recordOf(id)
-    return parents.get(id) ?? record?.openedBy ?? record?.spawnedBy ?? null
-  }
+  /** The tab "parent" reaches from this one (`answeredBy`, PRDCT-5678): the
+   *  record's word for a tab this host keeps one of, read fresh at each call
+   *  (the opener nested or not, PRDCT-4192, else the nesting parent, else
+   *  nobody); this listener's memory of the opens only for a tab it keeps no
+   *  record of. */
+  const parentOf = (id: string): string | null => answeredBy(recordOf(id), parents.get(id))
   const nameOf = (session: Session): string => {
     const record = recordOf(session.id)
     return record?.displayName || record?.folderName || session.title

@@ -514,14 +514,15 @@ describe('serveCommand', () => {
       model: null,
       launchProfileId: null
     })
-    // PRDCT-4507: the tab's parent, as the daemon's road says it: main's
-    // lineage first, else the record's opener; none for a tab nobody opened.
+    // PRDCT-4507: the tab's parent, as the daemon's road says it; since
+    // PRDCT-5678 the record is the only word for a tab it names, so main's
+    // lineage does not give a parent to a tab whose record names none.
     const shell = {
       ...h.ctx().shell,
       parentOf: (id: string) => (id === 'pi' ? 'opener-lineage' : null)
     }
     const withParents = (await serveCommand('list', {}, h.ctx({ shell }))) as Listing
-    expect(withParents.sessions.find((s) => s.id === 'pi')?.parentId).toBe('opener-lineage')
+    expect(withParents.sessions.find((s) => s.id === 'pi')).not.toHaveProperty('parentId')
     expect(withParents.sessions.find((s) => s.id === 'plain')).not.toHaveProperty('parentId')
   })
 
@@ -540,10 +541,11 @@ describe('serveCommand', () => {
     const listed = (await serveCommand('list', {}, h.ctx({ shell }))) as Listing
     expect(listed.sessions.find((s) => s.id === 'opened')?.parentId).toBe('opener-on-record')
     expect(listed.sessions.find((s) => s.id === 'plain')).not.toHaveProperty('parentId')
-    // The lineage in memory, when there is one, still wins over the record.
+    // The record wins over the lineage in memory, which a handover made by
+    // another caller may have left behind (PRDCT-5678).
     const both = { ...h.ctx().shell, parentOf: (id: string) => (id === 'opened' ? 'live' : null) }
     const withLineage = (await serveCommand('list', {}, h.ctx({ shell: both }))) as Listing
-    expect(withLineage.sessions.find((s) => s.id === 'opened')?.parentId).toBe('live')
+    expect(withLineage.sessions.find((s) => s.id === 'opened')?.parentId).toBe('opener-on-record')
   })
 
   it('says where each tab is nested, apart from who opened it (PRDCT-4997)', async () => {

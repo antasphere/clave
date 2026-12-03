@@ -513,7 +513,8 @@ const messagingParents = new Map<string, string>()
 // Main's own memory of the opens (`sessions/lineage.ts`), read once at
 // init (PRDCT-4193): a tab this Mac opened on a Clave server is known
 // there alone, and a window reload emptied the map above, so a coordinator
-// was "not related" to every server lane it had opened.
+// was "not related" to every server lane it had opened. Read for those tabs
+// alone (`seededParentOf`, PRDCT-5678).
 const persistedParents = new Map<string, string>()
 /** The server said a tab's opener changed (`session.opener_changed`,
  *  PRDCT-5678): the window's own memory of the opens follows, whoever made
@@ -524,9 +525,19 @@ export function followOpener(id: string, openedBy: string | null): void {
   persistedParents.delete(id)
   if (openedBy && openedBy !== id) messagingParents.set(id, openedBy)
 }
+/** Main's seeded memory of a tab, read only for a tab of another machine
+ *  (PRDCT-5678): a tab of this Mac has its record, which every handover
+ *  re-points in every server mode, while the seed is a copy main keeps of its
+ *  own memory, which a handover made by another caller leaves behind. */
+const seededParentOf = (id: string): string | undefined =>
+  ownerOf(id) !== LOCAL_SERVER_ID ? persistedParents.get(id) : undefined
+/** The tab "parent" reaches from a tab: this window's live memory of the
+ *  opens first (fresher than the store's copy of the record), then, for a tab
+ *  of another machine, main's seeded memory, then the record's opener, then
+ *  the tab it is nested under (PRDCT-5678). */
 const messagingParentOf = (session: Session): string | undefined =>
   messagingParents.get(session.id) ??
-  persistedParents.get(session.id) ??
+  seededParentOf(session.id) ??
   session.openedBy ??
   session.spawnedBy
 /** `{ parentId }` for a tab some tab opened, nothing otherwise. */
@@ -976,7 +987,7 @@ function followPlan(from: string, to: string, plan: HandoverPlan): void {
   if (!plan.changed) return
   for (const o of plan.openers) followOpener(o.id, o.openedBy)
   const remembered = (id: string): string | undefined =>
-    messagingParents.get(id) ?? persistedParents.get(id)
+    messagingParents.get(id) ?? seededParentOf(id)
   if (remembered(to) === from) followOpener(to, remembered(from) ?? null)
   for (const map of [messagingParents, persistedParents])
     for (const [child, parent] of map) if (parent === from && child !== to) map.set(child, to)
@@ -995,7 +1006,7 @@ function parentAfter(
   const nest = plan.nested.find((n) => n.id === id)
   return (
     messagingParents.get(id) ??
-    persistedParents.get(id) ??
+    seededParentOf(id) ??
     (opener ? opener.openedBy : (held?.openedBy ?? base?.openedBy)) ??
     (nest ? nest.under : (held?.spawnedBy ?? base?.spawnedBy)) ??
     null

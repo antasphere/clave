@@ -2318,12 +2318,40 @@ describe('the window’s memory of the opens follows the server’s opener event
       ],
       groups: []
     })
-    // Main's memory says the lead opened it, which wins over the record.
-    expect((await listParents({ 'heir-5678': 'lead-5678' })).get('heir-5678')).toBe('lead-5678')
+    // Main's seeded memory says the lead opened it: a tab of this Mac reads
+    // its record instead, which every handover re-points.
+    expect((await listParents({ 'heir-5678': 'lead-5678' })).get('heir-5678')).toBe('record-opener')
     followOpener('heir-5678', 'coord-5678')
     expect((await listParents({})).get('heir-5678')).toBe('coord-5678')
     followOpener('heir-5678', null)
     expect((await listParents({})).get('heir-5678')).toBe('record-opener')
+  })
+
+  it('never reads main’s seeded memory for a tab of this Mac: the record answers', async () => {
+    useSessionStore.setState({
+      sessions: [
+        { id: 'k-5678', cwd: '/repo', sessionType: 'local', openedBy: 'b-5678' } as never,
+        { id: 't-5678', cwd: '/repo', sessionType: 'local' } as never
+      ],
+      groups: []
+    })
+    const parents = await listParents({ 'k-5678': 'a-5678', 't-5678': 'r-5678' })
+    expect(parents.get('k-5678')).toBe('b-5678')
+    expect(parents.get('t-5678')).toBeUndefined()
+    followOpener('k-5678', null)
+    followOpener('t-5678', null)
+  })
+
+  it('still reads main’s seeded memory for a tab of another machine', async () => {
+    const k = resourceKey('session', 'srv-5678', 'k')
+    const a = resourceKey('session', 'srv-5678', 'a')
+    const b = resourceKey('session', 'srv-5678', 'b')
+    useSessionStore.setState({
+      sessions: [{ id: k, cwd: '/repo', sessionType: 'local', openedBy: b } as never],
+      groups: []
+    })
+    expect((await listParents({ [k]: a })).get(k)).toBe(a)
+    followOpener(k, null)
   })
 })
 

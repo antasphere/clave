@@ -18,6 +18,7 @@ import type { AccountOverride, Session } from '@clave/contract/sessions'
 import type { HandoverPreview } from '@clave/contract/handover-rules'
 import {
   type InheritableOpenArgs,
+  answeredBy,
   handoverAnswer,
   handoverNotMade,
   handoverOpenRefusal,
@@ -113,13 +114,16 @@ const modeOfSession = (ctx: Ctx, session: Session): string =>
 
 // ── Who may reach whom: the shared rule (`session-targets.ts`), over this host's facts ──
 
-/** The tab that opened this one: main's own memory of the open, else the
- *  session's record, which is what still says it after a restart (#259):
- *  the opener nested or not (`openedBy`, PRDCT-4192), else the nesting
- *  parent (`spawnedBy`). */
+/** The tab "parent" reaches from this one (`answeredBy`, PRDCT-5678): for a
+ *  tab whose record this host keeps, the record alone, read fresh at each
+ *  call: the opener nested or not (`openedBy`, PRDCT-4192), else the nesting
+ *  parent (`spawnedBy`, #259), else nobody. Main's memory of the opens
+ *  (`lineage.ts`) speaks only for a tab with no record here: a tab this Mac
+ *  opened on a Clave server, or one whose record is not written yet. A
+ *  handover made by any other caller re-points the record, so it is right in
+ *  every server mode. */
 export function parentOfSession(ctx: Ctx, sessionId: string): string | null {
-  const record = ctx.shell.record(sessionId)
-  return ctx.shell.parentOf(sessionId) ?? record?.openedBy ?? record?.spawnedBy ?? null
+  return answeredBy(ctx.shell.record(sessionId), ctx.shell.parentOf(sessionId))
 }
 
 /** This host, as the shared resolver reads it: the server's sessions through
