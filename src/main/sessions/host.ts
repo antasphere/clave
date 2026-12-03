@@ -369,9 +369,10 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
             : `The session ${first.id} keeps no record, so its work cannot be kept`
         )
       for (const update of rest) ptyManager.setSessionWork(update.id, update.work)
-      // An accepted handover renames (`takeoverRenames`): the successor takes
-      // its predecessor's name, the predecessor first becoming `<name> · gen
-      // <n>`, n past every generation an open tab already bears, so no two
+      // An accepted handover renames (`takeoverRenames`, one naming with the
+      // fold, PRDCT-5678): the earlier holders renumbered `(k/N) <name>`,
+      // then the predecessor becoming `(g/N) <name>`, g past every rank an
+      // open tab already bears, then the successor taking the name, so no two
       // open tabs share the name for a moment. Written as a rename is,
       // protected from the auto-title.
       const renamed = takeoverRenames(

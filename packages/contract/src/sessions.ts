@@ -1207,9 +1207,10 @@ export const KeepOnSessionRecord = Command.define('KeepOnSessionRecord', {
  * The rules are `work-rules.ts`'s, applied over every record the host keeps;
  * the answer is every record rewritten, the subject's first, and the windows
  * follow through `session.work_changed`, one event per record. An accepted
- * handover also renames: the successor takes its predecessor's name and the
- * predecessor becomes `<name> · gen <n>` (`takeoverRenames`), each told as
- * `session.renamed`.
+ * handover also renames: the successor takes its predecessor's name X, the
+ * predecessor becomes `(g/N) X` and the earlier holders of the role are
+ * renumbered `(k/N) X` (`takeoverRenames`, the one naming of a handover,
+ * PRDCT-5678), each told as `session.renamed`.
  */
 export const ChangeSessionWork = Command.define('ChangeSessionWork', {
   payload: Schema.Struct({ id: Schema.String, change: WorkChange }),

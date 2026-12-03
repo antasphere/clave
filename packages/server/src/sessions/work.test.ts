@@ -123,17 +123,18 @@ describe('a change of a session’s work', () => {
       id: LEAD,
       work: accept.changed[1].work
     })
-    // The accepted handover's names (Valentin, 6 November 2026): the
+    // The accepted handover's names (Valentin, 6 November 2026; numbered as a
+    // fold numbers them since PRDCT-5678): the
     // predecessor first, so two open tabs never share one name, then the
     // successor taking the predecessor's own.
     expect(accept.renamed).toEqual([
-      { id: LEAD, name: `${leadName} · gen 1` },
+      { id: LEAD, name: `(1/2) ${leadName}` },
       { id: NEXT, name: leadName }
     ])
     expect(await eventOf(peer)).toEqual({
       _tag: 'session.renamed',
       id: LEAD,
-      name: `${leadName} · gen 1`
+      name: `(1/2) ${leadName}`
     })
     expect(await eventOf(peer)).toEqual({ _tag: 'session.renamed', id: NEXT, name: leadName })
     expect(source.works.get(LEAD)?.standing).toBe('superseded')

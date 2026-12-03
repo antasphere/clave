@@ -561,7 +561,7 @@ describe('a role: the work rules transfer it, nothing is nested', () => {
       name: NAME,
       changed: true,
       renamed: [
-        { id: ID.from, name: `${NAME} · gen 1` },
+        { id: ID.from, name: `(1/2) ${NAME}` },
         { id: ID.to, name: NAME }
       ],
       nested: [],
@@ -592,7 +592,7 @@ describe('a role: the work rules transfer it, nothing is nested', () => {
       name: NAME,
       changed: true,
       renamed: [
-        { id: ID.from, name: `${NAME} · gen 1` },
+        { id: ID.from, name: `(1/2) ${NAME}` },
         { id: ID.to, name: NAME }
       ],
       nested: [],
@@ -618,7 +618,7 @@ describe('a role: the work rules transfer it, nothing is nested', () => {
 
   it('answers a role already transferred as made', () => {
     const all = [
-      tab(ID.from, `${NAME} · gen 1`, { work: lane({ standing: 'superseded', since: 50 }) }),
+      tab(ID.from, `(1/2) ${NAME}`, { work: lane({ standing: 'superseded', since: 50 }) }),
       tab(ID.to, NAME, { work: lane({ since: 50, from: ID.from }) })
     ]
     expect(handoverPlan(all, ID.from, ID.to, {}, NOW)).toEqual({
