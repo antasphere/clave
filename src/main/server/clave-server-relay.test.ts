@@ -34,6 +34,8 @@ vi.mock('@clave/server', () => ({
       url: `http://127.0.0.1:${43000 + id}`,
       token: 'test',
       publish: vi.fn(),
+      // The process follows the server's opener events (PRDCT-5678).
+      subscribe: () => () => {},
       writes: {},
       stop: async () => {
         state.order.push(`server-stop:${id}`)
