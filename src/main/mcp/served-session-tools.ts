@@ -19,6 +19,7 @@ import type { HandoverPreview } from '@clave/contract/handover-rules'
 import {
   type InheritableOpenArgs,
   handoverAnswer,
+  handoverNotMade,
   handoverOpenRefusal,
   inheritedOpenArgs
 } from '../../shared/handover-tools'
@@ -704,9 +705,7 @@ async function openSession(ctx: Ctx, key: string, payload: Payload): Promise<unk
       landed = (await placeHandover(ctx, spawnKey, successor.from, info.id, plan)) ?? landed
       handover = handoverAnswer(plan, parentOfSession(ctx, info.id))
     } catch (err) {
-      warnings.push(
-        `The tab is open but the handover was not made: ${err instanceof Error ? err.message : String(err)}. Make it with clave_hand_over.`
-      )
+      warnings.push(handoverNotMade(err))
     }
   }
   // With no window to mount a pane, nothing would ever start the process.

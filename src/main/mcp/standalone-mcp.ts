@@ -109,6 +109,7 @@ import {
   HANDOVER_ARG_DESCRIPTION,
   SET_WORK_DESCRIPTION,
   handoverAnswer,
+  handoverNotMade,
   handoverOpenRefusal,
   inheritedOpenArgs,
   successorRows
@@ -1122,9 +1123,7 @@ function buildServer(
           placed = afterHandOver(handoverFrom, info.id, plan)
           handover = handoverAnswer(plan, parentOf(info.id))
         } catch (error) {
-          warnings.push(
-            `The tab is open but the handover was not made: ${message(error)}. Make it with clave_hand_over.`
-          )
+          warnings.push(handoverNotMade(error))
         }
       } else if (groupId) {
         try {
