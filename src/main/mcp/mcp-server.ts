@@ -31,11 +31,11 @@ import {
   STYLE_ARGUMENT_DESCRIPTION,
   STYLE_ARGUMENT_MAX,
   chatDefaultFor,
-  chatOfInteractionMode
+  withOpenChat
 } from '../../shared/open-session-modes'
 import { getLaunchSettings } from '../launch-settings'
 import { getPreference } from '../ipc-handlers/clave-file-handlers'
-import { initLineage, parentOf, setParent } from '../sessions/lineage'
+import { childrenOf, forgetLineage, initLineage, parentOf, setParent } from '../sessions/lineage'
 import { publishOrSend } from '../server/session-events'
 import { sessionWindows } from '../sessions/windows'
 import { shellSidebarClient } from './shell-sidebar'
@@ -120,6 +120,13 @@ import {
   ATTACH_SESSION_DESCRIPTION,
   ATTACH_SESSION_TOOL
 } from '../../shared/nest-tools'
+import {
+  HANDOVER_ARG_DESCRIPTION,
+  HAND_OVER_DESCRIPTION,
+  HAND_OVER_TO_DESCRIPTION,
+  SET_WORK_DESCRIPTION,
+  handoverOpenRefusal
+} from '../../shared/handover-tools'
 
 const MCP_PATH = '/mcp'
 
@@ -135,7 +142,7 @@ Reach for a clave_* tool when:
 - to SHOW an HTML page or deck -> clave_open_artefact: a folder with index.html, opened ONCE; it reloads itself and keeps a version per turn.
 - they only need to READ a file -> clave_open_file (a tab).
 - a live page belongs to a group or a tab -> clave_set_group_view / clave_set_session_view.
-- work could run in parallel -> clave_open_session (an agent tab or terminal, any directory, a prompt, a model) or clave_add_group_terminal (a saved command). clave_launch_group starts a pinned .clave template.
+- work could run in parallel -> clave_open_session (an agent or terminal, any folder, prompt, model; handover: "mine" opens your successor) or clave_add_group_terminal (a saved command). clave_launch_group starts a pinned .clave template.
 - a PAST conversation ("reopen it") -> clave_history lists them; clave_open_session with resume: <id> reopens one.
 - a secret -> clave_request_secret; any question or value -> clave_request_input, a form in the chat that outlives your turn: ask, end the turn; answers go in via clave_input_set. Never ask in prose or with your own question tool.
 - the user must copy something -> clave_offer_copy.
@@ -143,7 +150,7 @@ Reach for a clave_* tool when:
 - a job on a schedule -> clave_routine_create, never cron or launchd.
 - tabs must talk -> clave_send_to_session ("parent" reports back to the tab that opened yours; your own id logs a checkpoint) and clave_read_session (recent output).
 
-Also: clave_list, clave_create_group, clave_move_session, clave_rename, clave_focus, clave_close_session, clave_open_window, clave_switch_workspace (when they should look there). Pi tabs can be messaged and read only.`
+Also: clave_list, clave_create_group, clave_move_session, clave_rename, clave_focus, clave_close_session, clave_open_window, clave_switch_workspace. Pi tabs can be messaged and read only.`
 
 let httpServer: http.Server | null = null
 let serverToken: string | null = null
@@ -647,6 +654,8 @@ const servedShell: ServedShell<NonNullable<BrowserWindowLike>> = {
   pins: () => workspaceManager.load().pins as PinnedBlueprint[],
   parentOf: (sessionId) => parentOf(sessionId),
   setParent: (childId, parentId) => setParent(childId, parentId),
+  forgetParent: (childId) => forgetLineage(childId),
+  childrenOf: (parentId) => childrenOf(parentId),
   captureMessage: (payload) => captureMessage(payload),
   captureTabSpawn: (payload) => captureTabSpawn(payload),
   publish: (event, windowKey) =>
@@ -785,6 +794,19 @@ async function runCommand(command: string, payload: unknown, caller?: string): P
       caller ?? (typeof p.callerSessionId === 'string' ? p.callerSessionId : undefined)
     let result: unknown
     if (command === 'openSession') {
+      // A successor (PRDCT-5678) is refused its ruled-out arguments before
+      // any road, a resume before the History is read; its folder and its
+      // launch, the chat view among them, are the tab it takes over from's,
+      // which the road reads once that tab is known.
+      const handover = typeof p.handover === 'string'
+      if (handover) {
+        const refusal = handoverOpenRefusal({
+          attachToParent: p.attachToParent === true,
+          ...(typeof p.groupId === 'string' ? { groupId: p.groupId } : {}),
+          ...(typeof p.resume === 'string' ? { resume: p.resume } : {})
+        })
+        if (refusal) throw new Error(refusal)
+      }
       // A past conversation (PRDCT-4236): the History decides the directory,
       // the provider and whether a tab already holds it, before any road.
       if (typeof p.resume === 'string') {
@@ -792,27 +814,22 @@ async function runCommand(command: string, payload: unknown, caller?: string): P
         if ('result' in prepared)
           return { content: [{ type: 'text', text: JSON.stringify(prepared.result) }] }
         p = prepared.payload
-      } else if (typeof p.cwd !== 'string' || !p.cwd) {
+      } else if (!handover && (typeof p.cwd !== 'string' || !p.cwd)) {
         throw new Error('cwd is required unless resume names a conversation to reopen.')
       }
       // An omitted `chat` opens the way the person's launcher does, their
       // interaction mode (PRDCT-4175, PRDCT-4425): decided here, once, so
       // every road after this one (served, window, fleet) receives an
       // explicit flag. A named profile decides for itself; a Claude chat
-      // is not offered on Windows, where its terminal stays the answer.
-      if (p.chat === undefined) {
-        const mode = typeof p.mode === 'string' ? p.mode : undefined
-        const chat = chatOfInteractionMode(
-          {
-            ...(mode ? { mode: mode as Parameters<typeof chatOfInteractionMode>[0]['mode'] } : {}),
-            ...(typeof p.profile === 'string' ? { profile: p.profile } : {})
-          },
-          getLaunchSettings().interactionMode
+      // is not offered on Windows, where its terminal stays the answer
+      // (`withOpenChat`). A successor's is decided by its road, once its
+      // launch is inherited (PRDCT-5678).
+      if (!handover)
+        p = withOpenChat(
+          p as typeof p & { mode?: string; chat?: boolean; profile?: string },
+          getLaunchSettings().interactionMode,
+          process.platform
         )
-        const claudeOnWindows =
-          process.platform === 'win32' && (mode === undefined || mode === 'claude')
-        if (chat !== undefined && !(chat && claudeOnWindows)) p = { ...p, chat }
-      }
     }
     if (command === 'openWindow') {
       result = await openWindowFromTool(p, callerSessionId)
@@ -890,7 +907,15 @@ async function runCommand(command: string, payload: unknown, caller?: string): P
       // A window-owned fleet launch keeps a messaging link in the renderer.
       // Local read/send tools still run on the server, so retain the same
       // authenticated relationship there independently of sidebar nesting.
-      if (command === 'openSession' && callerSessionId && result && typeof result === 'object') {
+      // A successor's parent is the tab its predecessor answered, which the
+      // handover writes (PRDCT-5678): the caller is never written over it.
+      if (
+        command === 'openSession' &&
+        typeof p.handover !== 'string' &&
+        callerSessionId &&
+        result &&
+        typeof result === 'object'
+      ) {
         const childId = (result as { sessionId?: unknown }).sessionId
         if (typeof childId === 'string') setParent(childId, callerSessionId)
       }
@@ -1141,6 +1166,8 @@ function buildServer(callerSessionId: string | undefined): McpServer {
           .string()
           .optional()
           .describe('Target group: a group id, an exact group name, or "mine"'),
+        // PRDCT-5678: one wording on every road (`handover-tools.ts`).
+        handover: z.string().min(1).max(256).optional().describe(HANDOVER_ARG_DESCRIPTION),
         name: z.string().optional().describe('Display name for the new tab'),
         chat: z
           .boolean()
@@ -1432,8 +1459,9 @@ function buildServer(callerSessionId: string | undefined): McpServer {
   server.registerTool(
     'clave_set_work',
     {
-      description:
-        'Say which wave or lane a tab works on and its role, so the sidebar shows one stable entry per lane with its current lead, its verifier and its history, instead of one row per session. Use it when you coordinate a wave or lead a lane: for yourself ("mine", the default) or for any other tab of this Mac or of a connected Clave server. A unit is a stable key you choose (a workstream stem, a run and lane id) with a short label; a lane may name its wave. Roles: coordinator (holds a wave), lead (holds a lane), verifier, worker. A role someone else holds is refused unless replace is true; to pass your own role to a successor use clave_hand_over. action "complete" marks your assignment done, "leave" removes it. clave_list shows every tab\'s assignment as work.',
+      // One wording on every road (PRDCT-5678): a Clave server's own tools
+      // show the same.
+      description: SET_WORK_DESCRIPTION,
       inputSchema: {
         sessionId: z
           .string()
@@ -1488,10 +1516,16 @@ function buildServer(callerSessionId: string | undefined): McpServer {
   server.registerTool(
     'clave_hand_over',
     {
-      description:
-        "Hand your role in a wave or lane to a successor tab, or take over a role handed to you. As the holder: open the successor first (clave_open_session), then pass to: its session id (any tab of this Mac or of a connected Clave server); it shows as taking over and you keep the role until it accepts. As the successor: once you have read the handover, pass accept: true; the role becomes yours and the holder moves to the entry's history, its process left running. cancel: true withdraws your offer. The sidebar entry keeps its place through every handover, and a handover never accepted stays visible as pending.",
+      // One wording on every road (PRDCT-5678), the plain tab's handover in it.
+      description: HAND_OVER_DESCRIPTION,
       inputSchema: {
-        to: z.string().optional().describe("The successor's session id"),
+        sessionId: z
+          .string()
+          .optional()
+          .describe(
+            'The tab that hands over, accepts or cancels: "mine" (the default) or any tab\'s session id'
+          ),
+        to: z.string().optional().describe(HAND_OVER_TO_DESCRIPTION),
         accept: z.boolean().optional().describe('Take over the role handed to you'),
         cancel: z.boolean().optional().describe('Withdraw your offer'),
         replace: z

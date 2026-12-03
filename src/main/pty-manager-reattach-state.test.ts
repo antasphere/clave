@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // adopts; the manager's own test pins what the word means for the watch.
 
 const mocks = vi.hoisted(() => {
-  const adopted: { id: string; state: string }[] = []
+  const adopted: { id: string; state: string; title?: string }[] = []
   return {
     adopted,
     lastHookState: vi.fn<(id: string) => string | null>(() => null),
@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => {
       setSessionWorkspace: vi.fn(),
       setSessionClaudeSessionId: vi.fn(),
       setSessionCodexThreadId: vi.fn(),
-      getSessionRecord: vi.fn(() => null),
+      getSessionRecord: vi.fn<(id: string) => { displayName?: string } | null>(() => null),
       tmuxNameOf: vi.fn(() => null),
       waitForTmuxSessionGone: vi.fn(async () => undefined),
       listAdoptableSessions: vi.fn(() => []),
@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => {
     manager: {
       registerAdapter: vi.fn(),
       getAdapter: vi.fn(),
-      adopt: vi.fn((record: { id: string; state: string }) => adopted.push(record)),
+      adopt: vi.fn((record: { id: string; state: string; title?: string }) => adopted.push(record)),
       get: vi.fn(),
       kill: vi.fn(async () => undefined),
       forget: vi.fn(),
@@ -125,6 +125,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.adopted.length = 0
   mocks.lastHookState.mockReturnValue(null)
+  mocks.backend.getSessionRecord.mockReturnValue(null)
 })
 
 describe('the word a spawned session is born with', () => {
@@ -164,5 +165,32 @@ describe('the word a spawned session is born with', () => {
     })
     expect(mocks.lastHookState).toHaveBeenCalledWith(ID)
     expect(mocks.adopted.map((r) => r.state)).toEqual(['idle'])
+  })
+})
+
+// PRDCT-5686: after a restart the Mac's agent tools listed every named tab by
+// its folder, the live session registered under it; a relaunch put the name
+// back, a take-back did not.
+describe('the name a session taken back is registered under', () => {
+  const takeBack = (): Promise<unknown> =>
+    ptyManager.spawn('/w', {
+      claudeMode: true,
+      tmuxMode: true,
+      adoptTmuxName: 'clave-w',
+      adoptSessionId: ID
+    })
+
+  it('is the name its record keeps', async () => {
+    mocks.backend.getSessionRecord.mockReturnValue({ displayName: '(1/3) Lane · Invoice export' })
+    await takeBack()
+    expect(mocks.adopted.map((r) => r.title)).toEqual(['(1/3) Lane · Invoice export'])
+  })
+
+  it('is its folder when the record keeps no name, and for a fresh spawn', async () => {
+    mocks.backend.getSessionRecord.mockReturnValue({})
+    await takeBack()
+    mocks.backend.getSessionRecord.mockReturnValue({ displayName: 'Lane · Invoice export' })
+    await ptyManager.spawn('/w', { claudeMode: true, tmuxMode: true })
+    expect(mocks.adopted.map((r) => r.title)).toEqual(['w', 'w'])
   })
 })

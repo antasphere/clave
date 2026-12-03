@@ -10,7 +10,7 @@
  * process; a pinned group the server launched is linked to its pin; a tab's
  * work assignment (PRDCT-4123) lands as its record now keeps it, and so
  * does the tab it is nested under (PRDCT-4997), and which projects it works
- * on (PRDCT-5179).
+ * on (PRDCT-5179), and the tab it answers as its opener (PRDCT-5678).
  */
 import { useSessionStore } from '../store/session-store'
 import { usePinnedStore } from '../store/pinned-store'
@@ -18,6 +18,8 @@ import { useWorkspaceStore } from '../store/workspace-store'
 import { adoptServerStartedTerminals } from './adopt-record'
 import { servedRestartApplies } from './restart-ownership'
 import { nestApi } from './nest-api'
+import { handoverApi } from './handover-api'
+import { followOpener } from './mcp-dispatcher'
 
 let started = false
 
@@ -38,6 +40,12 @@ export function initServedToolsEvents(): void {
   // window, another one, an agent's tool): the link lands as the record keeps
   // it, the rows stay where they are and the nest stays folded.
   nestApi.onNested(({ id, under }) => useSessionStore.getState().applyServedNest(id, under))
+  // PRDCT-5678: an opener a handover re-pointed, by anyone: the record's
+  // word in the store, and the agent tools' memory of the opens beside it.
+  handoverApi.onOpenerChanged(({ id, openedBy }) => {
+    useSessionStore.getState().applyServedOpener(id, openedBy)
+    followOpener(id, openedBy)
+  })
   api.onSessionPageChanged?.(({ id, page, servingSessionId }) => {
     const store = useSessionStore.getState()
     if (!store.sessions.some((s) => s.id === id)) return

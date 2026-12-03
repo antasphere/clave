@@ -29,11 +29,20 @@ import type {
 import type { SessionInput } from '../../shared/session-model'
 import {
   applyWorkChange,
+  takeoverOf,
   takeoverRenames,
   WorkChangeRefusal,
   type WorkAssignment
 } from '@clave/contract/work-rules'
 import { applyNest, NestRefusal, type NestRecord } from '@clave/contract/nest-rules'
+import {
+  chainRenames,
+  handoverOpeners,
+  handoverPlan,
+  handoverPreview,
+  HandoverRefusal,
+  type HandoverRecord
+} from '@clave/contract/handover-rules'
 import type { PtySpawnOptions } from '../pty-manager'
 import { type SessionManager, sessionManager } from './session-manager'
 import { preparePrompt } from './attachments'
@@ -49,6 +58,7 @@ import {
   writeTerminal
 } from './lifecycle'
 import { type SessionRecordsSource, sessionRecords } from './records'
+import { handoverLaunch } from './handover-launch'
 
 type SessionEvent = Extract<SessionStream, { kind: 'event' }>['event']
 
@@ -131,6 +141,24 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
     const workspaceId = deps.workspaceIdOf?.(session.id)
     if (workspaceId !== undefined) current.workspaceId = workspaceId
     return current
+  }
+  /** The records the handover rule reads (PRDCT-5678): every record this
+   *  host keeps, its name the live title when it keeps none of its own, plus
+   *  each live session whose record is not on disk yet. A windowless key is
+   *  empty on a session and absent on a record: both read as none. */
+  const handoverRecords = (): HandoverRecord[] => {
+    const all = new Map<string, HandoverRecord>()
+    for (const r of ptyManager.listHandoverRecords())
+      all.set(r.id, r.name ? r : { ...r, name: manager.get(r.id)?.title ?? '' })
+    for (const s of manager.list())
+      if (!all.has(s.id))
+        all.set(s.id, {
+          id: s.id,
+          name: s.title,
+          windowKey: s.windowKey || null,
+          workspaceId: s.workspaceId || null
+        })
+    return [...all.values()]
   }
   /** The key of the window the session's record names, for the per-window
    *  arm of its news when no server publishes them. */
@@ -322,15 +350,45 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       if (!session) throw new Error(`Unknown session: ${id}`)
       const folderName = ptyManager.getSession(id)?.folderName ?? ''
       const next = name.trim() || folderName
+      // The chain is read by name, so a rename carries it (PRDCT-5678): the
+      // sessions numbered under the name the tab showed before are renamed
+      // under the new one (`chainRenames`), read before the tab's own write.
+      const records = handoverRecords()
+      const before = records.find((r) => r.id === id)?.name ?? session.title
+      const chain = chainRenames(records, id, before, next)
       // The name on the record, as the sidebar's rename keeps it: equal to
       // the folder name means "no name", and a rename protects it from the
       // auto-title (`userRenamed`).
       ptyManager.setSessionDisplayName(id, next === folderName ? null : next, true)
-      return project(manager.get(id) ?? session)
+      const written = chain.filter((r) => ptyManager.setSessionDisplayName(r.id, r.name, true))
+      return { session: project(manager.get(id) ?? session), chain: written }
     },
     // ── Wave 6, lane A: the window's name and page, on the record only ──
     keepOnRecord: (id, { name, page, claudeSessionId, workspaceId, window }) => {
-      if (name) ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
+      // A name write that changes the name the tab shows carries the chain,
+      // as `rename` does, whatever `userRenamed` says (PRDCT-5678): a
+      // person's rename, the reset a `/clear` makes (the folder's name back)
+      // and an automatic title the record keeps. The name the tab shows is
+      // read before the write and after it (its display name, else its live
+      // title), and the sessions numbered under the old one are renamed
+      // under the new. A title the record drops (an automatic title over a
+      // name a rename gave) changes nothing, so it carries nothing. Every
+      // record is read only when the incoming name differs from the one the
+      // tab's record holds: the same name again, the common case, reads none.
+      let chain: { id: string; name: string }[] = []
+      if (name) {
+        const held = ptyManager.getSessionRecord(id)?.displayName?.trim() || null
+        const incoming = name.displayName?.trim() || null
+        const records = incoming !== held ? handoverRecords() : []
+        const before = records.find((r) => r.id === id)?.name
+        const written = ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
+        if (written && before !== undefined) {
+          const after = handoverRecords().find((r) => r.id === id)?.name ?? before
+          chain = chainRenames(records, id, before, after).filter((r) =>
+            ptyManager.setSessionDisplayName(r.id, r.name, true)
+          )
+        }
+      }
       if (page !== undefined) ptyManager.setSessionViewRecord(id, page)
       if (claudeSessionId !== undefined) ptyManager.setSessionClaudeSessionId(id, claudeSessionId)
       if (workspaceId !== undefined) ptyManager.setSessionWorkspace(id, workspaceId)
@@ -339,6 +397,7 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
         if (record && (record.windowKey || null) === window.expectedKey)
           ptyManager.setSessionWindowKey(id, window.key)
       }
+      return chain
     },
     // ── PRDCT-4123: which work a session does, on the records ──
     // The rule (`work-rules.ts`) reads every record this host keeps, the
@@ -369,9 +428,10 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
             : `The session ${first.id} keeps no record, so its work cannot be kept`
         )
       for (const update of rest) ptyManager.setSessionWork(update.id, update.work)
-      // An accepted handover renames (`takeoverRenames`): the successor takes
-      // its predecessor's name, the predecessor first becoming `<name> · gen
-      // <n>`, n past every generation an open tab already bears, so no two
+      // An accepted handover renames (`takeoverRenames`, one naming with the
+      // fold, PRDCT-5678): the earlier holders renumbered `(k/N) <name>`,
+      // then the predecessor becoming `(g/N) <name>`, g past every rank an
+      // open tab already bears, then the successor taking the name, so no two
       // open tabs share the name for a moment. Written as a rename is,
       // protected from the auto-title.
       const renamed = takeoverRenames(
@@ -383,7 +443,14 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
         new Set(manager.list().map((s) => s.title))
       )
       for (const r of renamed) ptyManager.setSessionDisplayName(r.id, r.name, true)
-      return { changed: updates, renamed }
+      // The openers follow the accepted handover as they follow a handover
+      // made in one call (PRDCT-5678, `handoverOpeners`): the successor
+      // answers the predecessor's opener, the tabs the predecessor opened
+      // answer the successor. After the names.
+      const takeover = takeoverOf(updates, id, change)
+      const openers = takeover ? handoverOpeners(handoverRecords(), takeover.predecessor, id) : []
+      for (const o of openers) ptyManager.setSessionOpenedBy(o.id, o.openedBy)
+      return { changed: updates, renamed, openers }
     },
     // ── PRDCT-4997: which tab a tab is nested under, on the records ──
     // The rule (`nest-rules.ts`) reads every record this host keeps, as the
@@ -408,6 +475,70 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       if (result.changed && !ptyManager.setSessionSpawnedBy(id, result.under))
         throw new NestRefusal('This session keeps no record, so where it is nested cannot be kept')
       return result
+    },
+    // ── PRDCT-5678: a tab hands over to a successor, on the records ──
+    // The rule (`handover-rules.ts`) reads every record this host keeps, as
+    // the nesting does, plus each live session whose record is not on disk
+    // yet. Both tabs must keep a record before anything is written: a
+    // handover half written (the names without the links) would be worse
+    // than none. Then the plan is written in its order: the work first, as
+    // `changeWork` writes it, the names, the nest links (the successor's,
+    // the children's, the holder's), the openers. A plan already made writes
+    // nothing. The preview carries the launch `from` was running on, read
+    // here off its record once for every road (`handover-launch.ts`).
+    previewHandOver: (from) => ({
+      ...handoverPreview(handoverRecords(), from),
+      launch: handoverLaunch(ptyManager.getSessionRecord(from) ?? undefined, manager.get(from))
+    }),
+    handOver: (from, to, options) => {
+      const plan = handoverPlan(handoverRecords(), from, to, options, Date.now())
+      if (!plan.changed) return plan
+      const kept = new Set(ptyManager.listHandoverRecords().map((r) => r.id))
+      for (const id of [from, to])
+        if (!kept.has(id))
+          throw new HandoverRefusal(
+            id === from
+              ? 'This session keeps no record, so the handover cannot be kept'
+              : `The session ${id} keeps no record, so the handover cannot be kept`
+          )
+      // Listed is not enough: the writers must reach both records now. A
+      // terminal this process has not taken back (a restored tab whose start
+      // was refused) keeps its record under its tmux name, which only a
+      // session the backend holds gives, so nothing could be written for it
+      // and the plan would be answered as made with nothing kept. The same
+      // holds for a few seconds after the app's start when its server runs
+      // apart and is still taking the tabs back, which is why the words say
+      // to try again before they say to resume. A terminal whose agent has
+      // exited is still held, and a Clave server's terminals are keyed by
+      // their id: both are written as any other tab.
+      for (const id of [from, to])
+        if (!ptyManager.getSessionRecord(id))
+          throw new HandoverRefusal(
+            id === from
+              ? "This tab's record cannot be written right now: try again in a moment, and if the tab is stopped, resume it first"
+              : `The record of the tab ${id} cannot be written right now: try again in a moment, and if that tab is stopped, resume it first`
+          )
+      // Both records are writable, and a plan that changed always holds a
+      // name or a link for one of them, so its `changed` stands. The lists
+      // hold what the records hold now, nothing more: an earlier session or
+      // a helper whose record cannot be written is left out of the answer,
+      // so the server tells the windows nothing about it and no road places
+      // a row the records do not nest (PRDCT-5678).
+      const work = plan.work.filter((u) => ptyManager.setSessionWork(u.id, u.work))
+      const renamed = plan.renamed.filter((r) =>
+        ptyManager.setSessionDisplayName(r.id, r.name, true)
+      )
+      const nested = plan.nested.filter((n) => ptyManager.setSessionSpawnedBy(n.id, n.under))
+      const openers = plan.openers.filter((o) => ptyManager.setSessionOpenedBy(o.id, o.openedBy))
+      const unnested = new Set(plan.nested.filter((n) => !nested.includes(n)).map((n) => n.id))
+      return {
+        ...plan,
+        work,
+        renamed,
+        nested,
+        openers,
+        fold: plan.fold.filter((id) => !unnested.has(id))
+      }
     },
     setPage: (id, page) => {
       if (!manager.get(id)) throw new Error(`Unknown session: ${id}`)

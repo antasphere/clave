@@ -13,8 +13,10 @@
 //   (`model not available`) and applies any other;
 // - `get_settings` answers both as `applied`; `initialize` answers the models
 //   the real CLI lists (`initialize-models-2.1.319.json`, so the composer's
-//   effort chip has levels to name) and no commands; any other control
-//   request is acknowledged.
+//   effort chip has levels to name) and no commands; `set_permission_mode`
+//   applies the mode and answers it (`{ mode }`, as the real CLI does), the
+//   next turn's init frame reporting it; any other control request is
+//   acknowledged.
 //
 // A user message gets a minimal turn, replayed from the recorded real one
 // (`real-turn.ndjson`) as `claude-stream-stub.mjs` answers it. It records, in
@@ -60,7 +62,7 @@ if (argv.includes('-p') && !argv.includes('--input-format')) {
     process.stderr.write('error: invalid --permission-mode default (use manual)\n')
     process.exit(2)
   }
-  const mode = (launched === 'manual' ? 'default' : launched) ?? 'default'
+  let mode = (launched === 'manual' ? 'default' : launched) ?? 'default'
   const variable = process.env.CLAUDE_CODE_EFFORT_LEVEL || undefined
   let effort = variable ?? last('--effort') ?? 'medium'
   let model = last('--model') ?? (process.env.ANTHROPIC_MODEL || undefined) ?? 'claude-sonnet-5-5'
@@ -95,6 +97,9 @@ if (argv.includes('-p') && !argv.includes('--input-format')) {
           return refuse(requestId, 'model not available')
         model = request.model ?? 'claude-sonnet-5-5'
         return succeed(requestId)
+      case 'set_permission_mode':
+        if (typeof request.mode === 'string') mode = request.mode
+        return succeed(requestId, { mode })
       default:
         return succeed(requestId)
     }

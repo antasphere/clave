@@ -54,7 +54,7 @@ function fixture(): {
   const localApi = {
     sessionsChangeWork: async (id: string, change: unknown) => {
       local.changed.push({ id, change })
-      return { changed: [], renamed: [] }
+      return { changed: [], renamed: [], openers: [] }
     },
     onSessionWorkChanged: (cb: (p: WorkHeard) => void) => {
       workListeners.push(cb)
@@ -111,7 +111,11 @@ function fixture(): {
                   { id, work: { ...lane, standing: 'superseded' } },
                   { id: 'successor-raw', work: { ...lane, from: id, standing: 'current' } }
                 ],
-                renamed: [{ id: 'successor-raw', name: 'Lane A' }]
+                renamed: [{ id: 'successor-raw', name: 'Lane A' }],
+                openers: [
+                  { id: 'successor-raw', openedBy: 'opener-raw' },
+                  { id: 'helper-raw', openedBy: null }
+                ]
               }
             }
           },
@@ -252,7 +256,12 @@ describe('a server tab’s work change, made from this window', () => {
         },
         { id: to, work: { ...lane, from: id, standing: 'current' } }
       ],
-      renamed: [{ id: to, name: 'Lane A' }]
+      renamed: [{ id: to, name: 'Lane A' }],
+      // The openers re-pointed, both ends keyed by the owner (PRDCT-5678).
+      openers: [
+        { id: to, openedBy: sessionKey({ serverId: 'x', sessionId: 'opener-raw' }) },
+        { id: sessionKey({ serverId: 'x', sessionId: 'helper-raw' }), openedBy: null }
+      ]
     })
     expect(h.local.changed).toEqual([])
     await h.api.sessionsChangeWork(id, { type: 'complete' })

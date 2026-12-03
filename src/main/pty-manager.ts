@@ -603,7 +603,13 @@ class PtyManager {
       windowKey: options?.windowKey ?? '',
       state: reattached ? (lastHookState(session.id) ?? 'idle') : 'idle',
       createdAt: Date.now(),
-      title: session.folderName,
+      // A session taken back keeps the name its record holds (PRDCT-5686), as a
+      // relaunch puts it back (`lifecycle.ts`): registered under its folder, a
+      // named tab was listed by its folder to every agent after a restart. Read
+      // only: the record, its event and `userRenamed` are left as they are.
+      title:
+        (reattached ? ptyBackend.getSessionRecord(session.id)?.displayName?.trim() : undefined) ||
+        session.folderName,
       groupId: options?.link?.kind === 'group-terminal' ? options.link.groupId : undefined,
       // The tab's own view when a restart carries it; else the view a new
       // chat opens in (the interaction mode's, `initialChatView`), or the
@@ -1387,7 +1393,9 @@ class PtyManager {
       // options would bring the old link back, as the work line below says
       // for work. A session with no record keeps the spawn's.
       spawnedBy: record ? record.spawnedBy : previous.spawnedBy,
-      openedBy: previous.openedBy ?? ptyBackend.getSessionRecord(id)?.openedBy,
+      // The opener the same way (PRDCT-5678): a handover re-points it on the
+      // record alone, and the spawn's would bring the old opener back.
+      openedBy: record ? record.openedBy : previous.openedBy,
       // Which work it does (PRDCT-4123): the record's, read now, for the same
       // reason. Never the spawn's own options: a restart carried one into
       // them, and a change of work since (a handover accepted, a lane left)
@@ -1500,10 +1508,17 @@ class PtyManager {
   tmuxNameOf(id: string): string | null {
     return ptyBackend.tmuxNameOf(id)
   }
-  setSessionDisplayName(id: string, name: string | null, userRenamed: boolean): void {
+  /** The tab's name, on its record and on the live tab. Answers whether the
+   *  record holds the name now: false when the session keeps no record or the
+   *  write was refused (PRDCT-5678: a handover lists only what it wrote). */
+  setSessionDisplayName(id: string, name: string | null, userRenamed: boolean): boolean {
+    // An automatic title the record refuses over a rename (PRDCT-5678)
+    // leaves the live title on the renamed name too.
+    const outcome = ptyBackend.setSessionDisplayName(id, name, userRenamed)
+    if (outcome === 'dropped') return false
     const session = this.getSession(id)
     if (session) sessionManager.update(id, { title: name?.trim() || session.folderName })
-    ptyBackend.setSessionDisplayName(id, name, userRenamed)
+    return outcome === 'kept'
   }
   setSessionWindowKey(id: string, windowKey: string): void {
     if (sessionManager.get(id)) sessionManager.update(id, { windowKey })
@@ -1535,6 +1550,19 @@ class PtyManager {
    *  (PRDCT-4997). */
   listNestRecords(): ReturnType<typeof ptyBackend.listNestRecords> {
     return ptyBackend.listNestRecords()
+  }
+  /** Every record as the handover rule reads it, without side effects
+   *  (PRDCT-5678). */
+  listHandoverRecords(): ReturnType<typeof ptyBackend.listHandoverRecords> {
+    return ptyBackend.listHandoverRecords()
+  }
+  /** The tab that opened the session, on its record (PRDCT-5678); false when
+   *  it keeps no record or the opener is no session id. The host's
+   *  `handOver` is the only caller. The record alone is written, as for the
+   *  nest link: a respawn reads the opener from the record (`restartSpawn`),
+   *  never from the spawn's own options, so a re-pointed opener stays. */
+  setSessionOpenedBy(id: string, openedBy: string | null): boolean {
+    return ptyBackend.setSessionOpenedBy(id, openedBy)
   }
   /** The persisted record of a live session, as it is now. */
   getSessionRecord = ptyBackend.getSessionRecord.bind(ptyBackend)

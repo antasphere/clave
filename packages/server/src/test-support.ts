@@ -27,10 +27,21 @@ import {
   applyWorkChange,
   type WorkAssignment,
   type WorkChange,
+  takeoverOf,
   takeoverRenames,
   type WorkChangeResult
 } from '@clave/contract/work-rules'
 import { applyNest, type NestResult } from '@clave/contract/nest-rules'
+import {
+  chainRenames,
+  handoverOpeners,
+  handoverPlan,
+  handoverPreview,
+  type HandoverPlan,
+  type HandoverLaunch,
+  type HandoverPreview,
+  type HandoverRecord
+} from '@clave/contract/handover-rules'
 import {
   type ServerFrame,
   decodeServerFrame,
@@ -38,7 +49,7 @@ import {
   type ClientFrame
 } from '@clave/contract/push'
 import { Either } from 'effect'
-import type { SessionHostService, StartInput, Unsubscribe } from './ports'
+import type { RenameOutcome, SessionHostService, StartInput, Unsubscribe } from './ports'
 
 export const aSession = (id: string, windowKey = 'w1'): Session => ({
   id,
@@ -227,13 +238,22 @@ export class FakeSource implements SessionHostService {
     submitted: true,
     draftHandling: 'none'
   }
-  rename = (id: string, name: string): Session => {
+  rename = (id: string, name: string): RenameOutcome => {
     const session = this.sessions.get(id)
     if (!session) throw new Error(`Unknown session: ${id}`)
     this.renames.push({ id, name })
     const next = { ...session, title: name.trim() || session.title }
+    // The chain the rename carries (PRDCT-5678), read before the tab's own
+    // name is written, as the app's host reads it.
+    const chain = chainRenames(this.handoverRecords(), id, session.title, next.title)
     this.sessions.set(id, next)
-    return next
+    this.renamedByHand.add(id)
+    for (const r of chain) {
+      const renamed = this.sessions.get(r.id)
+      if (renamed) this.sessions.set(r.id, { ...renamed, title: r.name })
+      this.renamedByHand.add(r.id)
+    }
+    return { session: next, chain }
   }
   setPage = (id: string, page: SessionPage | null): void => {
     if (!this.sessions.has(id)) throw new Error(`Unknown session: ${id}`)
@@ -241,8 +261,34 @@ export class FakeSource implements SessionHostService {
   }
   // ── Wave 6, lane A: what the window keeps on a record ──
   readonly kept: Array<{ id: string; fields: SessionRecordFields }> = []
-  keepOnRecord = (id: string, fields: SessionRecordFields): void => {
+  /** The sessions whose name a rename gave (`userRenamed` on the record):
+   *  an automatic title over one of them is dropped, as the record drops it. */
+  readonly renamedByHand = new Set<string>()
+  keepOnRecord = (
+    id: string,
+    fields: SessionRecordFields
+  ): ReadonlyArray<{ id: string; name: string }> => {
     this.kept.push({ id, fields })
+    // A name write that changes the name the tab shows carries the chain,
+    // whatever `userRenamed` says, as the app's host carries it (PRDCT-5678):
+    // a person's rename, the reset a `/clear` makes (the folder's name back),
+    // an automatic title the record keeps. A title the record drops carries
+    // nothing.
+    const session = this.sessions.get(id)
+    if (!session || !fields.name) return []
+    const incoming = fields.name.displayName?.trim() || null
+    if (incoming !== null && !fields.name.userRenamed && this.renamedByHand.has(id)) return []
+    if (fields.name.userRenamed) this.renamedByHand.add(id)
+    else this.renamedByHand.delete(id)
+    const after = incoming ?? (session.cwd.split('/').pop() || session.cwd)
+    const chain = chainRenames(this.handoverRecords(), id, session.title, after)
+    this.sessions.set(id, { ...session, title: after })
+    for (const r of chain) {
+      const renamed = this.sessions.get(r.id)
+      if (renamed) this.sessions.set(r.id, { ...renamed, title: r.name })
+      this.renamedByHand.add(r.id)
+    }
+    return chain
   }
   // ── PRDCT-4123: which work a session does, kept by hand ──
   /** Each live session's assignment, as its record would keep it; the rule
@@ -269,8 +315,18 @@ export class FakeSource implements SessionHostService {
     for (const r of renamed) {
       const session = this.sessions.get(r.id)
       if (session) this.sessions.set(r.id, { ...session, title: r.name })
+      this.renamedByHand.add(r.id)
     }
-    return { changed: updates, renamed }
+    // The openers an accepted handover re-points (PRDCT-5678), after the names.
+    const takeover = takeoverOf(updates, id, change)
+    const openers = takeover
+      ? handoverOpeners(this.handoverRecords(), takeover.predecessor, id)
+      : []
+    for (const o of openers) {
+      if (o.openedBy) this.openers.set(o.id, o.openedBy)
+      else this.openers.delete(o.id)
+    }
+    return { changed: updates, renamed, openers }
   }
   // ── PRDCT-4997: which tab a tab is nested under, kept by hand ──
   /** Each live session's link, as its record's `spawnedBy` would keep it;
@@ -292,6 +348,48 @@ export class FakeSource implements SessionHostService {
       else this.nested.delete(id)
     }
     return result
+  }
+  // ── PRDCT-5678: a tab hands over to a successor, kept by hand ──
+  /** Each live session's opener, as its record's `openedBy` would keep it. */
+  readonly openers = new Map<string, string>()
+  private handoverRecords = (): HandoverRecord[] =>
+    [...this.sessions.values()].map((s) => ({
+      id: s.id,
+      name: s.title,
+      under: this.nested.get(s.id) ?? null,
+      openedBy: this.openers.get(s.id) ?? null,
+      windowKey: s.windowKey,
+      work: this.works.get(s.id) ?? null
+    }))
+  /** The launch is the session's folder and harness: no record keeps more. */
+  previewHandOver = (from: string): HandoverPreview & { launch: HandoverLaunch } => {
+    const preview = handoverPreview(this.handoverRecords(), from)
+    const session = this.sessions.get(from)
+    return { ...preview, launch: { cwd: session?.cwd ?? '', mode: session?.provider ?? '' } }
+  }
+  handOver = (from: string, to: string, options: { name?: string }): HandoverPlan => {
+    // The rule is the real one; the plan is written as the app's host
+    // writes it, in its order, and not at all when nothing changed.
+    const plan = handoverPlan(this.handoverRecords(), from, to, options, Date.now())
+    if (!plan.changed) return plan
+    for (const u of plan.work) {
+      if (u.work) this.works.set(u.id, u.work)
+      else this.works.delete(u.id)
+    }
+    for (const r of plan.renamed) {
+      const session = this.sessions.get(r.id)
+      if (session) this.sessions.set(r.id, { ...session, title: r.name })
+      this.renamedByHand.add(r.id)
+    }
+    for (const n of plan.nested) {
+      if (n.under) this.nested.set(n.id, n.under)
+      else this.nested.delete(n.id)
+    }
+    for (const o of plan.openers) {
+      if (o.openedBy) this.openers.set(o.id, o.openedBy)
+      else this.openers.delete(o.id)
+    }
+    return plan
   }
   screen = async (id: string): Promise<SessionScreen> => {
     if (!this.sessions.has(id)) throw new Error(`Unknown session: ${id}`)

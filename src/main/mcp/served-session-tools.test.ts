@@ -3,6 +3,14 @@ import type { ClaveApiClient } from '@clave/client'
 import type { LayoutSnapshot, SidebarGroup } from '@clave/contract/sidebar'
 import type { Session } from '@clave/contract/sessions'
 import type { ProviderConnectionView } from '@clave/contract/settings/connections'
+import {
+  HandoverSessionUnknown,
+  handoverPlan,
+  handoverPreview,
+  type HandoverPlan,
+  type HandoverRecord
+} from '@clave/contract/handover-rules'
+import { handoverLaunch } from '../sessions/handover-launch'
 import type { SessionRecord } from '../sessions/adapters/pty-backend'
 import type { PinnedBlueprint } from '../../shared/pinned-blueprint'
 import { moveLayoutItems, type MovePosition } from '@clave/contract/sidebar/ops'
@@ -229,6 +237,14 @@ function setup(partial: Partial<World> = {}): Harness {
       w.parents[child] = parent
       note('setParent', [child, parent])
     },
+    forgetParent: (child) => {
+      delete w.parents[child]
+      note('forgetParent', child)
+    },
+    childrenOf: (parent) =>
+      Object.entries(w.parents)
+        .filter(([, p]) => p === parent)
+        .map(([child]) => child),
     captureMessage: (payload) => note('captureMessage', payload),
     captureTabSpawn: (payload) => note('captureTabSpawn', payload),
     publish: (event, windowKey) => note('publish', [event, windowKey]),
@@ -422,10 +438,11 @@ describe('who may reach whom', () => {
       session('parent'),
       session('stranger')
     ],
+    // Every open writes the opener on the record, beside main's memory of it.
     records: {
-      caller: record('caller'),
+      caller: record('caller', { openedBy: 'parent' }),
       mate: record('mate'),
-      child: record('child'),
+      child: record('child', { openedBy: 'caller' }),
       parent: record('parent'),
       stranger: record('stranger', { displayName: 'Far away' })
     },
@@ -488,7 +505,7 @@ describe('who may reach whom', () => {
       sessionId: 'mate'
     })
   })
-  it('resolves "parent" from the lineage and a name from the records, the routed window first', async () => {
+  it('resolves "parent" from the record and a name from the records, the routed window first', async () => {
     const h = setup(world())
     // The twin in another window comes FIRST in the list: the routed window still wins.
     h.w.sessions.unshift(session('far-twin', { windowKey: 'wB' }))
@@ -508,10 +525,96 @@ describe('who may reach whom', () => {
         sessionId: 'clave-owner:session:server-1:81e34f37-0000-4000-8000-000000000000'
       })
     ).toBe(NOT_SERVED)
-    h.w.parents = {}
+    // The record is the only word for a tab it names: one that names nobody
+    // has no parent, whatever main's memory says (PRDCT-5678).
+    h.w.records.caller = record('caller')
     await expect(run(h, 'readSession', { sessionId: 'parent' })).rejects.toThrow(
       'This session has no live parent'
     )
+  })
+  describe("the record first, main's memory only for a tab no record names (PRDCT-5678)", () => {
+    // A handover made by another caller re-pointed K's record to B; main's
+    // memory, which no event reached (a server running apart), still says A.
+    const handedOver = (): Partial<World> => ({
+      layouts: [layout('wA', [])],
+      sessions: [session('K'), session('A'), session('B'), session('T'), session('R')],
+      records: {
+        K: record('K', { openedBy: 'B' }),
+        A: record('A', { displayName: '(1/2) Lane · Ledger' }),
+        B: record('B', { displayName: 'Lane · Ledger' }),
+        T: record('T'),
+        R: record('R')
+      },
+      parents: { K: 'A', T: 'R' }
+    })
+    const attachedWorld = (h: Harness): void => {
+      // Attached, main keeps no record: the server's are fetched for the call.
+      const records = Object.values(h.w.records)
+      h.w.records = {}
+      h.impl['sessions.listAdoptable'] = () => records
+    }
+    for (const road of ['in process', 'attached'] as const) {
+      const over = road === 'attached' ? { attached: true } : {}
+      it(`${road}: "parent" from K reaches the opener its record names, not main's memory`, async () => {
+        const h = setup(handedOver())
+        if (road === 'attached') attachedWorld(h)
+        const out = await run(
+          h,
+          'sendToSession',
+          { sessionId: 'parent', message: 'done' },
+          {
+            ...over,
+            callerSessionId: 'K'
+          }
+        )
+        expect(out).toMatchObject({ delivered: true, sessionId: 'B' })
+        expect(h.argsOf('sessions.type').map((a) => (a as unknown[])[0])).toEqual(['B'])
+      })
+      it(`${road}: a record that names nobody has no parent, whatever main remembers`, async () => {
+        const h = setup(handedOver())
+        if (road === 'attached') attachedWorld(h)
+        await expect(
+          run(
+            h,
+            'sendToSession',
+            { sessionId: 'parent', message: 'done' },
+            {
+              ...over,
+              callerSessionId: 'T'
+            }
+          )
+        ).rejects.toThrow('This session has no live parent')
+      })
+      it(`${road}: a tab no record names reads main's memory`, async () => {
+        const h = setup(handedOver())
+        if (road === 'attached') attachedWorld(h)
+        h.w.sessions.push(session('X'))
+        h.w.parents.X = 'A'
+        const out = await run(
+          h,
+          'sendToSession',
+          { sessionId: 'parent', message: 'done' },
+          {
+            ...over,
+            callerSessionId: 'X'
+          }
+        )
+        expect(out).toMatchObject({ delivered: true, sessionId: 'A' })
+      })
+    }
+    it("the list gives the record's opener as parentId, and none for a record that names nobody", async () => {
+      const h = setup(handedOver())
+      h.w.sessions.push(session('X'))
+      h.w.parents.X = 'A'
+      const out = (await run(h, 'list', {}, { callerSessionId: 'K' })) as {
+        sessions: { id: string; parentId?: string }[]
+      }
+      const parentOf = (id: string): string | undefined =>
+        out.sessions.find((s) => s.id === id)?.parentId
+      expect(parentOf('K')).toBe('B')
+      expect(parentOf('T')).toBeUndefined()
+      expect(parentOf('X')).toBe('A')
+    })
   })
   it('after a restart, reads "parent" from the records (#259), and any other tab', async () => {
     // Main's lineage is memory, empty after a restart; the records still say.
@@ -1850,5 +1953,491 @@ describe('clave_open_session with a writing style, served', () => {
     await expect(
       run(h, 'openSession', { cwd: '/proj', mode: 'claude', style: 'loud' })
     ).rejects.toThrow(reason)
+  })
+})
+
+describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
+  const NAME = 'Lane · Invoice export'
+  /**
+   * The caller is a Codex chat named "Lane · Invoice export", opened by a
+   * coordinator, in group g1 of window wA with another tab and a helper nested
+   * under it, the helper's own helper in window wB; main remembers it opened
+   * the helper and a tab of a Clave server no record here names. The
+   * server's fakes apply the real rules over the records and write what the
+   * plan says.
+   */
+  function handoverWorld(): Harness {
+    const h = setup({
+      sessions: [
+        session('coord'),
+        session('caller', { provider: 'codex', cwd: '/lane' }),
+        session('helper'),
+        session('other'),
+        session('far', { windowKey: 'wB' })
+      ],
+      records: {
+        coord: record('coord', { workspaceId: 'ws2' }),
+        caller: record('caller', {
+          ...{ claudeMode: false, codexMode: true, cwd: '/lane', displayName: NAME },
+          ...{ workspaceId: 'ws2', openedBy: 'coord', model: 'gpt-6.1-sol', effort: 'high' },
+          ...{ launchProfileId: 'chat:codex:yolo', writingStyle: 'quiet', codexAccountId: 'spent' }
+        }),
+        helper: record('helper', { workspaceId: 'ws2', spawnedBy: 'caller', openedBy: 'caller' }),
+        other: record('other', { workspaceId: 'ws2' }),
+        far: record('far', { workspaceId: 'ws2', spawnedBy: 'helper' })
+      },
+      layouts: [layout('wA', [group('g1', { sessionIds: ['caller', 'other', 'helper'] })])],
+      parents: { caller: 'coord', helper: 'caller', 'server-tab': 'caller' }
+    })
+    const rules = (): HandoverRecord[] =>
+      h.w.sessions.map((s) => {
+        const r = h.w.records[s.id]
+        return {
+          id: s.id,
+          name: r?.displayName ?? s.title,
+          under: r?.spawnedBy ?? null,
+          openedBy: r?.openedBy ?? null,
+          workspaceId: r?.workspaceId ?? null,
+          windowKey: s.windowKey,
+          work: r?.work ?? null
+        }
+      })
+    const refused = (err: unknown): never => {
+      if (err instanceof HandoverSessionUnknown)
+        throw Object.assign(new Error(err.message), { _tag: 'SessionNotFound', id: err.id })
+      throw Object.assign(new Error((err as Error).message), {
+        _tag: 'HandoverRefused',
+        message: (err as Error).message
+      })
+    }
+    const start = h.impl['sessions.start'] as (i: {
+      cwd: string
+      windowKey?: string
+      options?: Record<string, unknown>
+    }) => { id: string }
+    h.impl['sessions.start'] = (i: {
+      cwd: string
+      windowKey?: string
+      options?: Record<string, unknown>
+    }) => {
+      const info = start(i)
+      const o = i.options ?? {}
+      h.w.records[info.id] = record(info.id, {
+        cwd: i.cwd,
+        displayName: '',
+        ...(typeof o.workspaceId === 'string' ? { workspaceId: o.workspaceId } : {}),
+        ...(typeof o.spawnedBy === 'string' ? { spawnedBy: o.spawnedBy } : {}),
+        ...(typeof o.openedBy === 'string' ? { openedBy: o.openedBy } : {})
+      })
+      return info
+    }
+    // The launch as the host reads it, off the same record (step 17).
+    h.impl['sessions.previewHandOver'] = (from: string) => {
+      try {
+        return {
+          ...handoverPreview(rules(), from),
+          launch: handoverLaunch(
+            h.w.records[from],
+            h.w.sessions.find((s) => s.id === from)
+          )
+        }
+      } catch (err) {
+        return refused(err)
+      }
+    }
+    h.impl['sessions.handOver'] = (from: string, to: string, options: { name?: string }) => {
+      let plan: HandoverPlan
+      try {
+        plan = handoverPlan(rules(), from, to, options, 1_000)
+      } catch (err) {
+        return refused(err)
+      }
+      const write = (id: string, over: Partial<SessionRecord>): void => {
+        h.w.records[id] = { ...h.w.records[id], ...over }
+      }
+      for (const r of plan.renamed) write(r.id, { displayName: r.name })
+      for (const n of plan.nested) write(n.id, { spawnedBy: n.under ?? undefined })
+      for (const o of plan.openers) write(o.id, { openedBy: o.openedBy ?? undefined })
+      return plan
+    }
+    return h
+  }
+  const startOptions = (h: Harness): Record<string, unknown> =>
+    (h.argsOf('sessions.start').at(-1) as { options: Record<string, unknown> }).options
+  const rowsOf = (h: Harness): readonly string[] =>
+    h.w.layouts.find((l) => l.windowKey === 'wA')?.groups.find((g) => g.id === 'g1')?.sessionIds ??
+    []
+
+  it('opens the successor in the tab’s place, folds the tab under it and re-points the openers', async () => {
+    const h = handoverWorld()
+    const opened = await run(h, 'openSession', { handover: 'mine', name: 'Lane · Billing' })
+    expect(opened).toEqual({
+      sessionId: 'new-1',
+      groupId: 'g1',
+      handover: {
+        from: 'caller',
+        name: 'Lane · Billing',
+        kind: 'fold',
+        changed: true,
+        renamed: [
+          { sessionId: 'caller', name: '(1/2) Lane · Billing' },
+          { sessionId: 'new-1', name: 'Lane · Billing' }
+        ],
+        nested: ['helper', 'caller'],
+        parentId: 'coord'
+      }
+    })
+    // The name is the handover's: the open itself renames nothing.
+    expect(h.argsOf('sessions.rename')).toEqual([])
+    expect(h.argsOf('sessions.handOver')).toEqual([['caller', 'new-1', { name: 'Lane · Billing' }]])
+    // It starts in the tab's window and workspace, answering the tab's
+    // opener, never the caller, and nested nowhere since the tab was not.
+    const start = h.argsOf('sessions.start')[0] as { windowKey: string }
+    expect(start.windowKey).toBe('wA')
+    expect(startOptions(h).openedBy).toBe('coord')
+    expect(startOptions(h)).not.toHaveProperty('spawnedBy')
+    expect(startOptions(h).workspaceId).toBe('ws2')
+    expect(rowsOf(h)).toEqual(['new-1', 'caller', 'helper', 'other'])
+    // Main's memory: the successor answers the coordinator, the helper and
+    // the server's tab main alone knows answer the successor; the tab taken
+    // over from keeps its own opener.
+    expect(h.w.parents).toEqual({
+      caller: 'coord',
+      helper: 'new-1',
+      'server-tab': 'new-1',
+      'new-1': 'coord'
+    })
+  })
+
+  it('inherits the tab’s folder and launch where the call says nothing, never its connection', async () => {
+    const h = handoverWorld()
+    await run(h, 'openSession', { handover: 'caller' })
+    expect((h.argsOf('sessions.start')[0] as { cwd: string }).cwd).toBe('/lane')
+    expect(startOptions(h)).toMatchObject({
+      codexMode: true,
+      model: 'gpt-6.1-sol',
+      launchProfileId: 'chat:codex:yolo',
+      effort: 'high',
+      writingStyle: 'quiet'
+    })
+    expect(startOptions(h).codexAccountId).not.toBe('spent')
+    // The call's own win; on another harness the Codex values stay behind.
+    const other = handoverWorld()
+    await run(other, 'openSession', { handover: 'caller', mode: 'claude', effort: 'low' })
+    expect(startOptions(other)).toMatchObject({
+      claudeMode: true,
+      codexMode: false,
+      effort: 'low',
+      writingStyle: 'quiet'
+    })
+    expect(startOptions(other).model).toBeUndefined()
+    expect(startOptions(other).launchProfileId).not.toBe('chat:codex:yolo')
+  })
+
+  it('starts the successor on the launch the preview read, the one the tab was RUNNING on', async () => {
+    // The host read it off the record: a Claude chat launched with the skip
+    // flag, which the person then left for plan, at an effort.
+    const planned = (): Harness => {
+      const h = handoverWorld()
+      const preview = h.impl['sessions.previewHandOver'] as (from: string) => object
+      h.impl['sessions.previewHandOver'] = (from: string) => ({
+        ...preview(from),
+        launch: {
+          cwd: '/lane',
+          mode: 'claude',
+          model: 'claude-opus-5-5',
+          dangerous: false,
+          permissionMode: 'plan',
+          allowDangerous: true,
+          effort: 'high'
+        }
+      })
+      return h
+    }
+    const h = planned()
+    await run(h, 'openSession', { handover: 'mine' })
+    // The mode the person chose, and the way back a Resume would keep open.
+    expect(startOptions(h)).toMatchObject({
+      claudeMode: true,
+      codexMode: false,
+      model: 'claude-opus-5-5',
+      dangerousMode: false,
+      permissionMode: 'plan',
+      allowDangerous: true,
+      effort: 'high'
+    })
+    // A call naming its own mode takes neither the tab's mode nor its way back.
+    const own = planned()
+    await run(own, 'openSession', { handover: 'mine', permissionMode: 'acceptEdits' })
+    expect(startOptions(own)).toMatchObject({ permissionMode: 'acceptEdits' })
+    expect(startOptions(own)).not.toHaveProperty('allowDangerous')
+  })
+
+  it('reads the launch off the record as the preview does, from a server that sends none', async () => {
+    // The Mac's own server released before the preview carried it: main
+    // reads the same record with the host's own function, so the successor
+    // starts the same.
+    const withLaunch = handoverWorld()
+    await run(withLaunch, 'openSession', { handover: 'mine' })
+    const without = handoverWorld()
+    const preview = without.impl['sessions.previewHandOver'] as (from: string) => {
+      launch?: unknown
+    }
+    without.impl['sessions.previewHandOver'] = (from: string) => {
+      const older = { ...preview(from) }
+      delete older.launch
+      return older
+    }
+    await run(without, 'openSession', { handover: 'mine' })
+    expect(startOptions(without)).toEqual(startOptions(withLaunch))
+    expect(startOptions(without)).toMatchObject({ codexMode: true, effort: 'high' })
+  })
+
+  it('refuses attachToParent, groupId, resume and the rule’s refusal, starting nothing', async () => {
+    const h = handoverWorld()
+    await expect(run(h, 'openSession', { handover: 'mine', attachToParent: true })).rejects.toThrow(
+      'handover and attachToParent: true do not go together'
+    )
+    await expect(run(h, 'openSession', { handover: 'mine', groupId: 'g1' })).rejects.toThrow(
+      'handover and groupId do not go together'
+    )
+    await expect(
+      run(h, 'openSession', { handover: 'mine', resumeSessionId: 'abc' })
+    ).rejects.toThrow('handover and resume do not go together')
+    await expect(run(h, 'openSession', { handover: 'mine', workspace: 'ws2' })).rejects.toThrow(
+      'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
+    )
+    await expect(run(h, 'openSession', { handover: 'ghost' })).rejects.toThrow(
+      'No session with id "ghost"'
+    )
+    // The helper sits under a tab named otherwise: the rule's side refuses.
+    h.w.records.helper = { ...h.w.records.helper, displayName: `(1/2) ${NAME}` }
+    await expect(run(h, 'openSession', { handover: 'helper' })).rejects.toThrow(
+      `That tab already handed over: "${NAME}" (caller) holds its role now. Hand over from that tab`
+    )
+    expect(h.argsOf('sessions.start')).toEqual([])
+  })
+
+  it('names the open tab when the handover itself fails after the start', async () => {
+    const h = handoverWorld()
+    h.impl['sessions.handOver'] = () => {
+      throw Object.assign(new Error('x'), {
+        _tag: 'HandoverRefused',
+        message: 'The session new-1 keeps no record, so the handover cannot be kept'
+      })
+    }
+    expect(await run(h, 'openSession', { handover: 'mine' })).toEqual({
+      sessionId: 'new-1',
+      groupId: null,
+      warnings: [
+        'The tab is open but the handover was not made: The session new-1 keeps no record, so the handover cannot be kept. Make it with clave_hand_over.'
+      ]
+    })
+  })
+
+  it('clave_hand_over reads to: "mine" as the caller’s own tab, a successor making sure of its fold', async () => {
+    const h = handoverWorld()
+    const answer = (await run(h, 'handOver', { sessionId: 'other', to: 'mine' })) as {
+      to: string
+      handover: { from: string; kind: string }
+    }
+    expect(answer.to).toBe('caller')
+    expect(answer.handover).toMatchObject({ from: 'other', kind: 'fold' })
+    expect(h.w.records.other.spawnedBy).toBe('caller')
+  })
+
+  it('clave_hand_over folds a plain tab at once, the subject named by sessionId', async () => {
+    const h = handoverWorld()
+    const answer = await run(h, 'handOver', { sessionId: 'helper', to: 'other' })
+    expect(answer).toEqual({
+      sessionId: 'helper',
+      to: 'other',
+      groupId: 'g1',
+      handover: {
+        from: 'helper',
+        name: 'name-helper',
+        kind: 'fold',
+        changed: true,
+        renamed: [
+          { sessionId: 'helper', name: '(1/2) name-helper' },
+          { sessionId: 'other', name: 'name-helper' }
+        ],
+        nested: ['other', 'far', 'helper'],
+        parentId: 'caller'
+      }
+    })
+    expect(h.w.records.other.spawnedBy).toBe('caller')
+    expect(h.w.records.far.spawnedBy).toBe('other')
+    expect(h.w.records.helper.spawnedBy).toBe('other')
+    expect(h.w.parents.other).toBe('caller')
+    // The tab nested from the other window stays in that window.
+    expect(rowsOf(h)).toEqual(['caller', 'other', 'helper'])
+  })
+
+  it('places a successor that existed before with the tabs nested under it', async () => {
+    const h = handoverWorld()
+    h.w.sessions.push(session('aide'))
+    h.w.records.aide = record('aide', { workspaceId: 'ws2', spawnedBy: 'other' })
+    h.w.layouts = [
+      layout('wA', [group('g1', { sessionIds: ['aide', 'caller', 'helper', 'other'] })])
+    ]
+    await run(h, 'handOver', { sessionId: 'helper', to: 'other' })
+    expect(rowsOf(h)).toEqual(['caller', 'other', 'helper', 'aide'])
+  })
+
+  it('starts a nested tab’s successor nested where it sat, in its window, from any window', async () => {
+    const h = handoverWorld()
+    // Its workspace is the helper's own, never the caller's.
+    h.w.records.helper = { ...h.w.records.helper, workspaceId: 'ws1' }
+    await run(h, 'openSession', { handover: 'helper' }, { win: { id: 2 } })
+    expect((h.argsOf('sessions.start')[0] as { windowKey: string }).windowKey).toBe('wA')
+    expect(startOptions(h)).toMatchObject({
+      spawnedBy: 'caller',
+      openedBy: 'caller',
+      workspaceId: 'ws1'
+    })
+    expect(rowsOf(h)).toEqual(['caller', 'other', 'new-1', 'helper'])
+  })
+
+  it('decides the successor’s view once its launch is inherited', async () => {
+    // A chat tab's successor is the chat its profile opens, whatever the
+    // person's launcher says.
+    const chat = handoverWorld()
+    const terminalLauncher = (h: Harness): Partial<ServedContext> => ({
+      shell: { ...h.ctx().shell, interactionMode: () => 'terminal' }
+    })
+    await run(chat, 'openSession', { handover: 'mine' }, terminalLauncher(chat))
+    expect(startOptions(chat).launchProfileId).toBe('chat:codex:yolo')
+    // A tab whose record names no profile: its successor opens the way the
+    // person's launcher does, a chat here, a terminal there.
+    for (const [mode, profile] of [
+      ['chat', 'codex-chat'],
+      ['terminal', undefined]
+    ] as const) {
+      const h = handoverWorld()
+      h.w.records.caller = { ...h.w.records.caller, launchProfileId: undefined }
+      await run(
+        h,
+        'openSession',
+        { handover: 'mine' },
+        { shell: { ...h.ctx().shell, interactionMode: () => mode } }
+      )
+      expect(startOptions(h).launchProfileId).toBe(profile)
+    }
+  })
+
+  it('starts the successor in the workspace the rule reads for the tab, none for none', async () => {
+    // The rule reads a record with no workspace as its folder's; one under
+    // no root as none, and the successor then starts in none, never the
+    // caller's window's or record's.
+    for (const workspaceId of ['ws1', null]) {
+      const h = handoverWorld()
+      const preview = h.impl['sessions.previewHandOver'] as (from: string) => object
+      h.impl['sessions.previewHandOver'] = (from: string) => ({ ...preview(from), workspaceId })
+      await run(h, 'openSession', { handover: 'mine' })
+      if (workspaceId) expect(startOptions(h).workspaceId).toBe(workspaceId)
+      else expect(startOptions(h)).not.toHaveProperty('workspaceId')
+    }
+  })
+
+  it('stores the chain in rank order once a second handover answers', async () => {
+    const h = handoverWorld()
+    await run(h, 'openSession', { handover: 'mine', name: 'Lane · Billing' })
+    await run(h, 'openSession', { handover: 'new-1' })
+    expect(h.w.records.caller?.displayName).toBe('(1/3) Lane · Billing')
+    expect(h.w.records['new-1']?.displayName).toBe('(2/3) Lane · Billing')
+    // The layout the window store holds when the call answers: the newest,
+    // then (1/3), then (2/3), then what sat under the chain.
+    expect(rowsOf(h)).toEqual(['new-2', 'caller', 'new-1', 'helper', 'other'])
+  })
+
+  it('places the rows in the window that holds the tab, whatever window the call came from', async () => {
+    const h = handoverWorld()
+    await run(h, 'handOver', { sessionId: 'caller', to: 'other' }, { win: { id: 2 } })
+    expect(rowsOf(h)).toEqual(['other', 'caller', 'helper'])
+    expect(h.w.layouts.find((l) => l.windowKey === 'wB')).toBeUndefined()
+  })
+
+  it('opens a role’s successor right after the holder, nothing folded', async () => {
+    const h = handoverWorld()
+    // The work rules read the holder and its successor by their session ids,
+    // UUIDs: the holder is a lead of a lane, between the caller and the rest.
+    const LEAD = '11111111-1111-4111-8111-111111111111'
+    const NEXT = '22222222-2222-4222-8222-222222222222'
+    h.w.sessions.push(session(LEAD))
+    h.w.records[LEAD] = record(LEAD, {
+      workspaceId: 'ws2',
+      work: {
+        unit: 'lane-invoice',
+        kind: 'lane',
+        label: 'Invoice export',
+        role: 'lead',
+        standing: 'current',
+        joinedAt: 1,
+        since: 1
+      }
+    })
+    h.w.layouts = [layout('wA', [group('g1', { sessionIds: ['caller', LEAD, 'other'] })])]
+    const start = h.impl['sessions.start'] as (i: unknown) => { id: string }
+    h.impl['sessions.start'] = (i: unknown) => {
+      const info = start(i)
+      const s = h.w.sessions.find((x) => x.id === info.id)!
+      h.w.sessions = [...h.w.sessions.filter((x) => x !== s), { ...s, id: NEXT }]
+      h.w.records[NEXT] = { ...h.w.records[info.id], id: NEXT }
+      delete h.w.records[info.id]
+      return { ...info, id: NEXT }
+    }
+    const opened = (await run(h, 'openSession', { handover: LEAD })) as {
+      handover: { kind: string }
+    }
+    expect(opened.handover.kind).toBe('role')
+    expect(rowsOf(h)).toEqual(['caller', LEAD, NEXT, 'other'])
+  })
+
+  it('forgets the successor’s opener when the tab it takes over from had none', async () => {
+    const h = handoverWorld()
+    h.w.parents.helper = 'caller'
+    await run(h, 'handOver', { sessionId: 'other', to: 'helper' })
+    expect(h.w.records.helper.openedBy).toBeUndefined()
+    expect(h.w.parents).not.toHaveProperty('helper')
+  })
+
+  it('gives the successor the opener main remembers for the tab when only that memory linked them', async () => {
+    const h = handoverWorld()
+    h.w.parents.coord = 'other'
+    h.w.parents.other = 'lead'
+    await run(h, 'handOver', { sessionId: 'other', to: 'coord' })
+    expect(h.w.records.coord.openedBy).toBeUndefined()
+    expect(h.w.parents.coord).toBe('lead')
+    const bare = handoverWorld()
+    bare.w.parents.coord = 'other'
+    await run(bare, 'handOver', { sessionId: 'other', to: 'coord' })
+    expect(bare.w.parents).not.toHaveProperty('coord')
+  })
+
+  it('leaves main’s memory as it is when the handover was already made', async () => {
+    const h = handoverWorld()
+    await run(h, 'openSession', { handover: 'mine' })
+    h.w.parents['opened-since'] = 'caller'
+    const again = (await run(h, 'handOver', { sessionId: 'caller', to: 'new-1' })) as {
+      handover: { changed: boolean }
+    }
+    expect(again.handover.changed).toBe(false)
+    expect(h.w.parents['opened-since']).toBe('caller')
+  })
+
+  it('moves no row when the handover was already made, and still says the group', async () => {
+    const h = handoverWorld()
+    await run(h, 'openSession', { handover: 'mine' })
+    const rows = rowsOf(h)
+    const moves = h.argsOf('sidebar.moveItems').length
+    const again = (await run(h, 'handOver', { sessionId: 'caller', to: 'new-1' })) as {
+      groupId: string | null
+      handover: { changed: boolean }
+    }
+    expect(again.handover.changed).toBe(false)
+    expect(again.groupId).toBe('g1')
+    expect(h.argsOf('sidebar.moveItems')).toHaveLength(moves)
+    expect(rowsOf(h)).toEqual(rows)
   })
 })

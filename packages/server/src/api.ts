@@ -45,6 +45,9 @@ import {
   ChangeSessionWork,
   // ── PRDCT-4997: which tab a tab is nested under ──
   NestSession,
+  // ── PRDCT-5678: a tab hands over to a successor ──
+  HandOverSession,
+  PreviewHandOver,
   // ── The mobile wave, lane B: whether a client's message landed ──
   GetSessionWriteStatus
 } from '@clave/contract/sessions'
@@ -159,6 +162,9 @@ export const SessionsLive = HttpApiBuilder.group(ClaveApi, 'sessions', (handlers
     .handle('changeWork', HttpCqrs.command(ChangeSessionWork))
     // ── PRDCT-4997: which tab a tab is nested under ──
     .handle('nest', HttpCqrs.command(NestSession))
+    // ── PRDCT-5678: a tab hands over to a successor ──
+    .handle('handOver', HttpCqrs.command(HandOverSession))
+    .handle('previewHandOver', HttpCqrs.query(PreviewHandOver))
     // ── The mobile wave, lane B: whether a message a client minted an id for landed ──
     .handle('writeStatus', HttpCqrs.query(GetSessionWriteStatus))
     .handle('timeline', HttpCqrs.query(GetSessionTimeline))

@@ -118,6 +118,12 @@ export const ServerEvent = Schema.Union(
     id: Schema.String,
     under: Schema.NullOr(Schema.String)
   }),
+  /** The tab "parent" reaches from a tab changed, or was cleared with null
+   *  (PRDCT-5678): the record's `openedBy`, which a handover re-points. */
+  Schema.TaggedStruct('session.opener_changed', {
+    id: Schema.String,
+    openedBy: Schema.NullOr(Schema.String)
+  }),
   /** Another tab's agent typed a message into this one (`from` is its name,
    *  null when it had none): the window marks the row so the message is
    *  never silent. */

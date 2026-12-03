@@ -16,7 +16,8 @@ import { SessionManager } from '../sessions/session-manager'
 import { EchoAdapter } from '../sessions/adapters/echo-adapter'
 import { createSessionHost, type SessionLifecycle } from '../sessions/host'
 import { getClaveServerEndpoint, startClaveServer, stopClaveServer } from './clave-server'
-import { hasServerEventPublisher } from './session-events'
+import { hasServerEventPublisher, publishOrSend } from './session-events'
+import { parentOf, resetLineageForTests, setParent } from '../sessions/lineage'
 
 const Socket = WebSocket as unknown as PushSocketConstructor
 const record = (id: string, windowKey = 'w1'): Session => ({
@@ -96,6 +97,17 @@ describe('the server started by the shell', () => {
     expect(listeners()).toBe(idle)
     expect(hasServerEventPublisher()).toBe(false)
   })
+  it('keeps main’s memory of the opens on the server’s word, until it stops (PRDCT-5678)', async () => {
+    const manager = new SessionManager()
+    await startClaveServer({ manager, ports: { sessions: hostOver(manager) } })
+    setParent('helper', 'holder')
+    publishOrSend({ _tag: 'session.opener_changed', id: 'helper', openedBy: 'successor' }, vi.fn())
+    await vi.waitFor(() => expect(parentOf('helper')).toBe('successor'))
+    publishOrSend({ _tag: 'session.opener_changed', id: 'helper', openedBy: null }, vi.fn())
+    await vi.waitFor(() => expect(parentOf('helper')).toBeNull())
+    resetLineageForTests()
+  })
+
   it('answers the manager’s sessions over HTTP and their state changes over the push channel', async () => {
     const manager = new SessionManager()
     const adapter = new EchoAdapter()

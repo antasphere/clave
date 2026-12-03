@@ -2,7 +2,7 @@ import { workspaceForPath } from '../../../shared/workspace-types'
 import { sessionConnectionLeft } from './session-connection'
 import { launchModeFields } from '../../../shared/runtime-choices'
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
-import { useFleetStore } from '../store/fleet-store'
+import { fleetSidebarSaved, useFleetStore } from '../store/fleet-store'
 import { allWorkspaces } from '../store/workspace-store'
 import { resolveSessionTarget } from './mcp-session-target'
 import {
@@ -30,6 +30,7 @@ import {
   useSessionStore,
   fileTabDedupKey,
   getDisplayOrder,
+  localSidebarSaved,
   inActiveWorkspace
 } from '../store/session-store'
 import { layoutRowIds } from '@clave/contract/sidebar/ops'
@@ -73,7 +74,22 @@ import {
   workToolAnswer
 } from '../../../shared/work-tools'
 import { ATTACH_SESSION_NEEDS_TAB, attachAnswer, attachRequest } from '../../../shared/nest-tools'
-import { nestedUnder } from '@clave/contract/nest-rules'
+import { nestedUnder, withNested } from '@clave/contract/nest-rules'
+import type { HandoverPlan } from '@clave/contract/handover-rules'
+import {
+  HANDOVER_DIFFERENT_MACHINES,
+  HANDOVER_LAUNCH_UNREAD,
+  handoverAnswer,
+  handoverNotMade,
+  handoverOpenRefusal,
+  handoverSource,
+  inheritedOpenArgs,
+  successorRows,
+  type InheritableOpenArgs
+} from '../../../shared/handover-tools'
+import { handoverApi } from './handover-api'
+import { withOpenChat } from '../../../shared/open-session-modes'
+import { BUILT_IN_LAUNCH_PROFILES, type LauncherFamily } from '../../../shared/agent-launch'
 import { nestErrorOf } from './nest-api'
 import {
   listedStyle,
@@ -498,11 +514,31 @@ const messagingParents = new Map<string, string>()
 // Main's own memory of the opens (`sessions/lineage.ts`), read once at
 // init (PRDCT-4193): a tab this Mac opened on a Clave server is known
 // there alone, and a window reload emptied the map above, so a coordinator
-// was "not related" to every server lane it had opened.
+// was "not related" to every server lane it had opened. Read for those tabs
+// alone (`seededParentOf`, PRDCT-5678).
 const persistedParents = new Map<string, string>()
+/** The server said a tab's opener changed (`session.opener_changed`,
+ *  PRDCT-5678): the window's own memory of the opens follows, whoever made
+ *  the handover. Its entry goes from both maps, and comes back in the live
+ *  one when it answers a tab now; cleared, the record's word is read. */
+export function followOpener(id: string, openedBy: string | null): void {
+  messagingParents.delete(id)
+  persistedParents.delete(id)
+  if (openedBy && openedBy !== id) messagingParents.set(id, openedBy)
+}
+/** Main's seeded memory of a tab, read only for a tab of another machine
+ *  (PRDCT-5678): a tab of this Mac has its record, which every handover
+ *  re-points in every server mode, while the seed is a copy main keeps of its
+ *  own memory, which a handover made by another caller leaves behind. */
+const seededParentOf = (id: string): string | undefined =>
+  ownerOf(id) !== LOCAL_SERVER_ID ? persistedParents.get(id) : undefined
+/** The tab "parent" reaches from a tab: this window's live memory of the
+ *  opens first (fresher than the store's copy of the record), then, for a tab
+ *  of another machine, main's seeded memory, then the record's opener, then
+ *  the tab it is nested under (PRDCT-5678). */
 const messagingParentOf = (session: Session): string | undefined =>
   messagingParents.get(session.id) ??
-  persistedParents.get(session.id) ??
+  seededParentOf(session.id) ??
   session.openedBy ??
   session.spawnedBy
 /** `{ parentId }` for a tab some tab opened, nothing otherwise. */
@@ -511,7 +547,7 @@ const parentOf = (session: Session): { parentId?: string } => {
   return parentId ? { parentId } : {}
 }
 
-export async function openSessionProgrammatically(payload: {
+export type OpenSessionPayload = {
   cwd: string
   server?: string
   mode?: 'claude' | 'antigravity' | 'gemini' | 'codex' | 'pi' | 'opencode' | 'terminal'
@@ -544,9 +580,33 @@ export async function openSessionProgrammatically(payload: {
   effort?: string
   /** Bypass kept reachable to a conversation resumed in another mode. */
   allowDangerous?: boolean
-}): Promise<unknown> {
+  /** Open the tab as the successor of a tab (PRDCT-5678): "mine" or an id. */
+  handover?: string
+}
+
+/** Where a successor starts and what its record links (PRDCT-5678): the
+ *  machine and the workspace of the tab it takes over from, nested where
+ *  that tab sat and answering its opener, never the caller of the open. */
+interface SuccessorSpawn {
+  serverId: string
+  workspaceId: string | undefined
+  under: string | undefined
+  openedBy: string | undefined
+}
+
+export async function openSessionProgrammatically(
+  payload: OpenSessionPayload,
+  successor?: SuccessorSpawn
+): Promise<unknown> {
+  if (!successor && typeof payload.handover === 'string') return openSuccessor(payload)
   const state = useSessionStore.getState()
-  const spawnedBy = payload.attachToParent === true ? payload.callerSessionId : undefined
+  // A successor is nested where the tab it takes over from sat; any other
+  // tab only when it asked to be nested under its caller.
+  const spawnedBy = successor
+    ? successor.under
+    : payload.attachToParent === true
+      ? payload.callerSessionId
+      : undefined
   const connections = useFleetStore.getState().connections
   const explicitOwner =
     payload.server === undefined
@@ -569,25 +629,34 @@ export async function openSessionProgrammatically(payload: {
     : null
 
   const callerWorkspaceId = workspaceForSpawn(undefined, payload.callerSessionId)
-  const { serverId, workspaceId } = resolveSessionTarget({
-    server: payload.server,
-    workspace: payload.workspace,
-    group: targetGroup,
-    defaultWorkspaceId: callerWorkspaceId,
-    callerServerId: payload.callerSessionId ? ownerOf(payload.callerSessionId) : undefined,
-    workspaces: allWorkspaces(useWorkspaceStore.getState()),
-    connections,
-    // Where a server tab lands when nothing names a workspace there
-    // (PRDCT-4193): beside the caller, in the server workspace paired with
-    // the caller's, else in the one holding the directory.
-    cwd: payload.cwd,
-    pairedWorkspaceIds: callerWorkspaceId
-      ? pairedServerWorkspaces(callerWorkspaceId).map((p) => p.workspaceId)
-      : []
-  })
+  const { serverId, workspaceId } =
+    successor ??
+    resolveSessionTarget({
+      server: payload.server,
+      workspace: payload.workspace,
+      group: targetGroup,
+      defaultWorkspaceId: callerWorkspaceId,
+      callerServerId: payload.callerSessionId ? ownerOf(payload.callerSessionId) : undefined,
+      workspaces: allWorkspaces(useWorkspaceStore.getState()),
+      connections,
+      // Where a server tab lands when nothing names a workspace there
+      // (PRDCT-4193): beside the caller, in the server workspace paired with
+      // the caller's, else in the one holding the directory.
+      cwd: payload.cwd,
+      pairedWorkspaceIds: callerWorkspaceId
+        ? pairedServerWorkspaces(callerWorkspaceId).map((p) => p.workspaceId)
+        : []
+    })
   if (serverId !== LOCAL_SERVER_ID) {
-    const result = await openFleetSession(serverId, workspaceId, targetGroup?.id, payload)
-    if (payload.callerSessionId) messagingParents.set(result.sessionId, payload.callerSessionId)
+    const result = await openFleetSession(
+      serverId,
+      workspaceId,
+      targetGroup?.id,
+      payload,
+      successor
+    )
+    if (payload.callerSessionId && !successor)
+      messagingParents.set(result.sessionId, payload.callerSessionId)
     return { ...result, workspaceId: workspaceId ?? null }
   }
 
@@ -689,13 +758,13 @@ export async function openSessionProgrammatically(payload: {
     // Only attached tabs persist the parent for sidebar nesting and restart.
     spawnedBy,
     // The opener, nested or not, on the record (PRDCT-4192).
-    openedBy: payload.callerSessionId
+    openedBy: successor ? successor.openedBy : payload.callerSessionId
   })
   const info = await starting.catch((err: unknown) => {
     throw new Error(startRefusalText(err))
   })
 
-  if (payload.callerSessionId) messagingParents.set(info.id, payload.callerSessionId)
+  if (payload.callerSessionId && !successor) messagingParents.set(info.id, payload.callerSessionId)
   // The tab exists from here on: every step after it is best effort, said in
   // the answer beside the tab's id, never thrown (PRDCT-4507).
   const warnings: string[] = []
@@ -717,6 +786,8 @@ export async function openSessionProgrammatically(payload: {
       dangerousMode,
       model: info.model,
       spawnedBy,
+      // A successor answers the opener of the tab it takes over from (PRDCT-5678).
+      ...(successor?.openedBy ? { openedBy: successor.openedBy } : {}),
       claudeSessionId: info.claudeSessionId ?? null,
       piSessionId: info.piSessionId ?? null,
       launchProfileId: info.launchProfileId,
@@ -756,7 +827,7 @@ export async function openSessionProgrammatically(payload: {
     await afterSpawn(warnings, 'group', () =>
       useSessionStore.getState().moveItems([info.id], targetGroup.id, 'inside')
     )
-  } else if (spawnedBy) {
+  } else if (spawnedBy && !successor) {
     // Opened nested, the tab lands right after its caller, inside the
     // caller's group when it has one, as a nesting by drag places it
     // (PRDCT-4997): at the top of the sidebar it would come out of that
@@ -800,6 +871,213 @@ export async function openSessionProgrammatically(payload: {
     { sessionId: info.id, groupId: groupOfSession(groups, info.id)?.id ?? null },
     warnings
   )
+}
+
+/**
+ * `clave_open_session` with `handover` on the window's road (PRDCT-5678): on a
+ * Mac with any Clave server connection every open comes here, so this serves
+ * a predecessor of this Mac as well as one of a connected server, as roads A
+ * and B do. The refusals first, then the tab handed over resolved as every
+ * tool resolves a tab, on its own machine only; the rule asked on its side
+ * before anything starts; its launch where the call says nothing, from what
+ * this window holds of it, and the view decided once that launch is
+ * inherited; the successor started nested where it sat and answering its
+ * opener, never linked to the caller nor named by the open; then the
+ * handover, which names it, and the rows placed. A handover that fails once
+ * the tab is open is the answer's warning, in the other roads' words.
+ */
+async function openSuccessor(payload: OpenSessionPayload): Promise<unknown> {
+  const caller = payload.callerSessionId
+  const refused = handoverOpenRefusal({
+    attachToParent: payload.attachToParent === true,
+    groupId: payload.groupId,
+    resume: payload.resumeSessionId,
+    workspace: payload.workspace
+  })
+  if (refused) throw new Error(refused)
+  const from = resolveTargetSession(ownSessionRef(payload.handover!, caller, 'handover'), caller)
+  const machine = ownerOf(from.id)
+  if (
+    payload.server !== undefined &&
+    resolveSessionTarget({
+      server: payload.server,
+      connections: useFleetStore.getState().connections,
+      workspaces: []
+    }).serverId !== machine
+  )
+    throw new Error(HANDOVER_DIFFERENT_MACHINES)
+  const preview = await handoverApi.preview(from.id)
+  const families = await launchFamiliesOf(machine)
+  // Its launch as its machine read it off the record: what it was RUNNING
+  // on, never this window's copy of what it was launched with. A server
+  // released before the preview carried it sends none: then this window's
+  // copy, said in the answer, since the permission mode and the effort are
+  // not in it.
+  const source =
+    preview.launch ??
+    handoverSource(
+      {
+        cwd: from.cwd,
+        model: from.model,
+        dangerousMode: from.dangerousMode,
+        launchProfileId: from.launchProfileId,
+        writingStyle: from.writingStyle
+      },
+      sessionMode(from)
+    )
+  const args = withOpenChat(
+    inheritedOpenArgs(payload as OpenSessionPayload & InheritableOpenArgs, source, families),
+    useLaunchSettingsStore.getState().interactionMode,
+    window.electronAPI.platform
+  )
+  // The open does not name the successor: the handover gives it its name.
+  const { name, ...open } = args
+  const opened = (await openSessionProgrammatically(open as OpenSessionPayload, {
+    serverId: machine,
+    workspaceId: preview.workspaceId ?? undefined,
+    under: preview.under ?? undefined,
+    openedBy: preview.openedBy ?? undefined
+  })) as { sessionId: string; groupId: string | null; warnings?: string[] }
+  const { warnings: openWarnings, ...answer } = opened
+  const warnings = [
+    ...(preview.launch === undefined ? [HANDOVER_LAUNCH_UNREAD] : []),
+    ...(openWarnings ?? [])
+  ]
+  let plan: HandoverPlan
+  try {
+    plan = await handoverApi.handOver(from.id, opened.sessionId, name)
+  } catch (err) {
+    warnings.push(handoverNotMade(err))
+    return withWarnings(answer, warnings)
+  }
+  followPlan(from.id, opened.sessionId, plan)
+  const groupId = (await placeHandover(from.id, opened.sessionId, plan)) ?? answer.groupId
+  const parent = parentAfter(opened.sessionId, plan, {
+    openedBy: preview.openedBy ?? undefined,
+    spawnedBy: preview.under ?? undefined
+  })
+  return withWarnings({ ...answer, groupId, handover: handoverAnswer(plan, parent) }, warnings)
+}
+
+/** Which launcher family a profile id is, among the profiles of the machine
+ *  the tab runs on: this Mac's store, or the server's own settings. */
+async function launchFamiliesOf(
+  machine: string
+): Promise<(id: string) => LauncherFamily | undefined> {
+  if (machine === LOCAL_SERVER_ID)
+    return (id) => LAUNCHER_FAMILIES.find((f) => profilesFor(f).some((p) => p.id === id))
+  const settings = await window.electronAPI.fleetLaunchSettings(machine).catch(() => null)
+  const profiles = settings
+    ? [...BUILT_IN_LAUNCH_PROFILES, ...settings.profiles.customProfiles]
+    : []
+  return (id) => profiles.find((p) => p.id === id)?.family
+}
+const LAUNCHER_FAMILIES: readonly LauncherFamily[] = [
+  'claude',
+  'antigravity',
+  'codex',
+  'pi',
+  'opencode'
+]
+
+/** This window's memory of the opens brought in line with a handover it made
+ *  (PRDCT-5678), as main's is on the other roads: each opener the plan
+ *  re-pointed (the server's event says the same a moment later), `to` taking
+ *  what `from` answers when only this memory linked them, and every tab it
+ *  remembers `from` opening answering `to`. */
+function followPlan(from: string, to: string, plan: HandoverPlan): void {
+  if (!plan.changed) return
+  for (const o of plan.openers) followOpener(o.id, o.openedBy)
+  const remembered = (id: string): string | undefined =>
+    messagingParents.get(id) ?? seededParentOf(id)
+  if (remembered(to) === from) followOpener(to, remembered(from) ?? null)
+  for (const map of [messagingParents, persistedParents])
+    for (const [child, parent] of map) if (parent === from && child !== to) map.set(child, to)
+}
+
+/** The tab "parent" reaches from `id` once the plan is written: this window's
+ *  memory, else the record's links as the plan leaves them (`base` for a tab
+ *  this window does not hold yet). */
+function parentAfter(
+  id: string,
+  plan: HandoverPlan,
+  base?: { openedBy?: string; spawnedBy?: string }
+): string | null {
+  const held = useSessionStore.getState().sessions.find((s) => s.id === id)
+  const opener = plan.openers.find((o) => o.id === id)
+  const nest = plan.nested.find((n) => n.id === id)
+  return (
+    messagingParents.get(id) ??
+    seededParentOf(id) ??
+    (opener ? opener.openedBy : (held?.openedBy ?? base?.openedBy)) ??
+    (nest ? nest.under : (held?.spawnedBy ?? base?.spawnedBy)) ??
+    null
+  )
+}
+
+/**
+ * The rows of a handover placed in this window, in road B's order, with no
+ * undo step (the person did not make this move): `to` with the tabs nested
+ * under it against `from` (`plan.placeSuccessor`), then, for a fold, the
+ * folded rows with the tabs nested under them right after `to`, the links as
+ * the plan leaves them. Best effort: a placement that fails leaves the rows
+ * where they were. Answers the group `to` sits in, once the rows are stored
+ * (`placedAndStored`).
+ */
+async function placeHandover(from: string, to: string, plan: HandoverPlan): Promise<string | null> {
+  const groupId = placeHandoverRows(from, to, plan)
+  if (plan.changed) await placedAndStored(ownerOf(to))
+  return groupId
+}
+
+/** How long a handover's answer waits for its rows to be stored. */
+const PLACEMENT_SAVE_WAIT_MS = 5_000
+
+/**
+ * The window saves its sidebar one save at a time, and an edit made while
+ * one is out waits for the answer (`sidebar-save-pipeline.ts`): the two moves
+ * of a handover leave the first one's layout on the server until the second
+ * save lands, so a read of the server's layout as the tool answered found
+ * the successor, then `(2/3)` before `(1/3)` (PRDCT-5678). The answer waits
+ * for the saves of the machine the rows belong to, bounded: a save that never
+ * answers leaves the rows where the window put them, as before.
+ */
+async function placedAndStored(owner: string): Promise<void> {
+  const saved = owner === LOCAL_SERVER_ID ? localSidebarSaved() : fleetSidebarSaved(owner)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    saved,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PLACEMENT_SAVE_WAIT_MS)
+    })
+  ]).finally(() => clearTimeout(timer))
+}
+
+function placeHandoverRows(from: string, to: string, plan: HandoverPlan): string | null {
+  // A handover already made moves no row: the rows are where it put them.
+  if (!plan.changed) return groupOfSession(useSessionStore.getState().groups, to)?.id ?? null
+  try {
+    const state = useSessionStore.getState()
+    const nested = new Map(plan.nested.map((n) => [n.id, n.under]))
+    const rows = new Set(
+      layoutRowIds({ groups: state.groups, displayOrder: getDisplayOrder(state) })
+    )
+    const links = state.sessions
+      .filter((s) => rows.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        under: nested.has(s.id) ? (nested.get(s.id) ?? null) : (s.spawnedBy ?? null)
+      }))
+    state.moveItems(successorRows(links, to, from, plan.fold), from, plan.placeSuccessor, {
+      undo: false
+    })
+    const fold = plan.fold.filter((id) => rows.has(id))
+    if (fold.length > 0)
+      useSessionStore.getState().moveItems(withNested(links, fold), to, 'after', { undo: false })
+  } catch {
+    // The handover is written; where the rows sit is left as it was.
+  }
+  return groupOfSession(useSessionStore.getState().groups, to)?.id ?? null
 }
 
 function handleMoveSession(payload: {
@@ -1360,16 +1638,34 @@ async function handleHandOver(payload: Record<string, unknown>): Promise<unknown
     throw new Error(
       'clave_hand_over must be called from inside a Clave agent tab — this request has no tab identity.'
     )
+  // The tab `sessionId` names hands over, accepts or cancels, the caller by
+  // default; « mine » as `to` is the caller too (PRDCT-5678), as on road B.
+  const ref = typeof payload.sessionId === 'string' ? payload.sessionId : 'mine'
+  const subject = resolveTargetSession(ownSessionRef(ref, caller), caller)
   const request = handOverRequest(payload)
   if (request.type !== 'offer')
     return workToolAnswer(
-      caller,
-      await window.electronAPI.sessionsChangeWork(caller, handOverChange(request))
+      subject.id,
+      await window.electronAPI.sessionsChangeWork(subject.id, handOverChange(request))
     )
-  const successor = resolveTargetSession(request.to, caller)
+  const successor = resolveTargetSession(ownSessionRef(request.to, caller, 'to'), caller)
+  // A tab that works on no wave or lane hands over at once, on the fact road
+  // B reads: its work, as this window holds it from its record.
+  if (!subject.work) {
+    if (ownerOf(successor.id) !== ownerOf(subject.id)) throw new Error(HANDOVER_DIFFERENT_MACHINES)
+    const plan = await handoverApi.handOver(subject.id, successor.id)
+    followPlan(subject.id, successor.id, plan)
+    const groupId = await placeHandover(subject.id, successor.id, plan)
+    return {
+      sessionId: subject.id,
+      to: successor.id,
+      groupId,
+      handover: handoverAnswer(plan, parentAfter(successor.id, plan))
+    }
+  }
   return workToolAnswer(
-    caller,
-    await window.electronAPI.sessionsChangeWork(caller, handOverChange(request, successor.id))
+    subject.id,
+    await window.electronAPI.sessionsChangeWork(subject.id, handOverChange(request, successor.id))
   )
 }
 

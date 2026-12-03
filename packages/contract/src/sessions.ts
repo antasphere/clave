@@ -1207,13 +1207,24 @@ export const KeepOnSessionRecord = Command.define('KeepOnSessionRecord', {
  * The rules are `work-rules.ts`'s, applied over every record the host keeps;
  * the answer is every record rewritten, the subject's first, and the windows
  * follow through `session.work_changed`, one event per record. An accepted
- * handover also renames: the successor takes its predecessor's name and the
- * predecessor becomes `<name> · gen <n>` (`takeoverRenames`), each told as
- * `session.renamed`.
+ * handover also renames: the successor takes its predecessor's name X, the
+ * predecessor becomes `(g/N) X` and the earlier holders of the role are
+ * renumbered `(k/N) X` (`takeoverRenames`, the one naming of a handover,
+ * PRDCT-5678), each told as `session.renamed`, and re-points the openers as a
+ * handover made in one call does (`handoverOpeners`), each told as
+ * `session.opener_changed`.
  */
 export const ChangeSessionWork = Command.define('ChangeSessionWork', {
   payload: Schema.Struct({ id: Schema.String, change: WorkChange }),
-  success: Schema.Struct({ changed: Schema.Array(WorkUpdate), renamed: Schema.Array(WorkRename) }),
+  success: Schema.Struct({
+    changed: Schema.Array(WorkUpdate),
+    renamed: Schema.Array(WorkRename),
+    // An older server sends none: read as none (PRDCT-5678).
+    openers: Schema.optionalWith(
+      Schema.Array(Schema.Struct({ id: Schema.String, openedBy: Schema.NullOr(Schema.String) })),
+      { default: () => [] }
+    )
+  }),
   failure: Schema.Union(SessionNotFound, WorkChangeRefused, CapabilityUnavailable)
 })
 
@@ -1241,6 +1252,89 @@ export const NestSession = Command.define('NestSession', {
     changed: Schema.Boolean
   }),
   failure: Schema.Union(SessionNotFound, NestRefused, CapabilityUnavailable)
+})
+
+// ── PRDCT-5678: a tab hands over to a successor ──
+
+/** The records refused the handover: the rule's own words
+ *  (`handover-rules.ts`), the work rules' for a role. */
+export class HandoverRefused extends Schema.TaggedError<HandoverRefused>()('HandoverRefused', {
+  id: Schema.String,
+  message: Schema.String
+}) {}
+
+/** What a handover does (`HandoverPlan` in `handover-rules.ts`): each list
+ *  only what differs from the records, in the order it is written. */
+export const HandoverPlan = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  kind: Schema.Literal('fold', 'role'),
+  name: Schema.String,
+  changed: Schema.Boolean,
+  renamed: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  nested: Schema.Array(Schema.Struct({ id: Schema.String, under: Schema.NullOr(Schema.String) })),
+  openers: Schema.Array(
+    Schema.Struct({ id: Schema.String, openedBy: Schema.NullOr(Schema.String) })
+  ),
+  work: Schema.Array(WorkUpdate),
+  fold: Schema.Array(Schema.String),
+  placeSuccessor: Schema.Literal('before', 'after')
+})
+export type HandoverPlan = typeof HandoverPlan.Type
+
+/**
+ * The tab `to` takes over from the tab `from`, in one operation: when `from`
+ * works on no wave or lane, `to` takes its name and its place, and `from`
+ * with the earlier sessions folded under it are nested under `to`, numbered
+ * `(k/N) <name>`; when `from` holds a role, the role is transferred (an
+ * offer and its accept, `work-rules.ts`) and the chain named the same way.
+ * Either way the tab that opened `from` is `to`'s "parent" from now on, and
+ * the tabs `from` opened answer `to`. `name` is the name `to` takes, else
+ * `from`'s. The rule is `handover-rules.ts`'s, applied over every record the
+ * host keeps; the answer is the plan, `changed` false when it was already
+ * made. The windows follow through `session.work_changed`,
+ * `session.renamed`, `session.nested` and `session.opener_changed`, in that
+ * order, published only when the records changed.
+ */
+export const HandOverSession = Command.define('HandOverSession', {
+  payload: Schema.Struct({
+    from: Schema.String,
+    to: Schema.String,
+    name: Schema.optional(Schema.String)
+  }),
+  success: HandoverPlan,
+  failure: Schema.Union(SessionNotFound, HandoverRefused, CapabilityUnavailable)
+})
+
+/** What a successor not opened yet will inherit from `from`: the name, the
+ *  tab it is nested under, the tab that opened `from`, and the shape the
+ *  handover will take. Refused as `HandOverSession` refuses on `from`'s side,
+ *  so a road that opens a successor refuses before it starts one. With it,
+ *  the launch `from` was running on, read off its record (PRDCT-5678): a
+ *  server released before it sends none. */
+export const HandoverLaunch = Schema.Struct({
+  cwd: Schema.String,
+  mode: Schema.String,
+  model: Schema.optional(Schema.String),
+  profile: Schema.optional(Schema.String),
+  dangerous: Schema.optional(Schema.Boolean),
+  permissionMode: Schema.optional(Schema.String),
+  allowDangerous: Schema.optional(Schema.Boolean),
+  effort: Schema.optional(Schema.String),
+  style: Schema.optional(Schema.String)
+})
+export const HandoverPreview = Schema.Struct({
+  name: Schema.String,
+  under: Schema.NullOr(Schema.String),
+  openedBy: Schema.NullOr(Schema.String),
+  workspaceId: Schema.NullOr(Schema.String),
+  kind: Schema.Literal('fold', 'role'),
+  launch: Schema.optional(HandoverLaunch)
+})
+export const PreviewHandOver = Query.define('PreviewHandOver', {
+  payload: Schema.Struct({ from: Schema.String }),
+  success: HandoverPreview,
+  failure: Schema.Union(SessionNotFound, HandoverRefused, CapabilityUnavailable)
 })
 
 // ── The mobile wave, lane B: nothing is sent twice (decision 10 of the spec,

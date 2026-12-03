@@ -479,6 +479,10 @@ interface SessionState {
   /** The server renamed the tab (a served clave_rename): the name as the
    *  record keeps it, protected from the auto-title, written back nowhere. */
   applyServedRename: (id: string, name: string) => void
+  /** PRDCT-5678: the tab a tab answers as its opener changed on its record
+   *  (a handover re-pointed it; null: it answers nobody now). The record
+   *  already holds it, nothing is written back. */
+  applyServedOpener: (id: string, openedBy: string | null) => void
   /** The server put a page on the tab's row, or took it off (a served
    *  clave_set_session_view): the record already holds it, nothing is
    *  written back; the serving session the view had before leaves the store. */
@@ -615,12 +619,17 @@ export function forgetLiveWords(id: string): void {
  *  so until a restart. The fact is kept here instead, the newest of each kind,
  *  and applied as the tab enters the store (`normalizeSession`). It is kept
  *  for the time a tab takes to join and no longer: a word about a tab that
- *  never comes here (another window's) is forgotten. */
+ *  never comes here (another window's) is forgotten.
+ *  The name a rename gave and the opener a handover re-pointed are kept the
+ *  same way (PRDCT-5678): a handover renames its successor a few
+ *  milliseconds after it started, before most windows hold it. */
 type EarlyFacts = {
   at: number
   work?: WorkAssignment | null
   under?: string | null
   projects?: TabProjects | null
+  name?: string
+  openedBy?: string | null
 }
 const EARLY_FACT_MS = 30_000
 const earlyFacts = new Map<string, EarlyFacts>()
@@ -631,7 +640,9 @@ function keepEarlyFact(id: string, fact: Omit<EarlyFacts, 'at'>): void {
   earlyFacts.set(id, { ...earlyFacts.get(id), ...fact, at: now })
 }
 
-function takeEarlyFacts(id: string): Pick<Session, 'work' | 'spawnedBy' | 'projects'> {
+function takeEarlyFacts(
+  id: string
+): Partial<Pick<Session, 'work' | 'spawnedBy' | 'projects' | 'name' | 'userRenamed' | 'openedBy'>> {
   const kept = earlyFacts.get(id)
   if (!kept) return {}
   earlyFacts.delete(id)
@@ -639,7 +650,9 @@ function takeEarlyFacts(id: string): Pick<Session, 'work' | 'spawnedBy' | 'proje
   return {
     ...('work' in kept ? { work: kept.work ?? undefined } : {}),
     ...('under' in kept ? { spawnedBy: kept.under ?? undefined } : {}),
-    ...('projects' in kept ? { projects: kept.projects ?? undefined } : {})
+    ...('projects' in kept ? { projects: kept.projects ?? undefined } : {}),
+    ...(kept.name !== undefined ? { name: kept.name, userRenamed: true } : {}),
+    ...('openedBy' in kept ? { openedBy: kept.openedBy ?? undefined } : {})
   }
 }
 
@@ -742,6 +755,13 @@ export function setSidebarBase(snapshot: SidebarLayoutSnapshot): void {
     groups: snapshot.groups,
     displayOrder: snapshot.displayOrder
   })
+}
+
+/** Resolves once every edit of this Mac's sidebar made so far is saved (or
+ *  refused) on the server (PRDCT-5678): a road that places rows answers
+ *  only once they are stored. */
+export function localSidebarSaved(): Promise<void> {
+  return savePipeline.settled()
 }
 
 /** Tests only. */
@@ -2644,11 +2664,35 @@ export const useSessionStore = create<SessionState>((set) => ({
     }),
 
   applyServedRename: (id, name) =>
-    set((state) => ({
-      sessions: state.sessions.map((s) =>
-        s.id === id ? { ...s, name: name.trim() || s.folderName, userRenamed: true } : s
-      )
-    })),
+    set((state) => {
+      if (!state.sessions.some((s) => s.id === id)) {
+        // Not in this window yet: kept for the moment it joins (PRDCT-5678),
+        // an empty name being no name to keep.
+        if (name.trim()) keepEarlyFact(id, { name: name.trim() })
+        return state
+      }
+      return {
+        sessions: state.sessions.map((s) =>
+          s.id === id ? { ...s, name: name.trim() || s.folderName, userRenamed: true } : s
+        )
+      }
+    }),
+
+  applyServedOpener: (id, openedBy) =>
+    set((state) => {
+      const session = state.sessions.find((s) => s.id === id)
+      if (!session) {
+        // Not in this window yet: kept for the moment it joins, as a rename is.
+        keepEarlyFact(id, { openedBy })
+        return state
+      }
+      if ((session.openedBy ?? null) === openedBy) return state
+      return {
+        sessions: state.sessions.map((s) =>
+          s.id === id ? { ...s, openedBy: openedBy ?? undefined } : s
+        )
+      }
+    }),
 
   applyServedPage: (id, view) =>
     set((state) => {
@@ -2843,7 +2887,11 @@ export const useSessionStore = create<SessionState>((set) => ({
     const session = useSessionStore.getState().sessions.find((s) => s.id === id)
     if (!session || session.userRenamed) return
     const next = name.trim() || session.name
-    persistSessionName(id, next, session.folderName, false)
+    // An automatic title never sends a reset (PRDCT-5678): « no name » with
+    // `userRenamed: false` is what a person's reset sends, and the record
+    // would clear a name a rename or a handover gave, which this window may
+    // not have heard of yet. The folder's name is shown, nothing is kept.
+    if (next !== session.folderName) persistSessionName(id, next, session.folderName, false)
     set((state) => ({
       sessions: state.sessions.map((s) => (s.id === id ? { ...s, name: next } : s))
     }))

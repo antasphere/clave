@@ -1,5 +1,6 @@
 import type { Session } from '../store/session-types'
 import { tabIndicators, type TabStatus } from './tab-status'
+import { numbered } from '@clave/contract/handover-names'
 
 /** Folded children have their own attention signal; never replace the parent's. */
 export function subagentAttention(descendants: readonly Session[]): {
@@ -75,7 +76,7 @@ export function subagentPresentation(
     descendants.set(rootId, children)
   }
   for (const children of descendants.values()) {
-    children.sort((a, b) => depths.get(a.id)! - depths.get(b.id)!)
+    children.sort((a, b) => depths.get(a.id)! - depths.get(b.id)! || byRank(a, b))
   }
   return { rootById, descendants }
 }
@@ -100,4 +101,17 @@ export function nestToShowFocus(
   if (!root || !drawsNest(root)) return { seen: null, open: null }
   const key = `${focusedId}\n${root}`
   return { seen: key, open: key === seen ? null : root }
+}
+
+/** Inside one depth of a nest (PRDCT-5678): the rows of a handover chain
+ *  first, by the name they number then by rank, so `(1/3) X` reads before
+ *  `(2/3) X` whatever order a restart or a person's nesting left them in;
+ *  every other row after them, in the store's order (the sort is stable). A
+ *  strict weak ordering: two rows that number nothing are equal. */
+function byRank(a: Session, b: Session): number {
+  const x = numbered(a.name)
+  const y = numbered(b.name)
+  if (!x || !y) return x ? -1 : y ? 1 : 0
+  if (x.base !== y.base) return x.base < y.base ? -1 : 1
+  return x.rank - y.rank
 }

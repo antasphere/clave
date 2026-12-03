@@ -44,12 +44,21 @@ import {
   // ── PRDCT-4997: which tab a tab is nested under ──
   NestRefused,
   NestSession,
+  // ── PRDCT-5678: a tab hands over to a successor ──
+  HandOverSession,
+  HandoverRefused,
+  PreviewHandOver,
   // ── The mobile wave, lane B: whether a client's message landed ──
   GetSessionWriteStatus
 } from '@clave/contract/sessions'
 import { WorkChangeRefused } from '@clave/contract/work'
 import { WorkChangeRefusal, WorkSessionUnknown } from '@clave/contract/work-rules'
 import { NestRefusal, NestSessionUnknown } from '@clave/contract/nest-rules'
+import {
+  HandoverRefusal,
+  HandoverSessionUnknown,
+  handoverEvents
+} from '@clave/contract/handover-rules'
 import { SessionHost, type SessionHostService } from './port'
 import { ServerEvents } from '../events'
 import { SessionWrites, sanitizeReason } from './writes'
@@ -74,6 +83,19 @@ const known = (host: SessionHostService, id: string): Effect.Effect<Session, Ses
   const session = host.get(id)
   return session ? Effect.succeed(session) : Effect.fail(new SessionNotFound({ id }))
 }
+
+/** What the host threw on a handover, as the declared failure (PRDCT-5678). */
+const handoverFailure = (
+  error: unknown,
+  from: string
+): SessionNotFound | HandoverRefused | CapabilityUnavailable =>
+  error instanceof HandoverSessionUnknown
+    ? new SessionNotFound({ id: error.id })
+    : error instanceof HandoverRefusal
+      ? new HandoverRefused({ id: from, message: error.message })
+      : error instanceof SessionNotFound || error instanceof CapabilityUnavailable
+        ? error
+        : new CapabilityUnavailable({ capability: 'sessions', message: messageOf(error) })
 
 export const sessionHandlers = [
   QueryHandler.make(ListSessions, (payload) =>
@@ -312,26 +334,39 @@ export const sessionHandlers = [
     Effect.gen(function* () {
       const host = yield* SessionHost
       yield* known(host, payload.id)
-      const session = host.rename(payload.id, payload.name)
+      const { session, chain } = host.rename(payload.id, payload.name)
       const events = yield* ServerEvents
       yield* events.publish({ _tag: 'session.renamed', id: payload.id, name: session.title })
+      // The sessions numbered under the tab's old name, renamed with it
+      // (PRDCT-5678), told after the tab's own.
+      for (const r of chain)
+        yield* events.publish({ _tag: 'session.renamed', id: r.id, name: r.name })
       return session
     })
   ),
   // ── Wave 6, lane A: the window's name and page, on the record only ──
   CommandHandler.make(KeepOnSessionRecord, (payload) =>
-    Effect.flatMap(SessionHost, (host) =>
-      Effect.try({
+    Effect.gen(function* () {
+      const host = yield* SessionHost
+      const chain = yield* Effect.try({
         try: () => {
           const { id, ...fields } = payload
-          host.keepOnRecord(id, fields)
+          return host.keepOnRecord(id, fields)
         },
         catch: (error) =>
           error instanceof CapabilityUnavailable
             ? error
             : new CapabilityUnavailable({ capability: 'sessions', message: messageOf(error) })
       })
-    )
+      // A person's rename carries the chain (PRDCT-5678): each session it
+      // renamed is told as a rename is. The tab itself is told nothing, as
+      // before: its window renamed it.
+      if (chain.length > 0) {
+        const events = yield* ServerEvents
+        for (const r of chain)
+          yield* events.publish({ _tag: 'session.renamed', id: r.id, name: r.name })
+      }
+    })
   ),
   CommandHandler.make(SetSessionPage, (payload) =>
     Effect.gen(function* () {
@@ -373,7 +408,11 @@ export const sessionHandlers = [
       // The names an accepted handover gave, told as any rename is.
       for (const rename of result.renamed)
         yield* events.publish({ _tag: 'session.renamed', id: rename.id, name: rename.name })
-      return { changed: result.changed, renamed: result.renamed }
+      // The openers an accepted handover re-pointed (PRDCT-5678), after the
+      // names, told as a handover made in one call tells them.
+      for (const o of result.openers)
+        yield* events.publish({ _tag: 'session.opener_changed', id: o.id, openedBy: o.openedBy })
+      return { changed: result.changed, renamed: result.renamed, openers: result.openers }
     })
   ),
   // ── PRDCT-4997: which tab a tab is nested under. The host applies the rule
@@ -402,6 +441,39 @@ export const sessionHandlers = [
       }
       return { id: result.id, under: result.under, changed: result.changed }
     })
+  ),
+  // ── PRDCT-5678: a tab hands over to a successor. The host applies the rule
+  // over every record it keeps and writes the plan; once it wrote everything,
+  // each fact is published in the plan's order (the work, the names, the nest
+  // links, the openers), and only when the records changed, so the same call
+  // again says nothing. A refusal is the rule's own words, and nothing is
+  // published. The not-found is about the id the rule names. ──
+  CommandHandler.make(HandOverSession, (payload) =>
+    Effect.gen(function* () {
+      const host = yield* SessionHost
+      const plan = yield* Effect.try({
+        try: () =>
+          host.handOver(
+            payload.from,
+            payload.to,
+            payload.name !== undefined ? { name: payload.name } : {}
+          ),
+        catch: (error) => handoverFailure(error, payload.from)
+      })
+      if (plan.changed) {
+        const events = yield* ServerEvents
+        for (const event of handoverEvents(plan)) yield* events.publish(event)
+      }
+      return plan
+    })
+  ),
+  QueryHandler.make(PreviewHandOver, (payload) =>
+    Effect.flatMap(SessionHost, (host) =>
+      Effect.try({
+        try: () => host.previewHandOver(payload.from),
+        catch: (error) => handoverFailure(error, payload.from)
+      })
+    )
   ),
   QueryHandler.make(ReadSessionScreen, (payload) =>
     Effect.flatMap(SessionHost, (host) =>

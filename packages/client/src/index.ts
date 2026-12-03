@@ -16,7 +16,7 @@ export {
   type ClaveApiClient
 } from './api'
 // ── Lane A ──
-export { type SessionsClient, type StartSessionInput } from './sessions'
+export { HandoverMissing, type SessionsClient, type StartSessionInput } from './sessions'
 export { type ClientsClient, type RegisterClientInput } from './clients'
 // ── Lane D: settings ──
 export { settingsClient, type SettingsClient } from './settings'

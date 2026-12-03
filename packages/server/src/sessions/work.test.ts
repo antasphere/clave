@@ -101,12 +101,18 @@ describe('a change of a session’s work', () => {
       work: offer.changed[0].work
     })
 
+    // The lead was opened by a coordinator and opened its successor
+    // (PRDCT-5678): the accept re-points the successor to the coordinator.
+    const OPENER = '33333333-3333-4333-8333-333333333333'
+    source.openers.set(LEAD, OPENER)
+    source.openers.set(NEXT, LEAD)
     const leadName = source.sessions.get(LEAD)?.title
     const accepted = await change(NEXT, { type: 'accept' })
     expect(accepted.status).toBe(200)
     const accept = (await accepted.json()) as {
       changed: Array<{ id: string; work: unknown }>
       renamed: Array<{ id: string; name: string }>
+      openers: Array<{ id: string; openedBy: string | null }>
     }
     expect(accept.changed).toEqual([
       { id: NEXT, work: expect.objectContaining({ standing: 'current', from: LEAD }) },
@@ -123,19 +129,28 @@ describe('a change of a session’s work', () => {
       id: LEAD,
       work: accept.changed[1].work
     })
-    // The accepted handover's names (Valentin, 6 November 2026): the
+    // The accepted handover's names (Valentin, 6 November 2026; numbered as a
+    // fold numbers them since PRDCT-5678): the
     // predecessor first, so two open tabs never share one name, then the
     // successor taking the predecessor's own.
     expect(accept.renamed).toEqual([
-      { id: LEAD, name: `${leadName} · gen 1` },
+      { id: LEAD, name: `(1/2) ${leadName}` },
       { id: NEXT, name: leadName }
     ])
     expect(await eventOf(peer)).toEqual({
       _tag: 'session.renamed',
       id: LEAD,
-      name: `${leadName} · gen 1`
+      name: `(1/2) ${leadName}`
     })
     expect(await eventOf(peer)).toEqual({ _tag: 'session.renamed', id: NEXT, name: leadName })
+    // Then the openers, as a handover made in one call tells them.
+    expect(accept.openers).toEqual([{ id: NEXT, openedBy: OPENER }])
+    expect(await eventOf(peer)).toEqual({
+      _tag: 'session.opener_changed',
+      id: NEXT,
+      openedBy: OPENER
+    })
+    expect(source.openers.get(NEXT)).toBe(OPENER)
     expect(source.works.get(LEAD)?.standing).toBe('superseded')
     expect(source.works.get(NEXT)?.standing).toBe('current')
     expect(await peer.silence()).toBe(true)
