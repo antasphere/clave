@@ -3,6 +3,8 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { LauncherFamily } from './agent-launch'
 import {
+  HAND_OVER_DESCRIPTION,
+  HANDOVER_ARG_DESCRIPTION,
   HANDOVER_SERVER_TOO_OLD,
   HANDOVER_TAB_GONE,
   HANDOVER_WITH_ATTACH,
@@ -360,6 +362,20 @@ describe('the handover that was not made, in one wording on the three roads', ()
     }
     expect(handoverNotMade(new Error('The session keeps no record'))).toBe(
       'The tab is open but the handover was not made: The session keeps no record. Make it with clave_hand_over.'
+    )
+  })
+})
+
+describe('the words of the handover', () => {
+  it('the open says what happens to a role, and clave_hand_over that a role is only offered', () => {
+    expect(HANDOVER_ARG_DESCRIPTION).toContain(
+      'For a tab that leads a wave or a lane, the role is handed over instead, offered and accepted in this one call: the new tab becomes the lead, the old one is renamed (k/N) <name>, nothing is nested.'
+    )
+    expect(HANDOVER_ARG_DESCRIPTION).toContain(
+      'Not with attachToParent: true, groupId, workspace or resume.'
+    )
+    expect(HAND_OVER_DESCRIPTION).toContain(
+      'A tab that holds a role in a wave or lane offers it: the successor shows as taking over and the holder keeps the role until the successor passes accept: true'
     )
   })
 })
