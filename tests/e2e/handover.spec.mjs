@@ -24,6 +24,20 @@
  *    counting two, the two numbered tabs inside it (their order inside the
  *    nest is not read here). A tab of the server that carries no workspace
  *    hands over the same way once the server has one.
+ * 4. The window's road, a Mac with a Clave server connected: the fold of a
+ *    Mac tab, a server tab handed over from the desktop twice (the server's
+ *    stored layout then lists the newest, (1/3), (2/3)), clave_hand_over
+ *    between server tabs, a role offered and accepted, two machines refused.
+ * 5. The Mac's served tools again, in whichever server mode the run names
+ *    (in-process, or separate as the packaged app runs): "parent" after a
+ *    handover a direct call to the app's server made (to the successor; the
+ *    no-live-parent refusal when the handover leaves nobody to answer), a
+ *    successor renamed then handed over to again (the earlier session
+ *    follows the new name, the repeat changes nothing), and a rename in the
+ *    middle of a chain (one numbering under the new name).
+ *
+ * After every two handovers the server's own stored layout is read as well
+ * as the window's: the newest, then (1/3), then (2/3).
  *
  * Fails if: a tool or the argument is unlisted, a name, a nest link, an
  * opener or a place is not written (or not shown), the successor lands
@@ -51,6 +65,9 @@ import {
   mcpEndpoint,
   mcpRoads,
   serverDataDirOf,
+  serverEndpoint,
+  identityOf,
+  windowLayout,
   recordsRootOf,
   spawnAgentTabIn,
   killLeakedE2eTmux
@@ -268,6 +285,13 @@ export async function run(t) {
         Object.fromEntries(
           (toolPayload(await o.call('clave_list', {}))?.sessions ?? []).map((s) => [s.id, s])
         )
+      /** clave_list once it lists these tabs: it joins a tab a moment after
+       *  its open answers (on a separate server, up to two seconds). */
+      const listedWith = async (ids) =>
+        (await until(async () => {
+          const l = await listed()
+          return ids.every((id) => l[id]) ? l : null
+        })) ?? (await listed())
       const tabCount = async () => ((await callMcp(app, 'list', {}))?.sessions ?? []).length
       const storeOrder = () =>
         win.evaluate(() => {
@@ -280,6 +304,25 @@ export async function run(t) {
       const consecutive = (order, ids) => {
         const at = order.indexOf(ids[0])
         return at >= 0 && ids.every((id, i) => order[at + i] === id)
+      }
+      /** The window's layout as it is stored, not as the window draws it: the
+       *  app's server's, when the server holds the windows' layouts (the
+       *  in-process server is handed main's instance); else main's own copy
+       *  on disk, since a server running on its own keeps no layout of the
+       *  Mac's windows (src/main/sidebar-layouts.ts). */
+      const storedRows = async () => {
+        const rows = await layoutRowsOn(serverEndpoint(DIR))
+        if (rows.length) return { from: 'server', rows }
+        const key = (await identityOf(win))?.windowKey
+        const file = key ? windowLayout(DIR, key) : null
+        const layout = file?.layout ?? file ?? {}
+        const groups = new Map((layout.groups ?? []).map((g) => [g.id, g]))
+        return {
+          from: 'file',
+          rows: (layout.displayOrder ?? []).flatMap((id) =>
+            groups.has(id) ? [id, ...(groups.get(id).sessionIds ?? [])] : [id]
+          )
+        }
       }
 
       const { groupId } = await ok(o, 'clave_create_group', { name: 'Wave · Billing' })
@@ -315,6 +358,16 @@ export async function run(t) {
       }
 
       // ── The fold ──
+      // The window's list joins a tab a moment after its open answers (on a
+      // separate server, up to two seconds): count once it holds them all.
+      {
+        const known = [O, notes, X, verifier, helper, sibling, worker]
+        const held = await until(async () => {
+          const ids = ((await callMcp(app, 'list', {}))?.sessions ?? []).map((s) => s.id)
+          return known.every((id) => ids.includes(id)) ? true : null
+        })
+        t.check('the window’s list holds every tab opened so far', held === true, known)
+      }
       const before = await tabCount()
       const opened = await ok(x, 'clave_open_session', { handover: 'mine' })
       const S = opened?.sessionId
@@ -532,7 +585,14 @@ export async function run(t) {
       const s = await agentOf(S)
       const next = await ok(s, 'clave_open_session', { handover: 'mine' })
       const S2 = next?.sessionId
+      // The stored layout as the call answers (acceptance C-2).
+      const storedAtAnswer = await storedRows()
       {
+        t.check(
+          'the stored layout as the second handover answers: the newest, then (1/3), then (2/3)',
+          consecutive(storedAtAnswer.rows, [S2, X, S]),
+          { want: [S2, X, S], ...storedAtAnswer }
+        )
         eq(
           'the second handover renumbers the chain',
           next?.handover?.renamed,
@@ -581,6 +641,20 @@ export async function run(t) {
           }
         )
         await shot(win, 'part1-after-second-handover')
+        // The stored layout keeps the same order, read from where it is
+        // kept, not from the window (acceptance C-2).
+        {
+          let read = null
+          const stored = await until(async () => {
+            read = await storedRows()
+            return consecutive(read.rows, [S2, X, S]) ? true : null
+          })
+          t.check(
+            'the stored layout after two handovers: the newest, then (1/3), then (2/3)',
+            stored === true,
+            { want: [S2, X, S], ...read }
+          )
+        }
       }
 
       const openAgent = async (mcp, name) =>
@@ -634,7 +708,7 @@ export async function run(t) {
           { got: toolPayload(first) ?? errorText(first) }
         )
         {
-          const l = await listed()
+          const l = await listedWith([P, Q])
           eq(
             'exactly as if the predecessor had called it',
             [l[Q]?.name, l[P]?.name, l[P]?.nestedUnder, l[Q]?.parentId],
@@ -671,7 +745,7 @@ export async function run(t) {
         eq('a handover to a tab that has a helper of its own', done?.handover?.changed, true, {
           got: done
         })
-        const l = await listed()
+        const l = await listedWith([H, P, T])
         eq(
           'its helper is still under it, the tab it took over from beside the helper',
           [l[H]?.nestedUnder ?? null, l[P]?.nestedUnder ?? null],
@@ -2117,6 +2191,57 @@ export async function run(t) {
           sl[K]?.parentId ?? null,
           raw(YS ?? '')
         )
+
+        // A second handover of the same chain from the desktop: the SERVER's
+        // stored layout, read from the server, lists the newest, then (1/3),
+        // then (2/3) (acceptance C-2: it stored (2/3) before (1/3)).
+        const again = await o.call('clave_open_session', { handover: YS, prompt: 'take over' })
+        const YS2 = toolPayload(again)?.sessionId ?? null
+        // Read as the call answers, as the acceptance pass read it.
+        const atAnswer = await groupOrderOn(server, exports)
+        t.check(
+          'from the desktop: the successor hands over in its turn, on the server',
+          !toolErrored(again) &&
+            typeof YS2 === 'string' &&
+            YS2.startsWith(owned('session', owner.id, '')),
+          { got: toolPayload(again) ?? errorText(again) }
+        )
+        eq(
+          'from the desktop, after the second handover: the server’s records name the chain',
+          [
+            serverRecord(YS2 ?? '')?.displayName,
+            serverRecord(key(Y))?.displayName,
+            serverRecord(YS)?.displayName
+          ],
+          ['Lane · Exports', '(1/3) Lane · Exports', '(2/3) Lane · Exports']
+        )
+        {
+          const want = [before2, raw(YS2 ?? ''), Y, raw(YS), after2]
+          eq(
+            'from the desktop, as the second handover answers: the server’s stored layout lists the newest, then (1/3), then (2/3)',
+            atAnswer,
+            want,
+            {
+              want,
+              got: atAnswer,
+              names: atAnswer.map((id) => recordIn(server.dataDir, id)?.displayName ?? id)
+            }
+          )
+          let order = []
+          const stored = await until(async () => {
+            order = await groupOrderOn(server, exports)
+            return JSON.stringify(order) === JSON.stringify(want) ? true : null
+          })
+          t.check(
+            'from the desktop, after the second handover: the server’s stored layout lists the newest, then (1/3), then (2/3)',
+            stored === true,
+            {
+              want,
+              got: order,
+              names: order.map((id) => recordIn(server.dataDir, id)?.displayName ?? id)
+            }
+          )
+        }
       }
 
       // ── clave_hand_over between two tabs of the server, from a Mac tab ──
@@ -2245,6 +2370,254 @@ export async function run(t) {
       }
     } finally {
       await world.close()
+    }
+  }
+
+  // ── 5. The Mac's served tools, in every server mode: a handover another
+  // caller made, and a successor renamed ──
+  {
+    const DIR5 = userDataDir('handover-findings')
+    const ROOT5 = fixturePath('handover-findings-root')
+    rmSync(DIR5, { recursive: true, force: true })
+    rmSync(ROOT5, { recursive: true, force: true })
+    mkdirSync(ROOT5, { recursive: true })
+    const env = writeRecordingCli(ROOT5)
+    const WS5 = {
+      id: 'handover-findings',
+      name: 'Handover findings',
+      rootDir: ROOT5,
+      profileFile: null,
+      createdAt: 1
+    }
+    seedWorkspaces(DIR5, { workspaces: [WS5], activeWorkspaceId: WS5.id, fresh: true })
+    seedTrustedRoots(DIR5, [ROOT5])
+    killLeakedE2eTmux()
+    const { app, win } = await launchApp(DIR5, { env })
+    try {
+      const agent = await spawnAgentTabIn(app, win, serverDataDirOf(DIR5))
+      t.check('findings: an agent tab holds its MCP token', !!agent?.token, agent)
+      const o = mcpClient(mcpEndpoint(DIR5), agent.token)
+      await o.init()
+      const tokenOf = (id) => {
+        const file = path.join(serverDataDirOf(DIR5), 'mcp-configs', `${id}.json`)
+        if (!existsSync(file)) return null
+        return (
+          JSON.parse(
+            readFileSync(file, 'utf-8')
+          ).mcpServers?.clave?.headers?.Authorization?.replace(/^Bearer /, '') ?? null
+        )
+      }
+      const agentOf = async (id) => {
+        const token = await until(() => tokenOf(id))
+        if (!token) throw new Error(`no MCP token for ${id}`)
+        const client = mcpClient(mcpEndpoint(DIR5), token)
+        await client.init()
+        return client
+      }
+      const ok = async (mcp, tool, args) => {
+        const rpc = await mcp.call(tool, args)
+        if (toolErrored(rpc)) throw new Error(`${tool} ${JSON.stringify(args)}: ${errorText(rpc)}`)
+        return toolPayload(rpc)
+      }
+      const record = (id) => recordIn(recordsRootOf(DIR5), id)
+      const listedBy = async (mcp) =>
+        Object.fromEntries(
+          (toolPayload(await mcp.call('clave_list', {}))?.sessions ?? []).map((s) => [s.id, s])
+        )
+      const openAgent = async (mcp, name) =>
+        (
+          await ok(mcp, 'clave_open_session', {
+            cwd: ROOT5,
+            mode: 'claude',
+            profile: 'builtin-claude',
+            name
+          })
+        ).sessionId
+      /** A direct call to the app's own server, wherever it runs: no tool of
+       *  main is on the way, as for the window's road, a lane entry's menu or
+       *  any other client of the server. */
+      const handOverOnServer = async (from, to) => {
+        const disc = serverEndpoint(DIR5)
+        const res = await fetch(`${disc.url}/sessions/hand-over`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${disc.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ from, to }),
+          signal: AbortSignal.timeout(15_000)
+        })
+        const text = await res.text()
+        let body = null
+        try {
+          body = text ? JSON.parse(text) : null
+        } catch {
+          body = { raw: text }
+        }
+        return { status: res.status, body }
+      }
+      const nestedName = (parent, id) =>
+        shownName(win, `[data-sidebar-nested-root="${parent}"][data-sidebar-item-id="${id}"]`)
+      const nestShown = async (parent, count) => {
+        const shown = await until(async () =>
+          (await toggleOf(win, parent))?.count === count ? true : null
+        )
+        await setNestOpen(win, parent, true)
+        await win.waitForTimeout(400)
+        return shown === true
+      }
+
+      // B1: "parent" after a handover another caller made. O opens A, A
+      // opens K, O opens B; the server hands A over to B.
+      {
+        const A = await openAgent(o, 'Lane · Statements')
+        const a = await agentOf(A)
+        const K = await openAgent(a, 'Statements · probe')
+        const k = await agentOf(K)
+        const B = await openAgent(o, 'Statements · next')
+        const made = await handOverOnServer(A, B)
+        eq(
+          'a direct call to the app’s server hands a tab over to another',
+          [made.status, made.body?.changed ?? null],
+          [200, true],
+          { got: made }
+        )
+        // The records say it first; the tool then reads them.
+        const said = await until(async () => ((await listedBy(k))[K]?.parentId === B ? true : null))
+        t.check(
+          'after a handover another caller made: clave_list gives the tab the predecessor opened the successor as parent',
+          said === true,
+          { got: (await listedBy(k))[K]?.parentId ?? null, A, B }
+        )
+        const sent = await k.call('clave_send_to_session', {
+          sessionId: 'parent',
+          message: 'parent after a direct call'
+        })
+        eq(
+          'after a handover another caller made: "parent" from a tab the predecessor opened is delivered to the successor',
+          [toolErrored(sent), toolPayload(sent)?.sessionId ?? null],
+          [false, B],
+          { got: toolPayload(sent) ?? errorText(sent), predecessor: A }
+        )
+      }
+
+      // B1, the cleared case: R, a tab nobody opened, opens T; the server
+      // hands R over to T, so T answers nobody.
+      {
+        const state = JSON.parse(readFileSync(path.join(DIR5, 'mcp-server.json'), 'utf8'))
+        const shared = mcpClient(mcpEndpoint(DIR5), state.token)
+        await shared.init()
+        const R = await openAgent(shared, 'Lane · Reconciliation')
+        eq('a tab the person opened has no opener', record(R)?.openedBy ?? null, null)
+        const r = await agentOf(R)
+        const T = await openAgent(r, 'Reconciliation · next')
+        const tt = await agentOf(T)
+        const made = await handOverOnServer(R, T)
+        eq(
+          'a direct call to the app’s server hands the tab over to the one it opened',
+          [made.status, made.body?.changed ?? null],
+          [200, true],
+          { got: made }
+        )
+        const cleared = await until(async () =>
+          ((await listedBy(tt))[T]?.parentId ?? null) === null ? true : null
+        )
+        t.check(
+          'when the handover leaves nobody to answer: clave_list gives the successor no parent',
+          cleared === true,
+          { got: (await listedBy(tt))[T]?.parentId ?? null }
+        )
+        const sent = await tt.call('clave_send_to_session', {
+          sessionId: 'parent',
+          message: 'parent with nobody left'
+        })
+        t.check(
+          'when the handover leaves nobody to answer: "parent" is the no-live-parent refusal, not a delivery to the tab it took over from',
+          toolErrored(sent) && errorText(sent).includes('This session has no live parent'),
+          { got: toolPayload(sent) ?? errorText(sent), predecessor: R }
+        )
+      }
+
+      // N1: a repeat after the successor was renamed.
+      {
+        const BASE = 'Lane · Payroll'
+        const RENAMED = 'Payroll · renamed by hand'
+        const C = await openAgent(o, BASE)
+        const D = await openAgent(o, 'Payroll · next')
+        const first = await ok(o, 'clave_hand_over', { sessionId: C, to: D })
+        eq('C hands over to D', first?.handover?.changed, true, { got: first })
+        await ok(o, 'clave_rename', { target: 'session', id: D, name: RENAMED })
+        const followed = await until(() =>
+          record(C)?.displayName === `(1/2) ${RENAMED}` ? true : null
+        )
+        t.check(
+          'a successor renamed: the tab it took over from reads (1/2) <new name> on its record at once',
+          followed === true,
+          { C: record(C)?.displayName ?? null, D: record(D)?.displayName ?? null }
+        )
+        const nest = await nestShown(D, 1)
+        const shown = await until(async () =>
+          (await nestedName(D, C)) === `(1/2) ${RENAMED}` ? true : null
+        )
+        t.check('and in the sidebar, inside the successor’s nest', nest && shown === true, {
+          nest,
+          shown: await nestedName(D, C),
+          successor: await shownName(win, ownRowSel(D))
+        })
+        const again = await o.call('clave_hand_over', { sessionId: C, to: D })
+        eq(
+          'the same handover again, after the rename: changed: false, nothing renamed',
+          [
+            toolPayload(again)?.handover?.changed ?? null,
+            toolPayload(again)?.handover?.renamed ?? null
+          ],
+          [false, []],
+          { got: toolPayload(again) ?? errorText(again) }
+        )
+        await win.waitForTimeout(300)
+        const l = await listedBy(o)
+        eq(
+          'and both names stay',
+          [record(C)?.displayName, record(D)?.displayName, l[C]?.name, l[D]?.name],
+          [`(1/2) ${RENAMED}`, RENAMED, `(1/2) ${RENAMED}`, RENAMED]
+        )
+      }
+
+      // N2: a rename in the middle of a chain. E hands over to F, F is
+      // renamed, F hands over to G.
+      {
+        const RENAMED = 'Tax filings · renamed by hand'
+        const E = await openAgent(o, 'Lane · Tax filings')
+        const F = await openAgent(o, 'Tax filings · next')
+        const G = await openAgent(o, 'Tax filings · third')
+        await ok(o, 'clave_hand_over', { sessionId: E, to: F })
+        await ok(o, 'clave_rename', { target: 'session', id: F, name: RENAMED })
+        const second = await ok(o, 'clave_hand_over', { sessionId: F, to: G })
+        eq('F hands over to G', second?.handover?.changed, true, { got: second })
+        const want = [RENAMED, `(1/3) ${RENAMED}`, `(2/3) ${RENAMED}`]
+        eq(
+          'a rename in the middle of a chain: G bears the new name, the rows under it read (1/3) and (2/3) of it, on the records',
+          [G, E, F].map((id) => record(id)?.displayName ?? null),
+          want
+        )
+        const l = await listedBy(o)
+        eq(
+          'both earlier sessions are nested under G',
+          [l[E]?.nestedUnder ?? null, l[F]?.nestedUnder ?? null],
+          [G, G]
+        )
+        const nest = await nestShown(G, 2)
+        const rows = await nestRows(win, G)
+        const order = rows.filter((id) => id === E || id === F)
+        const shown = [await shownName(win, ownRowSel(G))]
+        for (const id of order) shown.push(await nestedName(G, id))
+        eq(
+          'and in the sidebar: G bears the new name, its nest shows (1/3) then (2/3) of it',
+          { nest, order, shown },
+          { nest: true, order: [E, F], shown: want },
+          { got: { nest, order, shown }, rows, toggle: await toggleOf(win, G) }
+        )
+      }
+    } finally {
+      await app.close().catch(() => {})
+      killLeakedE2eTmux()
     }
   }
 }
