@@ -12,6 +12,7 @@ import {
 } from '../../../src/shared/session-model'
 import {
   Attachments,
+  ChangeSessionWork,
   ClientMessageId,
   RestartSession,
   RestartRequestId,
@@ -730,6 +731,23 @@ describe('a handover on the wire (PRDCT-5678)', () => {
         )
       )
     ).toEqual({ name: 'Lane', under: b, openedBy: null, workspaceId: null, kind: 'fold' })
+  })
+  it('reads the openers of a change of work, none from a server that sends none', () => {
+    const success = Schema.decodeUnknownSync(ChangeSessionWork.success)
+    expect(success({ changed: [], renamed: [] })).toEqual({
+      changed: [],
+      renamed: [],
+      openers: []
+    })
+    const openers = [
+      { id: a, openedBy: b },
+      { id: b, openedBy: null }
+    ]
+    expect(success({ changed: [], renamed: [], openers })).toEqual({
+      changed: [],
+      renamed: [],
+      openers
+    })
   })
 })
 

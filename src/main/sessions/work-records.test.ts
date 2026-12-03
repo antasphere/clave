@@ -230,6 +230,29 @@ describe('the host’s change of work (ChangeSessionWork)', () => {
     })
   })
 
+  it('re-points the openers on accept as a handover in one call does, kept by a restart (PRDCT-5678)', async () => {
+    const opener = await spawn()
+    const holder = await spawn({ openedBy: opener })
+    const successor = await spawn({ openedBy: holder })
+    const helper = await spawn({ openedBy: holder })
+    host.changeWork(holder, assignLead)
+    expect(host.changeWork(holder, { type: 'offer', to: successor }).openers).toEqual([])
+    expect(readRecord(successor).openedBy).toBe(holder)
+    const { openers } = host.changeWork(successor, { type: 'accept' })
+    expect(openers).toEqual([
+      { id: successor, openedBy: opener },
+      { id: helper, openedBy: successor }
+    ])
+    expect(readRecord(successor).openedBy).toBe(opener)
+    expect(readRecord(helper).openedBy).toBe(successor)
+    expect(readRecord(holder).openedBy).toBe(opener)
+    // A restart of either keeps the new opener.
+    await restartSession(successor, {})
+    await restartSession(helper, {})
+    expect(readRecord(successor).openedBy).toBe(opener)
+    expect(readRecord(helper).openedBy).toBe(successor)
+  })
+
   it('renumbers the first predecessor at a second handover (PRDCT-5678)', async () => {
     const holder = await spawn()
     const second = await spawn()

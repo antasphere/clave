@@ -202,11 +202,14 @@ function isAbove(byId: Map<string, HandoverRecord>, to: string, from: HandoverRe
 
 /** Openers, both shapes (point 4): `to` answers `from`'s opener, unless that
  *  opener is `to` itself, and every tab `from` opened answers `to`. */
-function openersOf(
+export function handoverOpeners(
   all: ReadonlyArray<HandoverRecord>,
-  from: HandoverRecord,
-  to: HandoverRecord
+  fromId: string,
+  toId: string
 ): { id: string; openedBy: string | null }[] {
+  const from = all.find((r) => r.id === fromId)
+  const to = all.find((r) => r.id === toId)
+  if (!from || !to) return []
   const out: { id: string; openedBy: string | null }[] = []
   if (from.openedBy !== to.id && !same(to.openedBy, from.openedBy))
     out.push({ id: to.id, openedBy: from.openedBy ?? null })
@@ -331,7 +334,7 @@ function foldPlan(
   for (const r of others) nest(r, to.id)
   nest(from, to.id)
 
-  const openers = openersOf(all, from, to)
+  const openers = handoverOpeners(all, from.id, to.id)
   return {
     from: from.id,
     to: to.id,
@@ -444,7 +447,7 @@ function rolePlan(
     changed: true,
     renamed,
     nested: [],
-    openers: openersOf(all, from, to),
+    openers: handoverOpeners(all, from.id, to.id),
     work,
     fold: [],
     placeSuccessor: 'after'

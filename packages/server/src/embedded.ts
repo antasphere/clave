@@ -24,7 +24,7 @@ import { CLOSE_SERVER_STOPPING } from '@clave/contract/push'
 import { ServerEvents } from './events'
 // ── The mobile wave, lane B: the server's own history of writes ──
 import { SessionWrites, type HandedBack } from './sessions/writes'
-import type { ServerPorts } from './ports'
+import type { ServerPorts, Unsubscribe } from './ports'
 import type { PushHub } from './push/hub'
 import { PushHubService } from './push/route'
 import { ServerLive } from './runtime'
@@ -76,6 +76,9 @@ export interface EmbeddedServer {
   readonly serverId: string
   /** Tell every attached client something happened. */
   readonly publish: (event: ServerEvent) => Promise<void>
+  /** Hear every event the server publishes, whoever published it, in its
+   *  order (PRDCT-5678): what the process's own memory of the opens follows. */
+  readonly subscribe: (listener: (event: ServerEvent) => void) => Unsubscribe
   /** How many push peers are attached and welcomed right now. */
   readonly connections: () => number
   /** Stop, in the order `stopEmbedded` says; idempotent, the same report twice. */
@@ -132,6 +135,7 @@ export async function startEmbedded(options: EmbeddedOptions): Promise<EmbeddedS
       token,
       serverId,
       publish: (event) => Effect.runPromise(events.publish(event)).then(() => undefined),
+      subscribe: (listener) => events.subscribe((envelope) => listener(envelope.event)),
       connections: () => hub.connections,
       // ── The mobile wave, lane B ──
       writes: {

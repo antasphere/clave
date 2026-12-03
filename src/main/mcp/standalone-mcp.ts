@@ -216,6 +216,13 @@ interface OpenArgs {
  *  listener lives. The record's `openedBy` (PRDCT-4192) is what survives a
  *  restart of this server; this map is the word before the record is read. */
 type Parents = Map<string, string>
+/** A tab's opener in that memory follows the server's word (PRDCT-5678,
+ *  `session.opener_changed`): set to the new opener, forgotten when it answers
+ *  nobody now, whoever made the handover. */
+function followOpenerIn(parents: Parents, id: string, openedBy: string | null): void {
+  if (openedBy && openedBy !== id) parents.set(id, openedBy)
+  else parents.delete(id)
+}
 /** The size a session with no pane starts at, as the desktop's hidden spawns. */
 const HIDDEN_COLS = 120
 const HIDDEN_ROWS = 30
@@ -392,18 +399,20 @@ function buildServer(
    * What follows a handover the host wrote: the windows told what the
    * server's `HandOverSession` would tell them, in its order (these tools call
    * the host past the bus); this listener's memory of the openers brought in
-   * line with the records (each opener the plan re-pointed, and every tab it
-   * remembers `from` opening now answers `to`); then the rows placed, `to`'s
-   * against `from`'s and, for a fold, the folded rows with the tabs nested
-   * under them right after `to`. The place is best effort, as after an open:
+   * line with the records through `followOpenerIn` (each opener the plan
+   * re-pointed, `to` itself when only this memory linked it to `from`, and
+   * every tab it remembers `from` opening now answers `to`); then the rows
+   * placed, `to`'s against `from`'s and, for a fold, the folded rows with the
+   * tabs nested under them right after `to`. The place is best effort, as after an open:
    * the handover is the tool's work. Answers the group `to` sits in.
    */
   const afterHandOver = (from: string, to: string, plan: HandoverPlan): string | null => {
     if (plan.changed) {
       for (const event of handoverEvents(plan)) options.publish?.(event)
-      for (const o of plan.openers)
-        if (o.openedBy) parents.set(o.id, o.openedBy)
-        else parents.delete(o.id)
+      for (const o of plan.openers) followOpenerIn(parents, o.id, o.openedBy)
+      // A link the record never carried, `to` answering `from` in this memory
+      // alone: `to` takes what `from` answers, or nobody.
+      if (parents.get(to) === from) followOpenerIn(parents, to, parents.get(from) ?? null)
       for (const [child, parent] of parents)
         if (parent === from && child !== to) parents.set(child, to)
     }
@@ -424,6 +433,9 @@ function buildServer(
       options.publish?.({ _tag: 'session.work_changed', id: u.id, work: u.work })
     for (const r of result.renamed)
       options.publish?.({ _tag: 'session.renamed', id: r.id, name: r.name })
+    // The openers an accepted handover re-pointed (PRDCT-5678).
+    for (const o of result.openers)
+      options.publish?.({ _tag: 'session.opener_changed', id: o.id, openedBy: o.openedBy })
     return result
   }
   /** This server, as the shared resolver reads it (`session-targets.ts`):
@@ -1600,6 +1612,9 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
 export async function startStandaloneMcp(options: StandaloneMcpOptions): Promise<{
   readonly url: string
   readonly close: () => Promise<void>
+  /** The server said a tab's opener changed (PRDCT-5678): the memory "parent"
+   *  reads first follows it, whoever made the handover. */
+  readonly followOpener: (id: string, openedBy: string | null) => void
 }> {
   const sockets = new Set<Socket>()
   const active = new Set<McpServer>()
@@ -1663,6 +1678,7 @@ export async function startStandaloneMcp(options: StandaloneMcpOptions): Promise
   let closing: Promise<void> | undefined
   return {
     url: `http://127.0.0.1:${address.port}/mcp`,
+    followOpener: (id, openedBy) => followOpenerIn(parents, id, openedBy),
     close: () =>
       (closing ??= (async () => {
         const closed = new Promise<void>((resolve) => node.close(() => resolve()))

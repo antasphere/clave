@@ -52,6 +52,13 @@ export async function handOver(
   for (const o of plan.openers)
     if (o.openedBy) ctx.shell.setParent(o.id, o.openedBy)
     else ctx.shell.forgetParent(o.id)
+  // A link the record never carried, `to` answering `from` in main's memory
+  // alone: `to` takes what `from` answers there, or nobody.
+  if (ctx.shell.parentOf(to) === from) {
+    const above = ctx.shell.parentOf(from)
+    if (above) ctx.shell.setParent(to, above)
+    else ctx.shell.forgetParent(to)
+  }
   for (const child of ctx.shell.childrenOf(from)) if (child !== to) ctx.shell.setParent(child, to)
   return plan
 }

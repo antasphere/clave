@@ -24,6 +24,29 @@ afterEach(async () => {
   await server.stop()
 })
 
+describe('the process hears the server’s own events (PRDCT-5678)', () => {
+  it('tells a subscriber each event, whoever published it, until it unsubscribes', async () => {
+    const heard: unknown[] = []
+    const off = server.subscribe((event) => heard.push(event))
+    await server.publish({ _tag: 'session.opener_changed', id: 's1', openedBy: 's2' })
+    const response = await post(`${server.url}/sessions/work`, server.token, {
+      id: 's1',
+      change: {
+        type: 'assign',
+        work: { unit: 'lane-a', kind: 'lane', label: 'Lane A', role: 'lead' }
+      }
+    })
+    expect(response.status).toBe(200)
+    expect(heard).toEqual([
+      { _tag: 'session.opener_changed', id: 's1', openedBy: 's2' },
+      expect.objectContaining({ _tag: 'session.work_changed', id: 's1' })
+    ])
+    off()
+    await server.publish({ _tag: 'session.opener_changed', id: 's1', openedBy: null })
+    expect(heard).toHaveLength(2)
+  })
+})
+
 describe('the HTTP API behind the token', () => {
   it('listens on loopback with a fresh token', () => {
     expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)

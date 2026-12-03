@@ -906,7 +906,15 @@ async function runCommand(command: string, payload: unknown, caller?: string): P
       // A window-owned fleet launch keeps a messaging link in the renderer.
       // Local read/send tools still run on the server, so retain the same
       // authenticated relationship there independently of sidebar nesting.
-      if (command === 'openSession' && callerSessionId && result && typeof result === 'object') {
+      // A successor's parent is the tab its predecessor answered, which the
+      // handover writes (PRDCT-5678): the caller is never written over it.
+      if (
+        command === 'openSession' &&
+        typeof p.handover !== 'string' &&
+        callerSessionId &&
+        result &&
+        typeof result === 'object'
+      ) {
         const childId = (result as { sessionId?: unknown }).sessionId
         if (typeof childId === 'string') setParent(childId, callerSessionId)
       }

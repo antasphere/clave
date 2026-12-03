@@ -2147,6 +2147,11 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
             renamed: result.renamed.map((rename) => ({
               id: key(owner, rename.id),
               name: rename.name
+            })),
+            // The openers an accepted handover re-pointed, keyed by the owner.
+            openers: result.openers.map((o) => ({
+              id: key(owner, o.id),
+              openedBy: o.openedBy === null ? null : key(owner, o.openedBy)
             }))
           }
         }

@@ -29,12 +29,14 @@ import type {
 import type { SessionInput } from '../../shared/session-model'
 import {
   applyWorkChange,
+  takeoverOf,
   takeoverRenames,
   WorkChangeRefusal,
   type WorkAssignment
 } from '@clave/contract/work-rules'
 import { applyNest, NestRefusal, type NestRecord } from '@clave/contract/nest-rules'
 import {
+  handoverOpeners,
   handoverPlan,
   handoverPreview,
   HandoverRefusal,
@@ -408,7 +410,14 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
         new Set(manager.list().map((s) => s.title))
       )
       for (const r of renamed) ptyManager.setSessionDisplayName(r.id, r.name, true)
-      return { changed: updates, renamed }
+      // The openers follow the accepted handover as they follow a handover
+      // made in one call (PRDCT-5678, `handoverOpeners`): the successor
+      // answers the predecessor's opener, the tabs the predecessor opened
+      // answer the successor. After the names.
+      const takeover = takeoverOf(updates, id, change)
+      const openers = takeover ? handoverOpeners(handoverRecords(), takeover.predecessor, id) : []
+      for (const o of openers) ptyManager.setSessionOpenedBy(o.id, o.openedBy)
+      return { changed: updates, renamed, openers }
     },
     // ── PRDCT-4997: which tab a tab is nested under, on the records ──
     // The rule (`nest-rules.ts`) reads every record this host keeps, as the

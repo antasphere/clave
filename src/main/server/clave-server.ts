@@ -29,6 +29,7 @@ import type { EmbeddedServer, ServerPorts } from '@clave/server'
 import type { ForwardRegistry } from '@clave/server/forward-registry'
 import type { ArtefactServiceHandle } from '../artefacts/service'
 import { installE2eHooks } from '../sessions/e2e-hooks'
+import { followOpener } from '../sessions/lineage'
 import { type SessionManager, sessionManager } from '../sessions/session-manager'
 import {
   type ClaveServerEndpoint,
@@ -54,6 +55,8 @@ let stopping: Promise<void> | null = null
 /** Whether this process started a relay client (issue #407). */
 let mobileRelayStarted = false
 let stopStates: (() => void) | null = null
+// PRDCT-5678: main's memory of the opens, following the server's own word.
+let stopOpeners: (() => void) | null = null
 // ── The mobile wave, lane B: the write ledger's evidence, while the server runs ──
 let stopWrites: (() => void) | null = null
 
@@ -185,6 +188,12 @@ async function start(options: StartOptions): Promise<ClaveServerEndpoint> {
   setClaveServerEndpoint(endpoint)
   setServerEventPublisher((event) => server.publish(event))
   stopStates = publishSessionStates(manager, (event) => server.publish(event))
+  // A handover made by any caller of the server (the window's road, a lane
+  // entry's menu, the agent tools) re-points an opener on the record: the
+  // memory "parent" reads first follows it (PRDCT-5678).
+  stopOpeners = server.subscribe((event) => {
+    if (event._tag === 'session.opener_changed') followOpener(event.id, event.openedBy)
+  })
   // ── The mobile wave, lane B: an identified message passing is the ledger's evidence ──
   stopWrites = observeSessionWrites(
     manager,
@@ -312,6 +321,8 @@ async function stop(): Promise<void> {
   setServerEventPublisher(null)
   stopStates?.()
   stopStates = null
+  stopOpeners?.()
+  stopOpeners = null
   stopWrites?.()
   stopWrites = null
   const artefacts = artefactService
