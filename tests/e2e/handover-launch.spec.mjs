@@ -15,6 +15,10 @@
  * server's own tools, and on the window's road for a tab of the Mac and a tab
  * of a connected server.
  *
+ * The model, on the Mac's served tools: a chat started on one model and
+ * switched to another hands over to a successor started and running on the
+ * model it ran on (the stand-in reports its --model, then a confirmed switch).
+ *
  * Also: a plain open of a server tab from a Mac (no handover) with no mode,
  * and with `permissionMode: "plan"`; and the view a successor is given
  * (step 10c): a successor of a chat is a chat, and a successor of a tab whose
@@ -417,6 +421,60 @@ export async function run(t) {
         expectRoad: 'server'
       }
       await launchCases('served road, a Mac tab', road)
+
+      // The model a tab RUNS on, as its CLI reports it (the stand-in reports
+      // its last --model, then the model a confirmed switch named): a chat
+      // started on one model, switched to another, hands over to a successor
+      // on the model it ran on.
+      {
+        const STARTED = 'claude-haiku-4-5'
+        const SWITCHED = 'claude-opus-5-5'
+        const M = toolPayload(
+          await open({
+            cwd: ROOT,
+            mode: 'claude',
+            profile: CHAT,
+            model: STARTED,
+            name: 'Lane · Model'
+          })
+        )?.sessionId
+        await kick(M)
+        const runs = await until(() => (record(M)?.model === STARTED ? true : null), { tries: 120 })
+        t.check(
+          'served road: a chat started on a model runs on it, as its CLI reports',
+          runs === true,
+          {
+            record: record(M)?.model ?? null,
+            argv: after(argvOf(ROOT, M), '--model')
+          }
+        )
+        await until(() => (answeredIn(ROOT, M) ? true : null), { tries: 120 })
+        await new Promise((r) => setTimeout(r, 1500))
+        await road.write(M, { type: 'set_model', model: SWITCHED })
+        const switched = await until(() => (record(M)?.model === SWITCHED ? true : null), {
+          tries: 120
+        })
+        t.check(
+          'served road: the person switches its model, the CLI confirms it',
+          switched === true,
+          {
+            record: record(M)?.model ?? null
+          }
+        )
+        const rpc = await open({ handover: M, prompt: 'take over' })
+        const S = toolPayload(rpc)?.sessionId ?? null
+        if (S) await kick(S)
+        const argv = S ? await until(() => argvOf(ROOT, S), { tries: 120 }) : null
+        const reported = S
+          ? await until(() => (record(S)?.model === SWITCHED ? true : null), { tries: 120 })
+          : null
+        eq(
+          'served road: the successor starts and runs on the model its predecessor ran on',
+          [after(argv, '--model'), reported === true ? SWITCHED : (record(S ?? '')?.model ?? null)],
+          [SWITCHED, SWITCHED],
+          { got: toolPayload(rpc) ?? errorText(rpc), argv, record: S ? record(S) : null }
+        )
+      }
 
       // Step 10c: a successor of a tab whose record names no launch profile.
       await viewCases('served road', {
