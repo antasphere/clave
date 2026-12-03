@@ -216,12 +216,22 @@ describe('a person’s rename kept on the record (PRDCT-5678)', () => {
       name: '(1/2) Lane · Ledger'
     })
     expect(await peer.silence()).toBe(true)
-    // An automatic title carries nothing and tells nothing.
+    // An automatic title over a name a rename gave is dropped: it carries
+    // nothing and tells nothing.
     const auto = await post('/sessions/keep-on-record', {
       id: TO,
       name: { displayName: 'Auto title', userRenamed: false }
     })
     expect(auto.status).toBe(204)
+    expect(await peer.silence()).toBe(true)
+    // The reset a `/clear` makes puts the folder's name back: the chain
+    // follows it, and is told.
+    const reset = await post('/sessions/keep-on-record', {
+      id: TO,
+      name: { displayName: null, userRenamed: false }
+    })
+    expect(reset.status).toBe(204)
+    expect(await eventOf(peer)).toEqual({ _tag: 'session.renamed', id: FROM, name: '(1/2) work' })
     expect(await peer.silence()).toBe(true)
     peer.ws.close()
   })

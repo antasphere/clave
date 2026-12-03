@@ -19,6 +19,7 @@ import type { ProviderConnectionView } from '@clave/contract/settings/connection
 import { SERVER_LAYOUT_KEY } from '@clave/contract/sidebar'
 import { applyNest } from '@clave/contract/nest-rules'
 import {
+  chainRenames,
   handoverOpeners,
   handoverPlan,
   handoverPreview,
@@ -2902,6 +2903,15 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
       host: {
         listAdoptableRecords: (ids?: ReadonlyArray<string>) =>
           records().filter((r) => !ids || ids.includes(r.id)),
+        // A rename carries the chain, as the app's host carries it.
+        rename: (id, name) => {
+          const session = box.f!.sessions.get(id)
+          if (!session) throw new Error('Unknown session.')
+          const chain = chainRenames(rules(), id, session.title, name)
+          rename(id, name)
+          for (const r of chain) rename(r.id, r.name)
+          return { session: box.f!.sessions.get(id)!, chain }
+        },
         // The launch as the app's host reads it, off the same record.
         previewHandOver: (from) => ({
           ...handoverPreview(rules(), from),
@@ -3016,6 +3026,23 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(sessions.find((s) => s.id === 'started-1')?.parentId).toBe('coord')
     expect(sessions.find((s) => s.id === 'helper')?.parentId).toBe('started-1')
     expect(sessions.find((s) => s.id === 'caller')?.nestedUnder).toBe('started-1')
+  }, 15_000)
+
+  it('clave_rename tells the tab’s new name, then the session folded under it', async () => {
+    const { f, published } = await handoverFixture()
+    payload(await open(f.client, { handover: 'mine' }))
+    published.length = 0
+    payload(
+      await f.client.callTool({
+        name: 'clave_rename',
+        arguments: { target: 'session', id: 'started-1', name: 'Lane · Ledger' }
+      })
+    )
+    expect(f.sessions.get('caller')?.title).toBe('(1/2) Lane · Ledger')
+    expect(published).toEqual([
+      { _tag: 'session.renamed', id: 'started-1', name: 'Lane · Ledger' },
+      { _tag: 'session.renamed', id: 'caller', name: '(1/2) Lane · Ledger' }
+    ])
   }, 15_000)
 
   it('reads to: "mine" as the caller’s own tab, a successor making sure of its fold', async () => {

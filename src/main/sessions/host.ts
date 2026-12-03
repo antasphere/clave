@@ -365,14 +365,21 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
     },
     // ── Wave 6, lane A: the window's name and page, on the record only ──
     keepOnRecord: (id, { name, page, claudeSessionId, workspaceId, window }) => {
-      // A person's rename (`userRenamed` true) carries the chain, as `rename`
-      // does (PRDCT-5678): the name the tab showed is read before the write,
-      // the one it shows after it (its display name, else its folder's), and
-      // the sessions numbered under the old one are renamed under the new.
-      // An automatic title is no rename and carries nothing.
+      // A name write that changes the name the tab shows carries the chain,
+      // as `rename` does, whatever `userRenamed` says (PRDCT-5678): a
+      // person's rename, the reset a `/clear` makes (the folder's name back)
+      // and an automatic title the record keeps. The name the tab shows is
+      // read before the write and after it (its display name, else its live
+      // title), and the sessions numbered under the old one are renamed
+      // under the new. A title the record drops (an automatic title over a
+      // name a rename gave) changes nothing, so it carries nothing. Every
+      // record is read only when the incoming name differs from the one the
+      // tab's record holds: the same name again, the common case, reads none.
       let chain: { id: string; name: string }[] = []
       if (name) {
-        const records = name.userRenamed ? handoverRecords() : []
+        const held = ptyManager.getSessionRecord(id)?.displayName?.trim() || null
+        const incoming = name.displayName?.trim() || null
+        const records = incoming !== held ? handoverRecords() : []
         const before = records.find((r) => r.id === id)?.name
         const written = ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
         if (written && before !== undefined) {
@@ -494,10 +501,23 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
               ? 'This session keeps no record, so the handover cannot be kept'
               : `The session ${id} keeps no record, so the handover cannot be kept`
           )
-      // The answer lists what the records hold now, nothing more: a tab of
-      // the plan that keeps no record (a helper, an earlier session) is left
-      // out of the answer, so the server tells the windows nothing about it
-      // and no road places a row the records do not nest (PRDCT-5678).
+      // Listed is not enough: the writers must reach both records now. A
+      // terminal that is not running keeps its record under its tmux name,
+      // which only a live session gives, so nothing could be written for it
+      // and the plan would be answered as made with nothing kept.
+      for (const id of [from, to])
+        if (!ptyManager.getSessionRecord(id))
+          throw new HandoverRefusal(
+            id === from
+              ? 'This tab is not running, and its record cannot be written until it runs again: resume it, then hand over'
+              : `The tab ${id} is not running, and its record cannot be written until it runs again: resume it, then hand over`
+          )
+      // Both records are writable, and a plan that changed always holds a
+      // name or a link for one of them, so its `changed` stands. The lists
+      // hold what the records hold now, nothing more: an earlier session or
+      // a helper whose record cannot be written is left out of the answer,
+      // so the server tells the windows nothing about it and no road places
+      // a row the records do not nest (PRDCT-5678).
       const work = plan.work.filter((u) => ptyManager.setSessionWork(u.id, u.work))
       const renamed = plan.renamed.filter((r) =>
         ptyManager.setSessionDisplayName(r.id, r.name, true)
@@ -507,7 +527,6 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       const unnested = new Set(plan.nested.filter((n) => !nested.includes(n)).map((n) => n.id))
       return {
         ...plan,
-        changed: work.length + renamed.length + nested.length + openers.length > 0,
         work,
         renamed,
         nested,

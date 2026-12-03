@@ -317,12 +317,13 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(host.rename(successor, 'Lane · Ledger').chain).toEqual([])
   })
 
-  it('a person’s rename kept on the record carries the chain; an automatic title or the same name carries nothing', async () => {
+  it('a person’s rename kept on the record carries the chain; an automatic title over a name a rename gave is dropped, and it or the same name carries nothing', async () => {
     const holder = await spawn()
     ptyManager.setSessionDisplayName(holder, NAME, true)
     const successor = await spawn()
     host.handOver(holder, successor, {})
-    // An automatic title over the successor: no rename, nothing carried.
+    // An automatic title over the successor, whose name the handover gave:
+    // the record drops it, so the name shown is unchanged and nothing carried.
     expect(
       host.keepOnRecord(successor, { name: { displayName: 'Auto title', userRenamed: false } })
     ).toEqual([])
@@ -340,6 +341,76 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(
       host.keepOnRecord(successor, { name: { displayName: 'Lane · Ledger', userRenamed: true } })
     ).toEqual([])
+  })
+
+  it('the reset a /clear makes carries the chain under the folder’s name, and the next handover numbers on', async () => {
+    const folder = path.basename(cwd)
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    // The window resets the successor's name: no name, no longer renamed.
+    expect(
+      host.keepOnRecord(successor, { name: { displayName: null, userRenamed: false } })
+    ).toEqual([{ id: holder, name: `(1/2) ${folder}` }])
+    expect(sessionManager.get(successor)?.title).toBe(folder)
+    expect(readRecord(holder)).toMatchObject({ displayName: `(1/2) ${folder}`, userRenamed: true })
+    // The next handover counts both earlier sessions under that name.
+    const next = await spawn()
+    host.handOver(successor, next, {})
+    expect(readRecord(holder).displayName).toBe(`(1/3) ${folder}`)
+    expect(readRecord(successor).displayName).toBe(`(2/3) ${folder}`)
+    expect(sessionManager.get(next)?.title).toBe(folder)
+  })
+
+  it('an automatic title the record drops carries nothing', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    expect(
+      host.keepOnRecord(successor, {
+        name: { displayName: 'An automatic title', userRenamed: false }
+      })
+    ).toEqual([])
+    expect(readRecord(successor).displayName).toBe(NAME)
+    expect(sessionManager.get(successor)?.title).toBe(NAME)
+    expect(readRecord(holder).displayName).toBe(`(1/2) ${NAME}`)
+  })
+
+  it('an automatic title the record keeps carries the chain', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    host.keepOnRecord(successor, { name: { displayName: null, userRenamed: false } })
+    expect(
+      host.keepOnRecord(successor, {
+        name: { displayName: 'An automatic title', userRenamed: false }
+      })
+    ).toEqual([{ id: holder, name: '(1/2) An automatic title' }])
+    expect(readRecord(successor).displayName).toBe('An automatic title')
+    expect(readRecord(holder).displayName).toBe('(1/2) An automatic title')
+  })
+
+  it('the same name again reads no records and carries nothing', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    host.keepOnRecord(successor, { name: { displayName: 'Lane · Ledger', userRenamed: true } })
+    const reads = vi.spyOn(ptyManager, 'listHandoverRecords')
+    try {
+      expect(
+        host.keepOnRecord(successor, {
+          name: { displayName: ' Lane · Ledger ', userRenamed: true }
+        })
+      ).toEqual([])
+      expect(reads).not.toHaveBeenCalled()
+    } finally {
+      reads.mockRestore()
+    }
+    expect(readRecord(holder).displayName).toBe('(1/2) Lane · Ledger')
   })
 
   it('answers only what the records hold: a child of the holder it cannot write is in no list and no event', async () => {
@@ -369,6 +440,70 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(plan.fold).toEqual([holder])
     expect(handoverEvents(plan).some((e) => e.id === child)).toBe(false)
     expect(readRecord(holder).spawnedBy).toBe(successor)
+  })
+
+  /** A terminal that is not running: its record sits under its tmux name,
+   *  which only a live session gives, so this host cannot write it now. */
+  const stoppedTerminal = (id: string, key: string, extra: Record<string, unknown> = {}): void => {
+    fs.mkdirSync(path.join(dir, SESSION_RECORDS_FOLDER), { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, SESSION_RECORDS_FOLDER, `${key}.json`),
+      JSON.stringify({ id, tmuxName: key, cwd, folderName: 'p', ...modes, ...extra })
+    )
+  }
+  const recordFiles = (): string[] => {
+    const folder = path.join(dir, SESSION_RECORDS_FOLDER)
+    return fs
+      .readdirSync(folder)
+      .sort()
+      .map((f) => `${f}:${fs.readFileSync(path.join(folder, f), 'utf-8')}`)
+  }
+
+  it('refuses in words, writing nothing, a handover between two tabs that are not running', () => {
+    const from = '81818181-8181-4818-8818-818181818181'
+    const to = '82828282-8282-4828-8828-828282828282'
+    stoppedTerminal(from, 'clave-stopped-from', { displayName: NAME, userRenamed: true })
+    stoppedTerminal(to, 'clave-stopped-to')
+    const files = recordFiles()
+    expect(() => host.handOver(from, to, {})).toThrow(HandoverRefusal)
+    expect(() => host.handOver(from, to, {})).toThrow(
+      'This tab is not running, and its record cannot be written until it runs again: resume it, then hand over'
+    )
+    expect(recordFiles()).toEqual(files)
+  })
+
+  it('refuses in words, writing nothing, a successor that is not running', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const to = '82828282-8282-4828-8828-828282828282'
+    stoppedTerminal(to, 'clave-stopped-to')
+    const files = recordFiles()
+    expect(() => host.handOver(holder, to, {})).toThrow(
+      `The tab ${to} is not running, and its record cannot be written until it runs again: resume it, then hand over`
+    )
+    expect(recordFiles()).toEqual(files)
+  })
+
+  it('makes the handover when an earlier session of the chain is not running, and leaves it out of the answer', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const earlier = '83838383-8383-4838-8838-838383838383'
+    stoppedTerminal(earlier, 'clave-stopped-earlier', {
+      displayName: `(1/2) ${NAME}`,
+      userRenamed: true,
+      spawnedBy: holder
+    })
+    const successor = await spawn()
+    const plan = host.handOver(holder, successor, {})
+    expect(plan.changed).toBe(true)
+    expect(plan.renamed.map((r) => r.id)).toEqual([holder, successor])
+    expect(plan.nested.map((n) => n.id)).not.toContain(earlier)
+    expect(plan.fold).not.toContain(earlier)
+    expect(readRecord(holder).displayName).toBe(`(2/3) ${NAME}`)
+    expect(readRecord('clave-stopped-earlier')).toMatchObject({
+      displayName: `(1/2) ${NAME}`,
+      spawnedBy: holder
+    })
   })
 
   it('refuses in words, writing nothing, when either tab keeps no record', async () => {
