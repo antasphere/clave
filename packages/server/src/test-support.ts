@@ -259,8 +259,23 @@ export class FakeSource implements SessionHostService {
   }
   // ── Wave 6, lane A: what the window keeps on a record ──
   readonly kept: Array<{ id: string; fields: SessionRecordFields }> = []
-  keepOnRecord = (id: string, fields: SessionRecordFields): void => {
+  keepOnRecord = (
+    id: string,
+    fields: SessionRecordFields
+  ): ReadonlyArray<{ id: string; name: string }> => {
     this.kept.push({ id, fields })
+    // A person's rename carries the chain, as the app's host carries it
+    // (PRDCT-5678); an automatic title carries nothing.
+    const session = this.sessions.get(id)
+    if (!session || !fields.name?.userRenamed) return []
+    const after = fields.name.displayName?.trim() || session.title
+    const chain = chainRenames(this.handoverRecords(), id, session.title, after)
+    this.sessions.set(id, { ...session, title: after })
+    for (const r of chain) {
+      const renamed = this.sessions.get(r.id)
+      if (renamed) this.sessions.set(r.id, { ...renamed, title: r.name })
+    }
+    return chain
   }
   // ── PRDCT-4123: which work a session does, kept by hand ──
   /** Each live session's assignment, as its record would keep it; the rule

@@ -115,8 +115,14 @@ export interface SessionHostService extends SessionStreamSource {
   readonly setPage: (id: string, page: SessionPage | null) => void
   /** Wave 6, lane A: what the window keeps on the tab's record, written
    *  when it has one; a field left out is left as it is. Nothing is
-   *  published. */
-  readonly keepOnRecord: (id: string, fields: SessionRecordFields) => void
+   *  published for the tab itself. A name with `userRenamed` true is a
+   *  person's rename, and carries the chain as `rename` does (PRDCT-5678):
+   *  the answer is the chain written, which the server tells; empty for an
+   *  automatic title or a name that did not change. */
+  readonly keepOnRecord: (
+    id: string,
+    fields: SessionRecordFields
+  ) => ReadonlyArray<{ readonly id: string; readonly name: string }>
   /** PRDCT-4123: one change to a session's work assignment, applied over
    *  every record this host keeps (`applyWorkChange`), the records it answers
    *  rewritten, the subject's first, and the names an accepted handover gave

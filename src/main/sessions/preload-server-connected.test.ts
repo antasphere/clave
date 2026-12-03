@@ -209,7 +209,7 @@ describe("the record writes on the server's records and main's (wave 6, lane A)"
     expect(mocks.sessions.keepOnRecord).toHaveBeenCalledTimes(1)
   })
 
-  it("main's copy is written first, so a server that refuses still leaves the boot's source current", async () => {
+  it("main's copy is written even when the server refuses, so the boot's source stays current", async () => {
     await serverComes()
     const order: string[] = []
     mocks.invoke.mockImplementation(async (channel: string) => {
@@ -226,8 +226,10 @@ describe("the record writes on the server's records and main's (wave 6, lane A)"
     await expect(api.setSessionWorkspace('t', 'ws')).rejects.toThrow()
     await expect(api.setSessionClaudeSessionId('t', 'c2')).rejects.toThrow()
     expect(order).toEqual([
-      'main session:set-display-name',
+      // A name goes to the server first (PRDCT-5678: a rename carries its chain
+      // off the name the record showed before), main's copy after it all the same.
       'server',
+      'main session:set-display-name',
       'main session:set-view',
       'server',
       'main session:set-workspace',

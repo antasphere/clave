@@ -201,6 +201,32 @@ describe('a handover through the server', () => {
   })
 })
 
+describe('a person’s rename kept on the record (PRDCT-5678)', () => {
+  it('tells one rename per session of the chain, and nothing for the tab itself', async () => {
+    expect((await handOver({ from: FROM, to: TO })).status).toBe(200)
+    const peer = await welcomed()
+    const kept = await post('/sessions/keep-on-record', {
+      id: TO,
+      name: { displayName: 'Lane · Ledger', userRenamed: true }
+    })
+    expect(kept.status).toBe(204)
+    expect(await eventOf(peer)).toEqual({
+      _tag: 'session.renamed',
+      id: FROM,
+      name: '(1/2) Lane · Ledger'
+    })
+    expect(await peer.silence()).toBe(true)
+    // An automatic title carries nothing and tells nothing.
+    const auto = await post('/sessions/keep-on-record', {
+      id: TO,
+      name: { displayName: 'Auto title', userRenamed: false }
+    })
+    expect(auto.status).toBe(204)
+    expect(await peer.silence()).toBe(true)
+    peer.ws.close()
+  })
+})
+
 describe('the preview of a successor not opened yet', () => {
   it('answers what it will inherit, and refuses on the holder’s side', async () => {
     const response = await get(`/sessions/hand-over/preview?from=${FROM}`)

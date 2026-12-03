@@ -158,7 +158,7 @@ function fixture(
     discardRecord: vi.fn((id: string) => {
       records.delete(id)
     }),
-    keepOnRecord: vi.fn(),
+    keepOnRecord: vi.fn(() => []),
     history: () => ({ items: [], before: null })
   }
   const sidebar = standaloneSidebar(dataDir)

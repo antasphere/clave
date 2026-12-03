@@ -317,6 +317,31 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(host.rename(successor, 'Lane · Ledger').chain).toEqual([])
   })
 
+  it('a person’s rename kept on the record carries the chain; an automatic title or the same name carries nothing', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    // An automatic title over the successor: no rename, nothing carried.
+    expect(
+      host.keepOnRecord(successor, { name: { displayName: 'Auto title', userRenamed: false } })
+    ).toEqual([])
+    expect(readRecord(holder).displayName).toBe(`(1/2) ${NAME}`)
+    // The person renames it, as the window keeps a rename on the record.
+    expect(
+      host.keepOnRecord(successor, { name: { displayName: 'Lane · Ledger', userRenamed: true } })
+    ).toEqual([{ id: holder, name: '(1/2) Lane · Ledger' }])
+    expect(readRecord(successor).displayName).toBe('Lane · Ledger')
+    expect(readRecord(holder)).toMatchObject({
+      displayName: '(1/2) Lane · Ledger',
+      userRenamed: true
+    })
+    // The same name again: nothing to carry.
+    expect(
+      host.keepOnRecord(successor, { name: { displayName: 'Lane · Ledger', userRenamed: true } })
+    ).toEqual([])
+  })
+
   it('answers only what the records hold: a child of the holder it cannot write is in no list and no event', async () => {
     const holder = await spawn()
     ptyManager.setSessionDisplayName(holder, NAME, true)

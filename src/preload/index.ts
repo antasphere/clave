@@ -1598,18 +1598,25 @@ const electronAPI = {
   listSessions: () => ipcRenderer.invoke('pty:list'),
 
   // A tab's name and page, kept on the records the next launch restores it
-  // from (wave 6, lane A, PRDCT-3526): main's first (`alsoMain`) and the
-  // server's once main names it, because the window's boot still lists the
+  // from (wave 6, lane A, PRDCT-3526): the server's once main names it and
+  // main's (`alsoMain`) after it, because the window's boot still lists the
   // records to bring back from main's folder (PRDCT-3530) and a tab renamed
   // on the server's record alone came back under its old name.
   setSessionDisplayName: viaServer<[string, string | null, boolean], void>({
     ipc: (id, displayName, userRenamed) =>
       ipcRenderer.invoke('session:set-display-name', id, displayName, userRenamed),
+    // The server's record first since PRDCT-5678: a person's rename carries
+    // the chain there, read off the name the tab showed BEFORE the write, and
+    // main's copy written first would already show the new name when main is
+    // the server (in process), so nothing would be carried.
     server: async ({ api }, id, displayName, userRenamed) => {
-      await alsoMain('session:set-display-name', id, displayName, userRenamed)
-      await api.sessions.keepOnRecord(id, {
-        name: { displayName, userRenamed: userRenamed === true }
-      })
+      try {
+        await api.sessions.keepOnRecord(id, {
+          name: { displayName, userRenamed: userRenamed === true }
+        })
+      } finally {
+        await alsoMain('session:set-display-name', id, displayName, userRenamed)
+      }
     }
   }),
   setSessionViewRecord: viaServer<

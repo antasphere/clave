@@ -365,7 +365,23 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
     },
     // ── Wave 6, lane A: the window's name and page, on the record only ──
     keepOnRecord: (id, { name, page, claudeSessionId, workspaceId, window }) => {
-      if (name) ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
+      // A person's rename (`userRenamed` true) carries the chain, as `rename`
+      // does (PRDCT-5678): the name the tab showed is read before the write,
+      // the one it shows after it (its display name, else its folder's), and
+      // the sessions numbered under the old one are renamed under the new.
+      // An automatic title is no rename and carries nothing.
+      let chain: { id: string; name: string }[] = []
+      if (name) {
+        const records = name.userRenamed ? handoverRecords() : []
+        const before = records.find((r) => r.id === id)?.name
+        const written = ptyManager.setSessionDisplayName(id, name.displayName, name.userRenamed)
+        if (written && before !== undefined) {
+          const after = handoverRecords().find((r) => r.id === id)?.name ?? before
+          chain = chainRenames(records, id, before, after).filter((r) =>
+            ptyManager.setSessionDisplayName(r.id, r.name, true)
+          )
+        }
+      }
       if (page !== undefined) ptyManager.setSessionViewRecord(id, page)
       if (claudeSessionId !== undefined) ptyManager.setSessionClaudeSessionId(id, claudeSessionId)
       if (workspaceId !== undefined) ptyManager.setSessionWorkspace(id, workspaceId)
@@ -374,6 +390,7 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
         if (record && (record.windowKey || null) === window.expectedKey)
           ptyManager.setSessionWindowKey(id, window.key)
       }
+      return chain
     },
     // ── PRDCT-4123: which work a session does, on the records ──
     // The rule (`work-rules.ts`) reads every record this host keeps, the
