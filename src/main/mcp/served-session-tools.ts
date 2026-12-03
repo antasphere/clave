@@ -49,7 +49,8 @@ import {
 import {
   openStyleField,
   resolveProfileRef,
-  resolveSpawnModes
+  resolveSpawnModes,
+  withOpenChat
 } from '../../shared/open-session-modes'
 import { HARNESSES, HARNESS_BY_ID } from '../../shared/harness'
 import {
@@ -470,11 +471,19 @@ async function successorOf(
   const preview = await previewHandOver(ctx, fromSession.id)
   const record = ctx.shell.record(fromSession.id)
   const source = handoverSource(record ?? { cwd: fromSession.cwd }, modeOfSession(ctx, fromSession))
-  const workspaceId = record?.workspaceId || undefined
+  // Its workspace as the rule reads it: a record with none reads as its
+  // folder's, and none stays none (never the caller's side).
+  const workspaceId = preview.workspaceId ?? undefined
   return {
     from: fromSession.id,
     preview,
-    p: inheritedOpenArgs(p as Payload & InheritableOpenArgs, source, profileFamilyOf(ctx)),
+    // Its view decided once its launch is inherited: a profile it inherited
+    // decides, none opens as a plain open would (`withOpenChat`).
+    p: withOpenChat(
+      inheritedOpenArgs(p as Payload & InheritableOpenArgs, source, profileFamilyOf(ctx)),
+      ctx.shell.interactionMode?.() ?? 'terminal',
+      process.platform
+    ),
     windowKey: fromSession.windowKey || key,
     ...(workspaceId !== undefined ? { workspaceId } : {})
   }
@@ -493,7 +502,7 @@ async function openSession(ctx: Ctx, key: string, payload: Payload): Promise<unk
   const spawnKey = successor?.windowKey ?? target?.windowKey ?? key
   const explicitWorkspace = str(p.workspace)
   const workspaceId = successor
-    ? (successor.workspaceId ?? workspaceForSpawn(ctx, undefined))
+    ? successor.workspaceId
     : explicitWorkspace
       ? resolveWorkspace(ctx, explicitWorkspace)
       : (target?.group.workspaceId ?? workspaceForSpawn(ctx, undefined))

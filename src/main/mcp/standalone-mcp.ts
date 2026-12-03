@@ -1063,11 +1063,9 @@ function buildServer(
       // workspace, read from its record (the live session on the wire
       // carries none), goes on the start. A caller with no workspace leaves
       // the tab as the host stamps it today; the agent never picks one.
-      // A successor lands in the workspace of the tab it takes over from.
-      const workspaceId =
-        handoverFrom !== undefined
-          ? recordOf(handoverFrom)?.workspaceId || undefined
-          : callerWorkspace(sessionId)
+      // A successor lands in the workspace of the tab it takes over from, as
+      // the rule reads it (a record with none: its folder's), else in none.
+      const workspaceId = preview ? (preview.workspaceId ?? undefined) : callerWorkspace(sessionId)
       // The writing style, passed untouched: the spawn resolves it (PRDCT-5166).
       const styleField = openStyleField(mode, args.style)
       const spawn =

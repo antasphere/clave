@@ -177,6 +177,33 @@ export function chatOfInteractionMode(
 }
 
 /**
+ * The view an open is given before any road runs it (PRDCT-4175, PRDCT-4425):
+ * the `chat` the call passes, else what `chatOfInteractionMode` says, else
+ * nothing (a named profile decides for itself). A Claude chat is not offered
+ * on Windows, where its terminal stays the answer. The arguments come back
+ * with `chat` set when decided. A successor's is decided once its launch is
+ * inherited (PRDCT-5678): a profile it inherited decides, and one that
+ * inherited none opens as a plain open would.
+ */
+export function withOpenChat<T extends { mode?: string; chat?: boolean; profile?: string }>(
+  args: T,
+  interactionMode: InteractionMode,
+  platform: string
+): T {
+  if (args.chat !== undefined) return args
+  const chat = chatOfInteractionMode(
+    {
+      ...(args.mode ? { mode: args.mode as OpenSessionMode } : {}),
+      ...(args.profile ? { profile: args.profile } : {})
+    },
+    interactionMode
+  )
+  const claudeOnWindows =
+    platform === 'win32' && (args.mode === undefined || args.mode === 'claude')
+  return chat !== undefined && !(chat && claudeOnWindows) ? { ...args, chat } : args
+}
+
+/**
  * The launch profile a `clave_open_session` call names, with `chat: true`
  * turned into a chat profile of the family. The chat view IS a launch profile,
  * so before `chat` existed an agent could only reach it by knowing the

@@ -729,7 +729,7 @@ describe('a handover on the wire (PRDCT-5678)', () => {
           a
         )
       )
-    ).toEqual({ name: 'Lane', under: b, openedBy: null, kind: 'fold' })
+    ).toEqual({ name: 'Lane', under: b, openedBy: null, workspaceId: null, kind: 'fold' })
   })
 })
 

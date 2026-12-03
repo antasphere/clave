@@ -1304,6 +1304,7 @@ export const HandoverPreview = Schema.Struct({
   name: Schema.String,
   under: Schema.NullOr(Schema.String),
   openedBy: Schema.NullOr(Schema.String),
+  workspaceId: Schema.NullOr(Schema.String),
   kind: Schema.Literal('fold', 'role')
 })
 export const PreviewHandOver = Query.define('PreviewHandOver', {

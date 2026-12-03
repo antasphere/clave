@@ -3043,6 +3043,21 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(other.started[0].options?.launchProfileId).not.toBe('chat:codex:yolo')
   }, 15_000)
 
+  it('starts the successor in the workspace the rule reads for the tab, none for none', async () => {
+    // The rule reads a record with no workspace as its folder's; one under
+    // no root as none, and the successor then starts in none, never the
+    // caller's.
+    for (const workspaceId of ['ws-folder', null]) {
+      const { f } = await handoverFixture()
+      const host = f.host as { previewHandOver: SessionHostService['previewHandOver'] }
+      const preview = host.previewHandOver.bind(f.host)
+      host.previewHandOver = (from) => ({ ...preview(from), workspaceId })
+      payload(await open(f.client, { handover: 'mine' }))
+      if (workspaceId) expect(f.started[0].options?.workspaceId).toBe(workspaceId)
+      else expect(f.started[0].options).not.toHaveProperty('workspaceId')
+    }
+  }, 15_000)
+
   it('names the open tab when the handover itself fails after the start', async () => {
     const { f } = await handoverFixture()
     ;(f.host as { handOver: SessionHostService['handOver'] }).handOver = () => {
