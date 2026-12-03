@@ -1309,13 +1309,26 @@ export const HandOverSession = Command.define('HandOverSession', {
 /** What a successor not opened yet will inherit from `from`: the name, the
  *  tab it is nested under, the tab that opened `from`, and the shape the
  *  handover will take. Refused as `HandOverSession` refuses on `from`'s side,
- *  so a road that opens a successor refuses before it starts one. */
+ *  so a road that opens a successor refuses before it starts one. With it,
+ *  the launch `from` was running on, read off its record (PRDCT-5678): a
+ *  server released before it sends none. */
+export const HandoverLaunch = Schema.Struct({
+  cwd: Schema.String,
+  mode: Schema.String,
+  model: Schema.optional(Schema.String),
+  profile: Schema.optional(Schema.String),
+  dangerous: Schema.optional(Schema.Boolean),
+  permissionMode: Schema.optional(Schema.String),
+  effort: Schema.optional(Schema.String),
+  style: Schema.optional(Schema.String)
+})
 export const HandoverPreview = Schema.Struct({
   name: Schema.String,
   under: Schema.NullOr(Schema.String),
   openedBy: Schema.NullOr(Schema.String),
   workspaceId: Schema.NullOr(Schema.String),
-  kind: Schema.Literal('fold', 'role')
+  kind: Schema.Literal('fold', 'role'),
+  launch: Schema.optional(HandoverLaunch)
 })
 export const PreviewHandOver = Query.define('PreviewHandOver', {
   payload: Schema.Struct({ from: Schema.String }),

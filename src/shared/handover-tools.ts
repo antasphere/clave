@@ -1,4 +1,4 @@
-import type { HandoverPlan } from '@clave/contract/handover-rules'
+import type { HandoverLaunch, HandoverPlan } from '@clave/contract/handover-rules'
 import { withNested, type NestRecord } from '@clave/contract/nest-rules'
 import type { LauncherFamily } from './agent-launch'
 import { runtimeChoices, type RuntimeRecord } from './runtime-choices'
@@ -47,6 +47,10 @@ export const HANDOVER_TAB_GONE = 'That tab is gone'
 /** A connected Clave server older than the handover: it does not know the
  *  command, and says so in words rather than as a transport error. */
 export const HANDOVER_SERVER_TOO_OLD = 'That Clave server cannot hand a tab over yet: update it'
+/** The window's road, when the tab's server is too old to say the launch it
+ *  read off the record (PRDCT-5678): the successor took this window's copy. */
+export const HANDOVER_LAUNCH_UNREAD =
+  'That Clave server does not say what the tab was running on: the successor started on the launch this window knows, and its permission mode and effort could not be read from that server. Update it'
 
 /**
  * A handover the server ANSWERED with a no (the rule's refusal, a tab that is
@@ -107,24 +111,17 @@ export function handoverOpenRefusal(args: {
   return null
 }
 
-/** The predecessor's launch, as its record says it. `mode` is the record's
- *  (`claude-agents` included); `style` its writing style. */
-export interface HandoverSource {
-  cwd: string
-  mode: string
-  model?: string | undefined
-  profile?: string | undefined
-  dangerous?: boolean | undefined
-  permissionMode?: string | undefined
-  effort?: string | undefined
-  style?: string | undefined
-}
+/** The predecessor's launch, as its record says it: the contract's
+ *  `HandoverLaunch`, which `PreviewHandOver` carries. */
+export type HandoverSource = HandoverLaunch
 
 /**
- * The predecessor's launch read off its record, `mode` the record's as the
- * road reads it: the model, the permission flags and the effort it was
- * RUNNING on (`runtimeChoices`, what a Resume brings back), its launch
- * profile and its writing style. A session with no record gives its folder.
+ * The predecessor's launch read off its record, `mode` the record's: the
+ * model, the permission flags and the effort it was RUNNING on
+ * (`runtimeChoices`, what a Resume brings back), its launch profile and its
+ * writing style. A session with no record gives its folder. Read once, by
+ * the host that keeps the record (`handoverLaunch`, PRDCT-5678), and handed
+ * to every road in `PreviewHandOver`'s answer.
  */
 export function handoverSource(
   record: RuntimeRecord & {
@@ -236,15 +233,19 @@ export function handoverAnswer(
  * on every road: the successor with the tabs nested under it, as an attach
  * places a tab (a successor that existed before may have helpers of its own,
  * whose rows must not stay behind), never a row the fold then places after
- * it. `all` is the rows of the layout the move is made in, linked as the
- * records say, before or after the handover alike.
+ * it, and never `from` nor the rows nested under it: they are what the move
+ * is made against, and a fold already made names no rows to leave out while
+ * `from` sits under `to` (PRDCT-5678). `all` is the rows of the layout the
+ * move is made in, linked as the records say, before or after the handover
+ * alike.
  */
 export function successorRows(
   all: ReadonlyArray<NestRecord>,
   to: string,
+  from: string,
   fold: ReadonlyArray<string>
 ): string[] {
-  const folded = new Set(withNested(all, fold))
+  const folded = new Set(withNested(all, [from, ...fold]))
   return withNested(all, [to]).filter((id) => id === to || !folded.has(id))
 }
 

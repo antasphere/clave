@@ -15,6 +15,7 @@ import { layoutRowIds } from '@clave/contract/sidebar/ops'
 import type { NestRecord } from '@clave/contract/nest-rules'
 import type { Session } from '@clave/contract/sessions'
 import type { SessionRecord } from '../sessions/adapters/pty-backend'
+import { modeOf } from '../sessions/handover-launch'
 import type {
   EndpointIdentity,
   MessageCapturePayload,
@@ -226,22 +227,9 @@ export const tagOf = (err: unknown): string | undefined =>
 
 export const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
-/** A session's mode as the renderer's `sessionMode` spells it: from the
- *  record's flags when main keeps one, else from the provider's id. */
-export function modeOf(record: SessionRecord | undefined, provider: string): string {
-  if (record) {
-    if (record.antigravityMode) return 'antigravity'
-    if (record.codexMode) return 'codex'
-    if (record.piMode) return 'pi'
-    if (record.opencodeMode) return 'opencode'
-    if (record.claudeAgentsMode) return 'claude-agents'
-    if (record.claudeMode) return 'claude'
-    return 'terminal'
-  }
-  return ['claude', 'codex', 'antigravity', 'pi', 'opencode', 'claude-agents'].includes(provider)
-    ? provider
-    : 'terminal'
-}
+/** A session's mode as the renderer's `sessionMode` spells it, the host's
+ *  own reading since a handover's launch is read there (PRDCT-5678). */
+export { modeOf }
 
 export const AGENT_MODES = new Set(['claude', 'codex', 'antigravity', 'claude-agents'])
 

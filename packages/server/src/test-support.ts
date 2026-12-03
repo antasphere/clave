@@ -37,6 +37,7 @@ import {
   handoverPlan,
   handoverPreview,
   type HandoverPlan,
+  type HandoverLaunch,
   type HandoverPreview,
   type HandoverRecord
 } from '@clave/contract/handover-rules'
@@ -323,7 +324,12 @@ export class FakeSource implements SessionHostService {
       windowKey: s.windowKey,
       work: this.works.get(s.id) ?? null
     }))
-  previewHandOver = (from: string): HandoverPreview => handoverPreview(this.handoverRecords(), from)
+  /** The launch is the session's folder and harness: no record keeps more. */
+  previewHandOver = (from: string): HandoverPreview & { launch: HandoverLaunch } => {
+    const preview = handoverPreview(this.handoverRecords(), from)
+    const session = this.sessions.get(from)
+    return { ...preview, launch: { cwd: session?.cwd ?? '', mode: session?.provider ?? '' } }
+  }
   handOver = (from: string, to: string, options: { name?: string }): HandoverPlan => {
     // The rule is the real one; the plan is written as the app's host
     // writes it, in its order, and not at all when nothing changed.

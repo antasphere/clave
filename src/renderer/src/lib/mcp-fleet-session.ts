@@ -102,8 +102,13 @@ export async function openFleetSession(
     account?: string
     dangerous?: boolean
     model?: string
-    /** The mode an Antigravity tab opens in (`shared/antigravity-mode.ts`). */
+    /** The mode a Claude chat asks under short of bypass, or the one an
+     *  Antigravity tab opens in (`shared/antigravity-mode.ts`). */
     permissionMode?: string
+    /** The effort a Claude or Codex chat starts at (PRDCT-5678: a successor
+     *  takes its predecessor's). */
+    effort?: string
+    allowDangerous?: boolean
     provider?: string
     thinking?: PiThinkingLevel
     command?: string
@@ -219,15 +224,18 @@ export async function openFleetSession(
       : {}),
     ...(modes.piMode ? { piProvider: payload.provider, piThinking: payload.thinking } : {}),
     ...connection,
-    // A mode named is a pick; this Mac's setting only a default.
+    // A mode named is a pick; this Mac's setting only a default. A Claude
+    // chat's mode and a Claude or Codex chat's effort go as the Mac's own
+    // open sends them (PRDCT-5678: a successor of a tab of this server starts
+    // on what that tab was running on, its mode and effort included).
     ...launchModeFields({
-      claudeMode: false,
-      codexMode: false,
+      claudeMode: modes.claudeMode,
+      codexMode: modes.codexMode,
       antigravityMode: modes.antigravityMode,
-      dangerousMode: false,
+      dangerousMode: modes.dangerousMode,
       permissionMode: payload.permissionMode,
-      effort: undefined,
-      allowDangerous: undefined
+      effort: payload.effort,
+      allowDangerous: payload.allowDangerous
     }),
     ...antigravitySettingField(modes.antigravityMode),
     initialCommand: mode === 'terminal' ? payload.command : undefined,

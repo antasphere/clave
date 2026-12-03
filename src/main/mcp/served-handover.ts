@@ -71,7 +71,8 @@ export async function handOver(
  * after `to`, only the rows of that window's layout (`withNested`: a tab
  * nested from another window stays in that window). Best effort, as after
  * an open: the handover is the tool's work. Answers the group `to` sits in,
- * null when none or when nothing moved.
+ * null when none or when the placement failed. A handover already made
+ * moves no row (PRDCT-5678).
  */
 export async function placeHandover(
   ctx: Ctx,
@@ -88,10 +89,13 @@ export async function placeHandover(
         .filter((s) => rows.has(s.id))
         .map((s) => ({ id: s.id, under: ctx.shell.record(s.id)?.spawnedBy ?? null }))
     // `to` with the tabs nested under it, as an attach places a tab.
-    const before = new Set(layoutRowIds(await ctx.api.sidebar.getLayout(windowKey)))
+    const current = await ctx.api.sidebar.getLayout(windowKey)
+    // A handover already made moves no row: the rows are where it put them.
+    if (!plan.changed) return current.groups.find((g) => g.sessionIds.includes(to))?.id ?? null
+    const before = new Set(layoutRowIds(current))
     let layout = await ctx.api.sidebar.moveItems({
       windowKey,
-      itemIds: successorRows(await rowsOf(before), to, plan.fold),
+      itemIds: successorRows(await rowsOf(before), to, from, plan.fold),
       targetId: from,
       position: plan.placeSuccessor
     })

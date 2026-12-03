@@ -36,7 +36,7 @@ import type {
 } from '@clave/contract/sessions'
 import type { WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import type { NestResult } from '@clave/contract/nest-rules'
-import type { HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
+import type { HandoverLaunch, HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 
 export type Unsubscribe = () => void
 
@@ -123,8 +123,10 @@ export interface SessionHostService extends SessionStreamSource {
   /** PRDCT-5678: what a successor not opened yet will inherit from the tab
    *  `from` hands over (`handoverPreview`), read over every record this host
    *  keeps. Throws `HandoverSessionUnknown` when `from` is unknown, and
-   *  `HandoverRefusal` when it cannot hand over; writes nothing. */
-  readonly previewHandOver: (from: string) => HandoverPreview
+   *  `HandoverRefusal` when it cannot hand over; writes nothing. Always with
+   *  the launch `from` was running on, read off its record by this host: the
+   *  one reading every road starts a successor on. */
+  readonly previewHandOver: (from: string) => HandoverPreview & { readonly launch: HandoverLaunch }
   /** PRDCT-5678: the tab `to` takes over from the tab `from`, the plan
    *  (`handoverPlan`) applied over every record this host keeps and written
    *  in its order: the work, the names, the nest links, the openers. Throws

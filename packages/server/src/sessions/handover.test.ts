@@ -192,7 +192,9 @@ describe('the preview of a successor not opened yet', () => {
       under: null,
       openedBy: OPENER,
       workspaceId: null,
-      kind: 'fold'
+      kind: 'fold',
+      // The launch the host read off the record, on the wire (PRDCT-5678).
+      launch: { cwd: '/work', mode: 'echo' }
     })
     source.sessions.set(FROM, { ...aSession(FROM), title: `(1/2) ${NAME}` })
     source.nested.set(FROM, TO)

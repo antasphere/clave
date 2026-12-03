@@ -37,6 +37,7 @@ import {
   noWindowsHost
 } from '@clave/server/sidebar-layouts'
 import { PendingRequests } from '../../../packages/server/src/requests/service'
+import { handoverLaunch } from '../sessions/handover-launch'
 import { createAgentTokenStore } from '../sessions/agent-tokens'
 import { executeSecretAction } from '../secret-actions'
 import { SWITCH_PROPOSE_REFUSAL, builtInProfileFamily, startStandaloneMcp } from './standalone-mcp'
@@ -2852,7 +2853,14 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
       host: {
         listAdoptableRecords: (ids?: ReadonlyArray<string>) =>
           records().filter((r) => !ids || ids.includes(r.id)),
-        previewHandOver: (from) => handoverPreview(rules(), from),
+        // The launch as the app's host reads it, off the same record.
+        previewHandOver: (from) => ({
+          ...handoverPreview(rules(), from),
+          launch: handoverLaunch(
+            records().find((r) => r.id === from) as Parameters<typeof handoverLaunch>[0],
+            box.f?.sessions.get(from)
+          )
+        }),
         handOver: (from, to, options) => {
           const plan = handoverPlan(rules(), from, to, options, 1_000)
           if (!plan.changed) return plan
@@ -3125,6 +3133,35 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(other.started[0].options?.launchProfileId).not.toBe('chat:codex:yolo')
   }, 15_000)
 
+  it('starts the successor on the launch the preview read, the one the tab was RUNNING on', async () => {
+    // The host read it off the record: a Claude chat launched with the skip
+    // flag, which the person then left for plan, at an effort. The road
+    // reads no launch of its own.
+    const { f } = await handoverFixture()
+    const host = f.host as { previewHandOver: SessionHostService['previewHandOver'] }
+    const preview = host.previewHandOver.bind(f.host)
+    host.previewHandOver = (from) => ({
+      ...preview(from),
+      launch: {
+        cwd: f.directory,
+        mode: 'claude',
+        model: 'claude-opus-5-5',
+        dangerous: false,
+        permissionMode: 'plan',
+        effort: 'high'
+      }
+    })
+    payload(await open(f.client, { handover: 'mine' }))
+    expect(f.started[0].options).toMatchObject({
+      claudeMode: true,
+      codexMode: false,
+      model: 'claude-opus-5-5',
+      dangerousMode: false,
+      permissionMode: 'plan',
+      effort: 'high'
+    })
+  }, 15_000)
+
   it('starts the successor in the workspace the rule reads for the tab, none for none', async () => {
     // The rule reads a record with no workspace as its folder's; one under
     // no root as none, and the successor then starts in none, never the
@@ -3151,6 +3188,27 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(opened.warnings).toEqual([
       'The tab is open but the handover was not made: The session started-1 keeps no record, so the handover cannot be kept. Make it with clave_hand_over.'
     ])
+  }, 15_000)
+
+  it('moves no row when the handover was already made, and still says the group', async () => {
+    const { f, groupId } = await handoverFixture()
+    payload(await open(f.client, { handover: 'mine' }))
+    const rows = groupOf(f.sidebar, groupId)
+    const moved: unknown[] = []
+    const moveItems = f.sidebar.moveItems.bind(f.sidebar)
+    f.sidebar.moveItems = (...call: Parameters<typeof moveItems>) => {
+      moved.push(call)
+      return moveItems(...call)
+    }
+    const again = payload(
+      await f.client.callTool({
+        name: 'clave_hand_over',
+        arguments: { sessionId: 'caller', to: 'started-1' }
+      })
+    )
+    expect(again).toMatchObject({ groupId, handover: { changed: false } })
+    expect(moved).toEqual([])
+    expect(groupOf(f.sidebar, groupId)).toEqual(rows)
   }, 15_000)
 
   it('clave_hand_over folds a plain tab at once, the subject named by sessionId', async () => {

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { LauncherFamily } from './agent-launch'
 import {
@@ -9,6 +11,7 @@ import {
   SET_WORK_DESCRIPTION,
   handoverAnswer,
   handoverAnswerError,
+  handoverNotMade,
   handoverRefusalIn,
   handoverRefusalMessage,
   handoverOpenRefusal,
@@ -259,11 +262,46 @@ describe('the rows a successor takes along (PRDCT-5678)', () => {
       { id: 'next-helper', under: 'next' },
       { id: 'lead-helper', under: 'lead' }
     ]
-    expect(successorRows(before, 'next', ['lead'])).toEqual(['next', 'next-helper'])
+    expect(successorRows(before, 'next', 'lead', ['lead'])).toEqual(['next', 'next-helper'])
     const after = before.map((r) => (r.id === 'lead' ? { ...r, under: 'next' } : r))
-    expect(successorRows(after, 'next', ['lead'])).toEqual(['next', 'next-helper'])
-    expect(new Set(successorRows(after, 'next', []))).toEqual(
-      new Set(['next', 'next-helper', 'lead', 'lead-helper'])
+    expect(successorRows(after, 'next', 'lead', ['lead'])).toEqual(['next', 'next-helper'])
+  })
+
+  it('never the tab taken over from, nor its rows, whatever the fold says', () => {
+    // Its rows are what the successor is placed against: moved along, the
+    // tab would be moved against itself. A fold already made names none.
+    const after = [
+      { id: 'next', under: null },
+      { id: 'next-helper', under: 'next' },
+      { id: 'lead', under: 'next' },
+      { id: 'lead-helper', under: 'lead' }
+    ]
+    expect(successorRows(after, 'next', 'lead', [])).toEqual(['next', 'next-helper'])
+    // A role: the tab taken over from is nested nowhere near its successor.
+    const role = [
+      { id: 'lead', under: null },
+      { id: 'next', under: null }
+    ]
+    expect(successorRows(role, 'next', 'lead', [])).toEqual(['next'])
+  })
+})
+
+describe('the handover that was not made, in one wording on the three roads', () => {
+  // Each road answers a tab open and a handover not made with this one
+  // function's sentence: a copy of its words in a road would drift.
+  const roads = [
+    '../main/mcp/standalone-mcp.ts',
+    '../main/mcp/served-session-tools.ts',
+    '../renderer/src/lib/mcp-dispatcher.ts'
+  ]
+  it('is handoverNotMade on every road, and no road holds its words', () => {
+    for (const road of roads) {
+      const source = readFileSync(path.join(__dirname, road), 'utf8')
+      expect(source, road).toMatch(/handoverNotMade\(/)
+      expect(source, road).not.toContain('the handover was not made')
+    }
+    expect(handoverNotMade(new Error('The session keeps no record'))).toBe(
+      'The tab is open but the handover was not made: The session keeps no record. Make it with clave_hand_over.'
     )
   })
 })
