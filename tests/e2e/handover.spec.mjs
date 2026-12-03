@@ -1688,13 +1688,6 @@ export async function run(t) {
         })
         return { ok: ok === true, order: await named(order), want: await named(ids) }
       }
-      const storeName = (id) =>
-        win.evaluate(
-          (id) =>
-            window.__claveSessionStoreForTests.getState().sessions.find((x) => x.id === id)?.name ??
-            null,
-          id
-        )
 
       // O: an agent tab of this Mac, opened by the person's own tools.
       const state = JSON.parse(readFileSync(path.join(mac.dir, 'mcp-server.json'), 'utf8'))

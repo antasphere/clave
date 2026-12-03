@@ -37,7 +37,6 @@ import {
   REPO,
   until,
   toolPayload,
-  toolErrored,
   launchApp,
   seedWorkspaces,
   seedTrustedRoots,
@@ -45,7 +44,6 @@ import {
   fixturePath,
   mcpEndpoint,
   mcpRoads,
-  serverDataDirOf,
   recordsRootOf,
   killLeakedE2eTmux
 } from './harness.mjs'
