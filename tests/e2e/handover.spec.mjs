@@ -35,7 +35,9 @@
  *    successor renamed then handed over to again (the earlier session
  *    follows the new name, the repeat changes nothing), and a rename in the
  *    middle of a chain (one numbering under the new name); a person's rename
- *    in the sidebar carries the chain the same way.
+ *    in the sidebar carries the chain the same way, and holds across a
+ *    restart; a /clear detected in the holder (its name reset to its
+ *    folder's) carries the chain too, and the next handover numbers once.
  *
  * Every road refuses `handover` with `workspace`, and a server's own tools
  * refuse an id none of its tabs has, in the rule's words, starting no tab.
@@ -2400,7 +2402,7 @@ export async function run(t) {
     seedWorkspaces(DIR5, { workspaces: [WS5], activeWorkspaceId: WS5.id, fresh: true })
     seedTrustedRoots(DIR5, [ROOT5])
     killLeakedE2eTmux()
-    const { app, win } = await launchApp(DIR5, { env })
+    let { app, win } = await launchApp(DIR5, { env })
     try {
       const agent = await spawnAgentTabIn(app, win, serverDataDirOf(DIR5))
       t.check('findings: an agent tab holds its MCP token', !!agent?.token, agent)
@@ -2626,7 +2628,7 @@ export async function run(t) {
 
       // A person's rename, made in the sidebar (the window's store, then
       // the record), carries the chain the way clave_rename does.
-      await personRenames(t, {
+      const renamed = await personRenames(t, {
         app,
         win,
         o,
@@ -2638,6 +2640,135 @@ export async function run(t) {
         ok,
         eq
       })
+
+      // N12: a /clear detected in the holder. The window resets the tab's
+      // name to its folder's (use-terminal.ts, onClearDetected); the chain
+      // follows the name the holder now shows. The clear is the event main
+      // sends, sent the way session-history.spec.mjs sends it.
+      {
+        const C1 = await openAgent(o, 'Lane · Receipts')
+        const C2 = await openAgent(o, 'Receipts · next')
+        const first = await ok(o, 'clave_hand_over', { sessionId: C1, to: C2 })
+        eq('a /clear: C1 hands over to C2', first?.handover?.changed, true, { got: first })
+        await until(async () => ((await shownName(win, ownRowSel(C2))) ? true : null))
+        await callMcp(app, 'focus', { sessionId: C2 })
+        await win.waitForTimeout(400)
+        await app.evaluate(
+          ({ BrowserWindow }, { id, stem }) => {
+            BrowserWindow.getAllWindows()[0].webContents.send(`session:clear-detected:${id}`, stem)
+          },
+          { id: C2, stem: 'cleared-0001' }
+        )
+        const folder = await win.evaluate(
+          (id) =>
+            window.__claveSessionStoreForTests.getState().sessions.find((s) => s.id === id)
+              ?.folderName ?? null,
+          C2
+        )
+        const reset = await until(async () =>
+          folder && (await shownName(win, ownRowSel(C2))) === folder ? true : null
+        )
+        t.check('a /clear in the holder: it shows its folder’s name', reset === true, {
+          folder,
+          shown: await shownName(win, ownRowSel(C2))
+        })
+        const followed = await until(() =>
+          record(C1)?.displayName === `(1/2) ${folder}` ? true : null
+        )
+        t.check(
+          'a /clear in the holder: the folded session reads (1/2) <that name> on its record',
+          followed === true,
+          { C1: record(C1)?.displayName ?? null, C2: record(C2)?.displayName ?? null, folder }
+        )
+        const l = await listedBy(o)
+        eq(
+          'and in clave_list',
+          [l[C2]?.name ?? null, l[C1]?.name ?? null],
+          [folder, `(1/2) ${folder}`]
+        )
+        const nest = await nestShown(C2, 1)
+        const shown = await until(async () =>
+          (await nestedName(C2, C1)) === `(1/2) ${folder}` ? true : null
+        )
+        t.check('and in the window, inside the holder’s nest', nest && shown === true, {
+          nest,
+          shown: await nestedName(C2, C1)
+        })
+        const C3 = await openAgent(o, 'Receipts · third')
+        const second = await ok(o, 'clave_hand_over', { sessionId: C2, to: C3 })
+        eq('a /clear: C2 hands over to C3', second?.handover?.changed, true, { got: second })
+        const want = [folder, `(1/3) ${folder}`, `(2/3) ${folder}`]
+        const l2 = await listedBy(o)
+        const got = {
+          records: [C3, C1, C2].map((id) => record(id)?.displayName ?? null),
+          listed: [C3, C1, C2].map((id) => l2[id]?.name ?? null)
+        }
+        eq(
+          'after the next handover: C3 bears the name, the rows read (1/3) and (2/3) of it, on the records and in clave_list',
+          got,
+          { records: want, listed: want }
+        )
+        const rank = (n) => /^\((\d+)\/\d+\) /.exec(n ?? '')?.[1] ?? null
+        const ranks = got.records.slice(1).map(rank)
+        t.check(
+          'and no two rows carry the same number',
+          ranks.every(Boolean) && new Set(ranks).size === ranks.length,
+          got
+        )
+        const nest2 = await nestShown(C3, 2)
+        const order = (await nestRows(win, C3)).filter((id) => id === C1 || id === C2)
+        const shown2 = [await shownName(win, ownRowSel(C3))]
+        for (const id of order) shown2.push(await nestedName(C3, id))
+        eq(
+          'and in the window: C3, then (1/3), then (2/3)',
+          { nest: nest2, order, shown: shown2 },
+          { nest: true, order: [C1, C2], shown: want }
+        )
+      }
+
+      // A restart keeps the names a person's rename carried, in the window
+      // and in clave_list (the way Part 1 restarts the app).
+      {
+        await app.close()
+        const again = await launchApp(DIR5, { env, settleMs: 1500 })
+        app = again.app
+        win = again.win
+        const state = JSON.parse(readFileSync(path.join(DIR5, 'mcp-server.json'), 'utf8'))
+        const person = mcpClient(mcpEndpoint(DIR5), state.token)
+        await person.init()
+        const facts = async () => {
+          const l = await listedBy(person)
+          return {
+            shown: await win.evaluate(
+              (ids) =>
+                ids.map(
+                  (id) =>
+                    window.__claveSessionStoreForTests.getState().sessions.find((x) => x.id === id)
+                      ?.name ?? null
+                ),
+              renamed.ids
+            ),
+            listed: renamed.ids.map((id) => l[id]?.name ?? null)
+          }
+        }
+        const want = { shown: renamed.want, listed: renamed.want }
+        const back = await until(
+          async () => {
+            try {
+              const f = await facts()
+              return JSON.stringify(f) === JSON.stringify(want) ? f : null
+            } catch {
+              return null
+            }
+          },
+          { tries: 80 }
+        )
+        t.check(
+          'after a restart, the names a person’s rename carried hold, in the window and in clave_list',
+          !!back,
+          { expected: want, got: await facts().catch((e) => String(e)) }
+        )
+      }
     } finally {
       await app.close().catch(() => {})
       killLeakedE2eTmux()
@@ -2727,4 +2858,5 @@ async function personRenames(
   // the sidebar does not take as a tab's name (measured: a tab nobody named
   // keeps its folder's name). Part 3 shows, on a server's stand-in, that the
   // automatic titles leave the chain's names as they are.
+  return { ids: [U3, U1, U2], want }
 }
