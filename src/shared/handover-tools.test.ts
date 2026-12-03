@@ -14,6 +14,7 @@ import {
   handoverOpenRefusal,
   handoverSource,
   inheritedOpenArgs,
+  successorRows,
   type HandoverSource,
   type InheritableOpenArgs
 } from './handover-tools'
@@ -247,5 +248,22 @@ describe('a handover the server answered with a no, across the bridge', () => {
   it('says clave_set_work reaches any tab the caller can reach, true on every road', () => {
     expect(SET_WORK_DESCRIPTION).toContain('any other tab you can reach')
     expect(SET_WORK_DESCRIPTION).not.toContain('of this Mac or of a connected Clave server')
+  })
+})
+
+describe('the rows a successor takes along (PRDCT-5678)', () => {
+  it('the successor and the tabs nested under it, never a folded row, before or after the fold', () => {
+    const before = [
+      { id: 'lead', under: null },
+      { id: 'next', under: null },
+      { id: 'next-helper', under: 'next' },
+      { id: 'lead-helper', under: 'lead' }
+    ]
+    expect(successorRows(before, 'next', ['lead'])).toEqual(['next', 'next-helper'])
+    const after = before.map((r) => (r.id === 'lead' ? { ...r, under: 'next' } : r))
+    expect(successorRows(after, 'next', ['lead'])).toEqual(['next', 'next-helper'])
+    expect(new Set(successorRows(after, 'next', []))).toEqual(
+      new Set(['next', 'next-helper', 'lead', 'lead-helper'])
+    )
   })
 })

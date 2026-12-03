@@ -9,6 +9,7 @@
 import type { HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 import { withNested } from '@clave/contract/nest-rules'
 import { layoutRowIds } from '@clave/contract/sidebar/ops'
+import { successorRows } from '../../shared/handover-tools'
 import { type Ctx, tagOf } from './served-core'
 
 function refusal(err: unknown, id: string): unknown {
@@ -64,7 +65,8 @@ export async function handOver(
 }
 
 /**
- * The rows placed in the window that holds `from`: `to`'s against `from`'s,
+ * The rows placed in the window that holds `from`: `to`'s, with the tabs
+ * nested under it, against `from`'s,
  * then, for a fold, the folded rows with the tabs nested under them right
  * after `to`, only the rows of that window's layout (`withNested`: a tab
  * nested from another window stays in that window). Best effort, as after
@@ -81,17 +83,21 @@ export async function placeHandover(
   try {
     const fromSession = await ctx.api.sessions.get(from)
     const windowKey = fromSession.windowKey || key
+    const rowsOf = async (rows: Set<string>): Promise<{ id: string; under: string | null }[]> =>
+      (await ctx.api.sessions.list())
+        .filter((s) => rows.has(s.id))
+        .map((s) => ({ id: s.id, under: ctx.shell.record(s.id)?.spawnedBy ?? null }))
+    // `to` with the tabs nested under it, as an attach places a tab.
+    const before = new Set(layoutRowIds(await ctx.api.sidebar.getLayout(windowKey)))
     let layout = await ctx.api.sidebar.moveItems({
       windowKey,
-      itemIds: [to],
+      itemIds: successorRows(await rowsOf(before), to, plan.fold),
       targetId: from,
       position: plan.placeSuccessor
     })
     if (plan.kind === 'fold') {
       const rows = new Set(layoutRowIds(layout))
-      const records = (await ctx.api.sessions.list())
-        .filter((s) => rows.has(s.id))
-        .map((s) => ({ id: s.id, under: ctx.shell.record(s.id)?.spawnedBy ?? null }))
+      const records = await rowsOf(rows)
       layout = await ctx.api.sidebar.moveItems({
         windowKey,
         itemIds: withNested(

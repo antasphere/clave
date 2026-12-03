@@ -1,4 +1,5 @@
 import type { HandoverPlan } from '@clave/contract/handover-rules'
+import { withNested, type NestRecord } from '@clave/contract/nest-rules'
 import type { LauncherFamily } from './agent-launch'
 import { runtimeChoices, type RuntimeRecord } from './runtime-choices'
 
@@ -19,6 +20,12 @@ export const HANDOVER_ARG_DESCRIPTION =
 
 export const HAND_OVER_DESCRIPTION =
   'Hand a tab\'s role over to a successor tab that exists ("hand over to that tab", "make it my successor"), or take over a role handed to you. A tab that works on no wave or lane hands over at once: pass to: the successor\'s session id, and it takes the tab\'s name and its place in the sidebar, the tab and its earlier sessions nested under it as (k/N) <name>, "parent" re-pointed both ways. To open the successor and hand over in one call, use clave_open_session with handover instead. A tab that holds a role in a wave or lane offers it: the successor shows as taking over and the holder keeps the role until the successor passes accept: true; cancel: true withdraws the offer. sessionId names the tab that hands over, accepts or cancels ("mine", the default, or any tab\'s session id).'
+
+/** `clave_hand_over`'s `to`, one wording on every road: « mine » is the
+ *  caller's own tab, as for `sessionId` (a successor that makes sure of the
+ *  fold itself names its predecessor and itself). */
+export const HAND_OVER_TO_DESCRIPTION =
+  'The successor\'s session id, or "mine" when you are the successor'
 
 export const SET_WORK_DESCRIPTION =
   'Say which wave or lane a tab works on and its role, so the sidebar shows one stable entry per lane with its current lead, its verifier and its history, instead of one row per session. Use it when you coordinate a wave or lead a lane: for yourself ("mine", the default) or for any other tab you can reach. A unit is a stable key you choose (a workstream stem, a run and lane id) with a short label; a lane may name its wave. Roles: coordinator (holds a wave), lead (holds a lane), verifier, worker. A role someone else holds is refused unless replace is true; to pass your own role to a successor use clave_hand_over. action "complete" marks your assignment done, "leave" removes it. clave_list shows every tab\'s assignment as work.'
@@ -222,4 +229,27 @@ export function handoverAnswer(
     nested: plan.nested.map((n) => n.id),
     parentId
   }
+}
+
+/**
+ * What moves when a successor is placed against the tab it takes over from,
+ * on every road: the successor with the tabs nested under it, as an attach
+ * places a tab (a successor that existed before may have helpers of its own,
+ * whose rows must not stay behind), never a row the fold then places after
+ * it. `all` is the rows of the layout the move is made in, linked as the
+ * records say, before or after the handover alike.
+ */
+export function successorRows(
+  all: ReadonlyArray<NestRecord>,
+  to: string,
+  fold: ReadonlyArray<string>
+): string[] {
+  const folded = new Set(withNested(all, fold))
+  return withNested(all, [to]).filter((id) => id === to || !folded.has(id))
+}
+
+/** The warning an open with `handover` carries when the tab started and the
+ *  handover then failed, in one wording on every road. */
+export function handoverNotMade(err: unknown): string {
+  return `The tab is open but the handover was not made: ${err instanceof Error ? err.message : String(err)}. Make it with clave_hand_over.`
 }

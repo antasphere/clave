@@ -816,7 +816,9 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
             : options.link,
       // A parent on another server (a local agent opening a remote tab) is
       // no parent there: the tab opens all the same, unfolded.
-      spawnedBy: options.spawnedBy ? sameServerParent(options.spawnedBy) : undefined
+      spawnedBy: options.spawnedBy ? sameServerParent(options.spawnedBy) : undefined,
+      // The opener a successor answers (PRDCT-5678), a tab of that server too.
+      openedBy: options.openedBy ? sameServerParent(options.openedBy) : undefined
     }
     if (options.launchProfileId && !options.launchProfile) {
       const prefs = await local.launchProfilesList()
@@ -2212,7 +2214,12 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
           return {
             ...preview,
             under: preview.under === null ? null : key(owner, preview.under),
-            openedBy: preview.openedBy === null ? null : key(owner, preview.openedBy)
+            openedBy: preview.openedBy === null ? null : key(owner, preview.openedBy),
+            // A workspace of that server, as this window names it (`scopeRecord`).
+            workspaceId:
+              preview.workspaceId === null
+                ? null
+                : resourceKey('workspace', owner, preview.workspaceId)
           }
         }
       )

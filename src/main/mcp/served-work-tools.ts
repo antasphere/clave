@@ -59,7 +59,9 @@ async function handOver(ctx: Ctx, key: string, p: Payload): Promise<unknown> {
   const request = handOverRequest(p)
   if (request.type !== 'offer')
     return workToolAnswer(subject, await changeWork(ctx, subject, handOverChange(request)))
-  const successor = await getSession(ctx, request.to, request.to)
+  // « mine » names the caller's own tab here as in sessionId (PRDCT-5678): a
+  // successor that makes sure of the fold itself names its predecessor.
+  const successor = await getSession(ctx, ownSessionRef(request.to, caller, 'to'), request.to)
   // A tab that works on no wave or lane hands over at once (PRDCT-5678): the
   // fold, remembered and placed as an open with handover is.
   if (!ctx.shell.record(subject)?.work) {

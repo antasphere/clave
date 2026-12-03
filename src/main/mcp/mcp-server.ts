@@ -123,6 +123,7 @@ import {
 import {
   HANDOVER_ARG_DESCRIPTION,
   HAND_OVER_DESCRIPTION,
+  HAND_OVER_TO_DESCRIPTION,
   SET_WORK_DESCRIPTION,
   handoverOpenRefusal
 } from '../../shared/handover-tools'
@@ -1524,7 +1525,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
           .describe(
             'The tab that hands over, accepts or cancels: "mine" (the default) or any tab\'s session id'
           ),
-        to: z.string().optional().describe("The successor's session id"),
+        to: z.string().optional().describe(HAND_OVER_TO_DESCRIPTION),
         accept: z.boolean().optional().describe('Take over the role handed to you'),
         cancel: z.boolean().optional().describe('Withdraw your offer'),
         replace: z

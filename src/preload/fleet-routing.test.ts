@@ -138,7 +138,7 @@ vi.mock('@clave/client/node', () => ({
               name: 'Lane · Invoice export',
               under: 'lead',
               openedBy: 'coord',
-              workspaceId: null,
+              workspaceId: 'ws-1',
               kind: 'fold'
             }
           }
@@ -549,7 +549,7 @@ describe('desktop owner routing', () => {
       name: 'Lane · Invoice export',
       under: k('lead'),
       openedBy: k('coord'),
-      workspaceId: null,
+      workspaceId: resourceKey('workspace', 'b', 'ws-1'),
       kind: 'fold'
     })
     expect(

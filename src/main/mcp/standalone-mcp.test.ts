@@ -2961,6 +2961,34 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(sessions.find((s) => s.id === 'caller')?.nestedUnder).toBe('started-1')
   }, 15_000)
 
+  it('reads to: "mine" as the caller’s own tab, a successor making sure of its fold', async () => {
+    const { f, links } = await handoverFixture()
+    const answer = payload(
+      await f.client.callTool({
+        name: 'clave_hand_over',
+        arguments: { sessionId: 'other', to: 'mine' }
+      })
+    ) as { to: string; handover: { from: string } }
+    expect(answer.to).toBe('caller')
+    expect(answer.handover.from).toBe('other')
+    expect(links.get('other')).toBe('caller')
+  }, 15_000)
+
+  it('places a successor that existed before with the tabs nested under it', async () => {
+    const { f, links, groupId } = await handoverFixture()
+    f.sessions.set('aide', tab('aide', { cwd: f.directory }))
+    links.set('aide', 'other')
+    f.sidebar.placeSession(SERVER_LAYOUT_KEY, 'aide', groupId)
+    expect(groupOf(f.sidebar, groupId)).toEqual(['aide', 'caller', 'helper', 'other'])
+    payload(
+      await f.client.callTool({
+        name: 'clave_hand_over',
+        arguments: { sessionId: 'helper', to: 'other' }
+      })
+    )
+    expect(groupOf(f.sidebar, groupId)).toEqual(['caller', 'other', 'helper', 'aide'])
+  }, 15_000)
+
   it('answers "parent" from its own memory of the openers once the tab handed over', async () => {
     const { f, openers } = await handoverFixture()
     // Records that say no link at all: what clave_list answers is the

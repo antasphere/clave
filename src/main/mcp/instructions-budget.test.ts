@@ -122,6 +122,10 @@ describe('MCP server instructions', () => {
     expect(open).toContain("run('openSession', { ...args, callerSessionId })")
     const handOver = tool('clave_hand_over')
     expect(handOver).toContain('description: HAND_OVER_DESCRIPTION')
+    expect(handOver).toContain('to: z.string().optional().describe(HAND_OVER_TO_DESCRIPTION)')
+    expect(readFileSync(join(__dirname, 'standalone-mcp.ts'), 'utf8')).toContain(
+      'to: z.string().optional().describe(HAND_OVER_TO_DESCRIPTION)'
+    )
     expect(handOver).toMatch(/sessionId: z\s*\.string\(\)\s*\.optional\(\)/)
     expect(handOver).toContain("run('handOver', { ...args, callerSessionId })")
     expect(tool('clave_set_work')).toContain('description: SET_WORK_DESCRIPTION')
@@ -136,5 +140,9 @@ describe('MCP server instructions', () => {
     const guard = src.slice(src.lastIndexOf('if (', src.lastIndexOf('const childId', at)), at)
     expect(guard).toContain("command === 'openSession'")
     expect(guard).toContain("typeof p.handover !== 'string'")
+    // The window road gets the arguments as the tool read them: handover and
+    // sessionId reach the window untouched.
+    expect(src).toContain('result = await callRenderer<unknown>(command, p, win)')
+    expect(src).not.toMatch(/delete p\.(handover|sessionId)/)
   })
 })

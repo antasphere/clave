@@ -21,6 +21,14 @@ const globals = vi.hoisted(() => {
 import { useLaunchProfileStore } from '../store/launch-profile-store'
 import type { LaunchProfile, LaunchProfilePreferences } from '../../../shared/agent-launch'
 import { nestRefusalMessage } from '../../../shared/nest-tools'
+import {
+  HANDOVER_DIFFERENT_MACHINES,
+  HANDOVER_WITH_ATTACH,
+  HANDOVER_WITH_GROUP,
+  HANDOVER_WITH_RESUME,
+  handoverRefusalMessage
+} from '../../../shared/handover-tools'
+import { ownerOf } from './fleet-identity'
 
 /* The window road of clave_open_session: the renderer's own executor, the one
    a Mac with a saved server connection runs every open through (and the only
@@ -2315,5 +2323,348 @@ describe('the window’s memory of the opens follows the server’s opener event
     expect((await listParents({})).get('heir-5678')).toBe('coord-5678')
     followOpener('heir-5678', null)
     expect((await listParents({})).get('heir-5678')).toBe('record-opener')
+  })
+})
+
+/* PRDCT-5678: the handover on the window's road, which serves every open on a
+   Mac with a Clave server connection and every call on a tab of a connected
+   server: the same arguments, the same words and the same answer as roads A
+   and B, through the server's command behind the bridge. */
+describe('a handover on the window road (PRDCT-5678)', () => {
+  const NAME = 'Lane · Invoice export'
+  const srv = (id: string): string => resourceKey('session', 'srv-1', id)
+  let sessionsHandOver: ReturnType<typeof vi.fn>
+  let sessionsPreviewHandOver: ReturnType<typeof vi.fn>
+  let sessionsChangeWork: ReturnType<typeof vi.fn>
+  /** The plan the rule writes for a fold of `from` under `to`, its helper
+   *  re-pointed to `to`. */
+  const foldPlan = (from: string, to: string, name = NAME, helper = 'helper'): unknown => ({
+    from,
+    to,
+    kind: 'fold',
+    name,
+    changed: true,
+    renamed: [
+      { id: from, name: `(1/2) ${name}` },
+      { id: to, name }
+    ],
+    nested: [
+      { id: helper, under: to },
+      { id: from, under: to }
+    ],
+    // The successor answers the tab's opener; the helper answers the successor.
+    openers: [
+      { id: to, openedBy: ownerOf(from) === LOCAL_SERVER_ID ? 'coord' : srv('coord') },
+      { id: helper, openedBy: to }
+    ],
+    work: [],
+    fold: [from],
+    placeSuccessor: 'before'
+  })
+  const dispatch = async (
+    command: string,
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; result?: unknown; error?: string }> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ ok: boolean; result?: unknown; error?: string }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: command, command, payload })
+    try {
+      return await response
+    } finally {
+      unsubscribe()
+    }
+  }
+  const rows = (): readonly string[] =>
+    useSessionStore.getState().groups.find((g) => g.id === 'g1')?.sessionIds ?? []
+  /** The caller, a Codex chat named NAME opened by a coordinator, in group g1
+   *  with its helper nested under it and another tab; the same three on a
+   *  Clave server, in group g2. */
+  beforeEach(() => {
+    sessionsHandOver = vi.fn(async (from: string, to: string, name?: string) =>
+      foldPlan(from, to, name, ownerOf(from) === LOCAL_SERVER_ID ? 'helper' : srv('helper'))
+    )
+    sessionsPreviewHandOver = vi.fn(async (from: string) => ({
+      name: NAME,
+      under: null,
+      openedBy: ownerOf(from) === LOCAL_SERVER_ID ? 'coord' : srv('coord'),
+      workspaceId:
+        ownerOf(from) === LOCAL_SERVER_ID ? 'ws2' : resourceKey('workspace', 'srv-1', 'ws'),
+      kind: 'fold'
+    }))
+    sessionsChangeWork = vi.fn(async () => ({ changed: [], renamed: [], openers: [] }))
+    useLaunchProfileStore.setState({ preferences: preferences({}), loaded: true })
+    Object.assign(globals.window.electronAPI, {
+      sessionsHandOver,
+      sessionsPreviewHandOver,
+      sessionsChangeWork,
+      platform: 'darwin'
+    })
+    const chat = (id: string, over: Record<string, unknown> = {}): never =>
+      ({ id, name: id, cwd: '/lane', sessionType: 'local', alive: true, ...over }) as never
+    const caller = {
+      name: NAME,
+      codexMode: true,
+      model: 'gpt-6.1-sol',
+      launchProfileId: 'yolo',
+      writingStyle: 'quiet',
+      workspaceId: 'ws2'
+    }
+    useSessionStore.setState({
+      sessions: [
+        chat('coord'),
+        chat('caller', { ...caller, openedBy: 'coord' }),
+        chat('helper', { spawnedBy: 'caller', openedBy: 'caller' }),
+        chat('other'),
+        chat(srv('coord')),
+        chat(srv('caller'), { ...caller, openedBy: srv('coord') }),
+        chat(srv('helper'), { spawnedBy: srv('caller') }),
+        chat(srv('other'))
+      ],
+      groups: [
+        {
+          id: 'g1',
+          name: 'Billing',
+          sessionIds: ['caller', 'helper', 'other'],
+          terminals: [],
+          collapsed: false,
+          cwd: null
+        },
+        {
+          id: 'g2',
+          name: 'Server billing',
+          sessionIds: [srv('caller'), srv('helper'), srv('other')],
+          terminals: [],
+          collapsed: false,
+          cwd: null
+        }
+      ] as never,
+      displayOrder: ['coord', 'g1', 'g2'],
+      sidebarUndoStack: []
+    })
+  })
+  afterEach(() => {
+    useSessionStore.setState({ displayOrder: [], sidebarUndoStack: [] })
+  })
+
+  it('opens the successor in the tab’s place, folds the tab under it, and answers as roads A and B', async () => {
+    const answer = await dispatch('openSession', {
+      handover: 'mine',
+      name: 'Lane · Billing',
+      callerSessionId: 'caller'
+    })
+    expect({ ...answer, requestId: undefined }).toEqual({
+      ok: true,
+      result: {
+        sessionId: 'tab-1',
+        groupId: 'g1',
+        handover: {
+          from: 'caller',
+          name: 'Lane · Billing',
+          kind: 'fold',
+          changed: true,
+          renamed: [
+            { sessionId: 'caller', name: '(1/2) Lane · Billing' },
+            { sessionId: 'tab-1', name: 'Lane · Billing' }
+          ],
+          nested: ['helper', 'caller'],
+          parentId: 'coord'
+        }
+      }
+    })
+    // Started on the tab's launch and in its workspace, answering its opener,
+    // never nested under nor linked to the caller, and not named by the open.
+    expect(spawned()).toMatchObject({
+      codexMode: true,
+      model: 'gpt-6.1-sol',
+      launchProfileId: 'yolo',
+      writingStyle: 'quiet',
+      workspaceId: 'ws2',
+      openedBy: 'coord'
+    })
+    expect(spawned().spawnedBy).toBeUndefined()
+    expect(sessionsPreviewHandOver).toHaveBeenCalledExactlyOnceWith('caller')
+    expect(sessionsHandOver).toHaveBeenCalledExactlyOnceWith('caller', 'tab-1', 'Lane · Billing')
+    expect(useSessionStore.getState().sessions.find((s) => s.id === 'tab-1')?.name).toBe('repo')
+    // Placed in road B's order, the folded tab with its helper after the
+    // successor, and no undo step: the person did not make this move.
+    expect(rows()).toEqual(['tab-1', 'caller', 'helper', 'other'])
+    expect(useSessionStore.getState().sidebarUndoStack).toEqual([])
+  })
+
+  it('opens a server tab’s successor on that server, its links that server’s tabs', async () => {
+    const fleetStart = vi.fn(async (...call: [string, string, Record<string, unknown>?]) => ({
+      id: srv('next'),
+      cwd: call[1],
+      folderName: 'lane',
+      alive: true
+    }))
+    Object.assign(globals.window.electronAPI, {
+      fleetStart,
+      fleetSnapshot: vi.fn(async () => undefined),
+      resizeSession: vi.fn(async () => undefined),
+      fleetLaunchSettings: vi.fn(async () => ({
+        profiles: preferences({}),
+        claudeAccounts: [],
+        codexAccounts: []
+      }))
+    })
+    const answer = await dispatch('openSession', {
+      handover: srv('caller'),
+      callerSessionId: 'coord'
+    })
+    expect(answer).toMatchObject({
+      ok: true,
+      result: {
+        sessionId: srv('next'),
+        serverId: 'srv-1',
+        handover: { from: srv('caller'), kind: 'fold', parentId: srv('coord') }
+      }
+    })
+    expect(fleetStart).toHaveBeenCalledTimes(1)
+    expect(fleetStart.mock.calls[0][0]).toBe('srv-1')
+    expect(fleetStart.mock.calls[0][2]).toMatchObject({
+      codexMode: true,
+      workspaceId: resourceKey('workspace', 'srv-1', 'ws'),
+      openedBy: srv('coord')
+    })
+    expect(fleetStart.mock.calls[0][2]).not.toHaveProperty('spawnedBy')
+    expect(sessionsHandOver).toHaveBeenCalledExactlyOnceWith(srv('caller'), srv('next'), undefined)
+  })
+
+  it('refuses attachToParent, groupId and resume, and another machine, starting nothing', async () => {
+    for (const [extra, words] of [
+      [{ attachToParent: true }, HANDOVER_WITH_ATTACH],
+      [{ groupId: 'g1' }, HANDOVER_WITH_GROUP],
+      [{ resumeSessionId: 'conv-1' }, HANDOVER_WITH_RESUME],
+      [{ server: 'local' }, HANDOVER_DIFFERENT_MACHINES]
+    ] as const) {
+      const handover = 'server' in extra ? srv('caller') : 'mine'
+      const answer = await dispatch('openSession', {
+        handover,
+        callerSessionId: 'caller',
+        ...extra
+      })
+      expect(answer).toMatchObject({ ok: false, error: words })
+    }
+    expect(spawnSession).not.toHaveBeenCalled()
+    expect(sessionsPreviewHandOver).not.toHaveBeenCalled()
+  })
+
+  it('answers the rule’s refusal in its words before any tab starts', async () => {
+    sessionsPreviewHandOver.mockRejectedValueOnce(
+      new Error(
+        handoverRefusalMessage('This session is not a tab of the sidebar: only a tab hands over')
+      )
+    )
+    const answer = await dispatch('openSession', { handover: 'mine', callerSessionId: 'caller' })
+    expect(answer).toMatchObject({
+      ok: false,
+      error: 'This session is not a tab of the sidebar: only a tab hands over'
+    })
+    expect(spawnSession).not.toHaveBeenCalled()
+  })
+
+  it('names the open tab when the handover itself fails after the start', async () => {
+    sessionsHandOver.mockRejectedValueOnce(
+      new Error(handoverRefusalMessage('The session tab-1 keeps no record'))
+    )
+    const answer = await dispatch('openSession', { handover: 'mine', callerSessionId: 'caller' })
+    expect({ ...answer, requestId: undefined }).toEqual({
+      ok: true,
+      result: {
+        sessionId: 'tab-1',
+        groupId: null,
+        warnings: [
+          'The tab is open but the handover was not made: The session tab-1 keeps no record. Make it with clave_hand_over.'
+        ]
+      }
+    })
+  })
+
+  it('clave_hand_over folds a plain tab at once, the subject named by sessionId, to "mine" the caller', async () => {
+    const answer = await dispatch('handOver', {
+      callerSessionId: 'other',
+      sessionId: 'caller',
+      to: 'mine'
+    })
+    expect({ ...answer, requestId: undefined }).toEqual({
+      ok: true,
+      result: {
+        sessionId: 'caller',
+        to: 'other',
+        groupId: 'g1',
+        handover: {
+          from: 'caller',
+          name: NAME,
+          kind: 'fold',
+          changed: true,
+          renamed: [
+            { sessionId: 'caller', name: `(1/2) ${NAME}` },
+            { sessionId: 'other', name: NAME }
+          ],
+          nested: ['helper', 'caller'],
+          parentId: 'coord'
+        }
+      }
+    })
+    expect(sessionsHandOver).toHaveBeenCalledExactlyOnceWith('caller', 'other', undefined)
+    expect(sessionsChangeWork).not.toHaveBeenCalled()
+    expect(rows()).toEqual(['other', 'caller', 'helper'])
+    expect(useSessionStore.getState().sidebarUndoStack).toEqual([])
+  })
+  it('brings the window’s memory of the opens in line, as main’s is on road B', async () => {
+    useSessionStore.setState((state) => ({
+      sessions: [...state.sessions, { id: 'memo', name: 'memo', sessionType: 'local' } as never]
+    }))
+    // Only this window's memory says the caller opened memo, and other.
+    followOpener('memo', 'caller')
+    followOpener('other', 'caller')
+    await dispatch('handOver', { callerSessionId: 'caller', to: 'other' })
+    const listed = await dispatch('list', {})
+    const parents = new Map(
+      (listed.result as { sessions: Array<{ id: string; parentId?: string }> }).sessions.map(
+        (s) => [s.id, s.parentId]
+      )
+    )
+    expect(parents.get('memo')).toBe('other')
+    expect(parents.get('helper')).toBe('other')
+    // other answered the caller in that memory alone: it takes the caller's opener.
+    expect(parents.get('other')).toBe('coord')
+    followOpener('memo', null)
+    followOpener('other', null)
+    followOpener('helper', null)
+    // An open with handover keeps the same memory in line.
+    followOpener('memo', 'other')
+    await dispatch('openSession', { handover: 'other', callerSessionId: 'coord' })
+    const after = await dispatch('list', {})
+    const parent = (
+      after.result as { sessions: Array<{ id: string; parentId?: string }> }
+    ).sessions.find((s) => s.id === 'memo')?.parentId
+    expect(parent).toBe('tab-1')
+    followOpener('memo', null)
+  })
+
+  it('clave_hand_over offers a role a tab holds, and refuses two machines', async () => {
+    const lane = { unit: 'lane-a', kind: 'lane', label: 'A', role: 'lead', standing: 'current' }
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((s) => (s.id === 'caller' ? { ...s, work: lane as never } : s))
+    }))
+    const offered = await dispatch('handOver', { callerSessionId: 'caller', to: 'other' })
+    expect(offered).toMatchObject({ ok: true, result: { sessionId: 'caller' } })
+    expect(sessionsChangeWork).toHaveBeenCalledExactlyOnceWith('caller', {
+      type: 'offer',
+      to: 'other'
+    })
+    expect(sessionsHandOver).not.toHaveBeenCalled()
+    const split = await dispatch('handOver', { callerSessionId: 'other', to: srv('other') })
+    expect(split).toMatchObject({ ok: false, error: HANDOVER_DIFFERENT_MACHINES })
+    expect(sessionsHandOver).not.toHaveBeenCalled()
   })
 })

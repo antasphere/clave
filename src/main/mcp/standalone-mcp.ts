@@ -105,12 +105,14 @@ import { handoverEvents, type HandoverPlan } from '@clave/contract/handover-rule
 import type { WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import {
   HAND_OVER_DESCRIPTION,
+  HAND_OVER_TO_DESCRIPTION,
   HANDOVER_ARG_DESCRIPTION,
   SET_WORK_DESCRIPTION,
   handoverAnswer,
   handoverOpenRefusal,
   handoverSource,
-  inheritedOpenArgs
+  inheritedOpenArgs,
+  successorRows
 } from '../../shared/handover-tools'
 import {
   handOverChange,
@@ -402,7 +404,7 @@ function buildServer(
    * line with the records through `followOpenerIn` (each opener the plan
    * re-pointed, `to` itself when only this memory linked it to `from`, and
    * every tab it remembers `from` opening now answers `to`); then the rows
-   * placed, `to`'s against `from`'s and, for a fold, the folded rows with the
+   * placed, `to`'s with the tabs nested under it against `from`'s and, for a fold, the folded rows with the
    * tabs nested under them right after `to`. The place is best effort, as after an open:
    * the handover is the tool's work. Answers the group `to` sits in.
    */
@@ -418,7 +420,12 @@ function buildServer(
     }
     if (!sidebar) return null
     try {
-      sidebar.moveItems(SERVER_LAYOUT_KEY, [to], from, plan.placeSuccessor)
+      sidebar.moveItems(
+        SERVER_LAYOUT_KEY,
+        successorRows(rowRecords(), to, plan.fold),
+        from,
+        plan.placeSuccessor
+      )
       if (plan.kind === 'fold')
         sidebar.moveItems(SERVER_LAYOUT_KEY, withNested(rowRecords(), plan.fold), to, 'after')
     } catch {
@@ -1406,7 +1413,7 @@ function buildServer(
           .describe(
             'The tab that hands over, accepts or cancels: "mine" (the default) or any tab\'s session id'
           ),
-        to: z.string().optional().describe("The successor's session id"),
+        to: z.string().optional().describe(HAND_OVER_TO_DESCRIPTION),
         accept: z.boolean().optional().describe('Take over the role handed to you'),
         cancel: z.boolean().optional().describe('Withdraw your offer'),
         replace: z

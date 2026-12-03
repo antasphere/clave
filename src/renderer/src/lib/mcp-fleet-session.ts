@@ -121,7 +121,11 @@ export async function openFleetSession(
     resumeAccount?: { id: string; label?: string }
     callerSessionId?: string
     attachToParent?: boolean
-  }
+  },
+  /** A successor's links (PRDCT-5678): nested where the tab it takes over
+   *  from sat and answering its opener, both tabs of this server; never the
+   *  caller's. */
+  successor?: { under?: string | undefined; openedBy?: string | undefined }
 ): Promise<{ sessionId: string; groupId: string | null; serverId: string; warnings?: string[] }> {
   assertServerConnected(serverId)
   const mode = payload.mode ?? 'claude'
@@ -233,9 +237,14 @@ export async function openFleetSession(
     ...(mode !== 'terminal' && payload.resumeSessionId
       ? { resumeSessionId: payload.resumeSessionId }
       : {}),
-    ...(payload.attachToParent && payload.callerSessionId
-      ? { spawnedBy: payload.callerSessionId }
-      : {})
+    ...(successor
+      ? {
+          ...(successor.under ? { spawnedBy: successor.under } : {}),
+          ...(successor.openedBy ? { openedBy: successor.openedBy } : {})
+        }
+      : payload.attachToParent && payload.callerSessionId
+        ? { spawnedBy: payload.callerSessionId }
+        : {})
   })
   const info = await starting.catch((err: unknown) => {
     throw new Error(startRefusalText(err))
