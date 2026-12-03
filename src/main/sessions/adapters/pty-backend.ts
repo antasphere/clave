@@ -43,6 +43,7 @@ import { recordHarnessStart } from '../../usage-ledger'
 import { sanitizeWork, type WorkAssignment } from '@clave/contract/work-rules'
 import { sanitizeTabProjects, type TabProjects } from '@clave/contract/tab-projects-rules'
 import type { NestRecord } from '@clave/contract/nest-rules'
+import type { HandoverRecord } from '@clave/contract/handover-rules'
 import type { ContinuedFrom } from '@clave/contract/sessions'
 import { sameReport, sanitizeLimitReport, type LimitReport } from '../../../shared/limit-report'
 import {
@@ -2092,6 +2093,53 @@ export class PtyBackend {
     const meta = readSessionRecord(key)
     if (!meta) return false
     return writeSessionRecord({ ...meta, spawnedBy: under ?? undefined })
+  }
+
+  /** Every record as the handover rule reads it (PRDCT-5678): the nesting
+   *  rule's reading (`listNestRecords`), plus the name the tab shows (its
+   *  display name, else its folder name; empty when it has neither, for the
+   *  host to read the live title), its opener and its whole assignment. */
+  listHandoverRecords(): HandoverRecord[] {
+    sessionRecordsDir()
+    const storage = lazyTerminalPorts.storage
+    const out: HandoverRecord[] = []
+    for (const file of storage.list(SESSION_RECORDS_FOLDER).filter((f) => f.endsWith('.json'))) {
+      const raw = readJson(storage, `${SESSION_RECORDS_FOLDER}/${file}`)
+      if (!raw || typeof raw !== 'object') continue
+      const meta = raw as Partial<Record<keyof SessionRecord, unknown>>
+      const id = meta.id
+      if (typeof id !== 'string' || !id) continue
+      const work = sanitizeWork(meta.work)
+      const text = (v: unknown): string => (typeof v === 'string' ? v : '')
+      out.push({
+        id,
+        name: text(meta.displayName) || text(meta.folderName),
+        under: lineageOf(id, meta.spawnedBy, undefined) ?? null,
+        openedBy: lineageOf(id, meta.openedBy, undefined) ?? null,
+        workspaceId:
+          typeof meta.workspaceId === 'string' && meta.workspaceId ? meta.workspaceId : null,
+        windowKey: typeof meta.windowKey === 'string' && meta.windowKey ? meta.windowKey : null,
+        ...(meta.link ? { hidden: true } : {}),
+        ...(work ? { work } : {})
+      })
+    }
+    return out
+  }
+
+  /** Persist (or clear, with null) the tab that opened a session, its
+   *  record's `openedBy` (PRDCT-5678): the one write behind a handover's
+   *  openers. Mirrors setSessionSpawnedBy, and answers whether a record was
+   *  written: false for a session that keeps none, and for an opener that is
+   *  no session id or the session itself (`lineageOf`'s rule), which the
+   *  record never carries. */
+  setSessionOpenedBy(id: string, openedBy: string | null): boolean {
+    const next = openedBy === null ? undefined : lineageOf(id, openedBy, undefined)
+    if (openedBy !== null && next === undefined) return false
+    const key = this.recordKeyForSession(id)
+    if (!key) return false
+    const meta = readSessionRecord(key)
+    if (!meta) return false
+    return writeSessionRecord({ ...meta, openedBy: next })
   }
 
   /**

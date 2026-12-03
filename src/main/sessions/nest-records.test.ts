@@ -13,6 +13,9 @@ import { ptyManager } from '../pty-manager'
 import { sessionManager } from './session-manager'
 import { createSessionHost } from './host'
 import { sessionRecords } from './records'
+import { restartSession } from './lifecycle'
+import { resumeOptions } from './resume-options'
+import type { SessionRecord as WireRecord } from '@clave/contract/sessions'
 
 /**
  * Which tab a tab is nested under lives on its record, as `spawnedBy`
@@ -158,6 +161,102 @@ describe('the host’s nesting on a chat’s record, which only its id keys', ()
     expect(readRecord(id).spawnedBy).toBe(parent)
     expect(host.nest(id, null).changed).toBe(true)
     expect(readRecord(id)).not.toHaveProperty('spawnedBy')
+  })
+})
+
+describe('the opener on the record, which a handover re-points (PRDCT-5678)', () => {
+  it('is written, cleared with null, and refused for no session id, the session itself or no record', async () => {
+    const opener = await spawn()
+    const other = await spawn()
+    const child = await spawn({ openedBy: opener })
+    expect(ptyManager.setSessionOpenedBy(child, other)).toBe(true)
+    expect(readRecord(child).openedBy).toBe(other)
+    // The nest link is not touched.
+    expect(readRecord(child)).not.toHaveProperty('spawnedBy')
+    expect(ptyManager.setSessionOpenedBy(child, 'not-a-session-id')).toBe(false)
+    expect(ptyManager.setSessionOpenedBy(child, child)).toBe(false)
+    expect(readRecord(child).openedBy).toBe(other)
+    expect(ptyManager.setSessionOpenedBy(child, null)).toBe(true)
+    expect(readRecord(child)).not.toHaveProperty('openedBy')
+    expect(ptyManager.setSessionOpenedBy('77777777-7777-4777-8777-777777777777', other)).toBe(false)
+  })
+
+  it('a restart and an account switch carry the new opener, never the spawn’s', async () => {
+    const opener = await spawn()
+    const successor = await spawn()
+    const child = await spawn({ openedBy: opener })
+    ptyManager.setSessionOpenedBy(child, successor)
+    expect(ptyManager.restartSpawn(child, {})?.options.openedBy).toBe(successor)
+    expect(
+      ptyManager.restartSpawn(child, { claudeProfileId: 'second', claudeProfileLabel: 'Second' })
+        ?.options.openedBy
+    ).toBe(successor)
+    ptyManager.setSessionOpenedBy(child, null)
+    expect(ptyManager.restartSpawn(child, {})?.options.openedBy).toBeUndefined()
+  })
+
+  it('the restart itself keeps it, and a resume in place reads it off the record', async () => {
+    const opener = await spawn()
+    const successor = await spawn()
+    const child = await spawn({ openedBy: opener })
+    ptyManager.setSessionOpenedBy(child, successor)
+    await restartSession(child, {})
+    expect(readRecord(child).openedBy).toBe(successor)
+    expect(resumeOptions(readRecord(child) as unknown as WireRecord).openedBy).toBe(successor)
+  })
+})
+
+describe('listHandoverRecords', () => {
+  it('reads the nest’s reading, plus the name, the opener and the whole work', () => {
+    const parent = '11111111-1111-4111-8111-111111111111'
+    const child = '22222222-2222-4222-8222-222222222222'
+    const page = '33333333-3333-4333-8333-333333333333'
+    const worker = '44444444-4444-4444-8444-444444444444'
+    writeRecordFile({
+      id: parent,
+      cwd,
+      folderName: 'p',
+      displayName: 'Lane · Invoice export',
+      ...modes,
+      workspaceId: 'ws',
+      windowKey: 'w1'
+    })
+    writeRecordFile({
+      id: child,
+      cwd,
+      folderName: 'c',
+      ...modes,
+      spawnedBy: parent,
+      openedBy: parent
+    })
+    writeRecordFile({
+      id: page,
+      cwd,
+      folderName: 'v',
+      ...modes,
+      link: { kind: 'session-view', ownerId: parent },
+      openedBy: 'not-a-session-id'
+    })
+    writeRecordFile({ id: worker, cwd, folderName: 'w', ...modes, work: lead })
+    const byId = new Map(new PtyBackend().listHandoverRecords().map((r) => [r.id, r]))
+    expect(byId.get(parent)).toEqual({
+      id: parent,
+      name: 'Lane · Invoice export',
+      under: null,
+      openedBy: null,
+      workspaceId: 'ws',
+      windowKey: 'w1'
+    })
+    expect(byId.get(child)).toEqual({
+      id: child,
+      name: 'c',
+      under: parent,
+      openedBy: parent,
+      workspaceId: null,
+      windowKey: null
+    })
+    expect(byId.get(page)).toMatchObject({ id: page, openedBy: null, hidden: true })
+    expect(byId.get(worker)?.work).toEqual(lead)
   })
 })
 
