@@ -442,6 +442,70 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(readRecord(holder).spawnedBy).toBe(successor)
   })
 
+  /** A terminal that is not running: its record sits under its tmux name,
+   *  which only a live session gives, so this host cannot write it now. */
+  const stoppedTerminal = (id: string, key: string, extra: Record<string, unknown> = {}): void => {
+    fs.mkdirSync(path.join(dir, SESSION_RECORDS_FOLDER), { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, SESSION_RECORDS_FOLDER, `${key}.json`),
+      JSON.stringify({ id, tmuxName: key, cwd, folderName: 'p', ...modes, ...extra })
+    )
+  }
+  const recordFiles = (): string[] => {
+    const folder = path.join(dir, SESSION_RECORDS_FOLDER)
+    return fs
+      .readdirSync(folder)
+      .sort()
+      .map((f) => `${f}:${fs.readFileSync(path.join(folder, f), 'utf-8')}`)
+  }
+
+  it('refuses in words, writing nothing, a handover between two tabs that are not running', () => {
+    const from = '81818181-8181-4818-8818-818181818181'
+    const to = '82828282-8282-4828-8828-828282828282'
+    stoppedTerminal(from, 'clave-stopped-from', { displayName: NAME, userRenamed: true })
+    stoppedTerminal(to, 'clave-stopped-to')
+    const files = recordFiles()
+    expect(() => host.handOver(from, to, {})).toThrow(HandoverRefusal)
+    expect(() => host.handOver(from, to, {})).toThrow(
+      'This tab is not running, and its record cannot be written until it runs again: resume it, then hand over'
+    )
+    expect(recordFiles()).toEqual(files)
+  })
+
+  it('refuses in words, writing nothing, a successor that is not running', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const to = '82828282-8282-4828-8828-828282828282'
+    stoppedTerminal(to, 'clave-stopped-to')
+    const files = recordFiles()
+    expect(() => host.handOver(holder, to, {})).toThrow(
+      `The tab ${to} is not running, and its record cannot be written until it runs again: resume it, then hand over`
+    )
+    expect(recordFiles()).toEqual(files)
+  })
+
+  it('makes the handover when an earlier session of the chain is not running, and leaves it out of the answer', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const earlier = '83838383-8383-4838-8838-838383838383'
+    stoppedTerminal(earlier, 'clave-stopped-earlier', {
+      displayName: `(1/2) ${NAME}`,
+      userRenamed: true,
+      spawnedBy: holder
+    })
+    const successor = await spawn()
+    const plan = host.handOver(holder, successor, {})
+    expect(plan.changed).toBe(true)
+    expect(plan.renamed.map((r) => r.id)).toEqual([holder, successor])
+    expect(plan.nested.map((n) => n.id)).not.toContain(earlier)
+    expect(plan.fold).not.toContain(earlier)
+    expect(readRecord(holder).displayName).toBe(`(2/3) ${NAME}`)
+    expect(readRecord('clave-stopped-earlier')).toMatchObject({
+      displayName: `(1/2) ${NAME}`,
+      spawnedBy: holder
+    })
+  })
+
   it('refuses in words, writing nothing, when either tab keeps no record', async () => {
     const holder = await spawn()
     ptyManager.setSessionDisplayName(holder, NAME, true)
