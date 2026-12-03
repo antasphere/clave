@@ -1754,6 +1754,22 @@ export async function run(t) {
           (s) => !String(s.id).startsWith('clave-owner:')
         ).length
       const serverCount = async () => (await request(server, '/sessions')).length
+      /** True once the window's store holds these tabs: what the window's
+       *  road resolves an id against (`resolveTargetSession`). */
+      const windowHolds = async (ids) =>
+        (await until(
+          async () =>
+            (await win.evaluate(
+              (ids) =>
+                ids.every((id) =>
+                  window.__claveSessionStoreForTests.getState().sessions.some((s) => s.id === id)
+                ),
+              ids
+            ))
+              ? true
+              : null,
+          { tries: 120 }
+        )) === true
       const storeOrder = () =>
         win.evaluate(() => {
           const s = window.__claveSessionStoreForTests.getState()
@@ -2310,6 +2326,12 @@ export async function run(t) {
         const l2 = await agentOn(server, lead)
         const helped = await openOnServer(l2, 'Reports · fixtures')
         const heir = await chatOn(server, SERVER_PROFILE, workspace)
+        // Named from a Mac tab, on the window's road: the window resolves a
+        // server tab once its store holds it.
+        t.check(
+          'from the desktop: the window holds the lead and its successor',
+          await windowHolds([key(lead), key(heir.id)])
+        )
         await ok(o, 'clave_set_work', {
           sessionId: key(lead),
           unit: 'lane-reports',
@@ -2360,6 +2382,13 @@ export async function run(t) {
         const counts = async () => [await macCount(), await serverCount()]
         const n = await counts()
         const serverTab = (await chatOn(server, SERVER_PROFILE, workspace)).id
+        // Both calls below come from a Mac tab, on the window's road, which
+        // resolves a server tab once the window's store holds it: wait for
+        // that, so the rule answers rather than the lookup.
+        t.check(
+          'two machines: the window holds the server tab',
+          await windowHolds([key(serverTab)])
+        )
         const n2 = await counts()
         refused(
           'two machines: a Mac tab handing over to a successor on the server',
