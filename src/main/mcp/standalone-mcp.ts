@@ -210,6 +210,9 @@ interface OpenArgs {
   readonly account?: string | undefined
   readonly permissionMode?: string | undefined
   readonly effort?: string | undefined
+  /** Never an argument of the tool: a successor's way back to the skip mode,
+   *  inherited with its mode (PRDCT-5678). */
+  readonly allowDangerous?: boolean | undefined
   readonly provider?: string | undefined
   readonly thinking?: string | undefined
   readonly name?: string | undefined
@@ -752,7 +755,7 @@ function buildServer(
         dangerousMode: modes.dangerousMode,
         permissionMode: args.permissionMode,
         effort: args.effort,
-        allowDangerous: undefined
+        allowDangerous: args.allowDangerous
       }),
       ...(modes.piMode && args.provider !== undefined ? { piProvider: args.provider } : {}),
       ...(modes.piMode && args.thinking !== undefined ? { piThinking: args.thinking } : {})
@@ -799,7 +802,14 @@ function buildServer(
     // unless the call or the History says: never the remembered chat model.
     const resolved = resolveLaunch(request, resuming ? { ...facts, launchModel: undefined } : facts)
     if (!resolved.ok) throw new Error(resolved.reason)
-    return resolved.spawn
+    // A successor's way back to the skip mode (PRDCT-5678), on the rule the
+    // spawn applies to a mode: a Claude chat, in a mode short of bypass.
+    return args.allowDangerous === true &&
+      resolved.spawn.claudeMode &&
+      !resolved.spawn.dangerousMode &&
+      resolved.spawn.permissionMode !== undefined
+      ? { ...resolved.spawn, allowDangerous: true }
+      : resolved.spawn
   }
   /** The connection a stopped tab resumed in place moves to, judged on its own model. */
   const heldAccount = (

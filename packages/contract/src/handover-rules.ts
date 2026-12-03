@@ -88,6 +88,9 @@ export interface HandoverLaunch {
   profile?: string | undefined
   dangerous?: boolean | undefined
   permissionMode?: string | undefined
+  /** The way back to the skip mode, kept open as a Resume keeps it: the tab
+   *  was launched with the skip flag and its person then chose this mode. */
+  allowDangerous?: boolean | undefined
   effort?: string | undefined
   style?: string | undefined
 }

@@ -246,6 +246,8 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
       profile: 'chat:claude:yolo',
       dangerous: false,
       permissionMode: 'plan',
+      // The way back to the skip mode stays open, as a Resume keeps it.
+      allowDangerous: true,
       style: 'quiet'
     })
     expect(host.previewHandOver(effortful).launch).toEqual({
@@ -254,6 +256,22 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
       model: 'gpt-6.1-sol',
       dangerous: false,
       effort: 'high'
+    })
+    // In plan, never launched with the skip flag: no way back to keep.
+    const careful = '66666666-6666-4666-8666-666666666666'
+    writeRecordFile({
+      id: careful,
+      cwd,
+      folderName: 'c',
+      ...modes,
+      claudeMode: true,
+      permissionMode: 'plan'
+    })
+    expect(host.previewHandOver(careful).launch).toEqual({
+      cwd,
+      mode: 'claude',
+      dangerous: false,
+      permissionMode: 'plan'
     })
   })
 

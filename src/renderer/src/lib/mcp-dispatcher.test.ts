@@ -2557,6 +2557,7 @@ describe('a handover on the window road (PRDCT-5678)', () => {
       model: 'claude-opus-5-5',
       dangerous: false,
       permissionMode: 'plan',
+      allowDangerous: true,
       effort: 'high'
     }
     const asLaunched = { codexMode: false, claudeMode: true, dangerousMode: true }
@@ -2595,8 +2596,19 @@ describe('a handover on the window road (PRDCT-5678)', () => {
         model: 'claude-opus-5-5',
         dangerousMode: false,
         permissionMode: 'plan',
+        allowDangerous: true,
         effort: 'high'
       })
+    })
+
+    it('takes neither the tab’s mode nor its way back when the call names its own', async () => {
+      await dispatch('openSession', {
+        handover: 'mine',
+        callerSessionId: 'caller',
+        permissionMode: 'acceptEdits'
+      })
+      expect(spawned()).toMatchObject({ dangerousMode: false, permissionMode: 'acceptEdits' })
+      expect(spawned().allowDangerous).toBeUndefined()
     })
 
     it('opens a successor of a tab of a connected server the same way', async () => {
@@ -2627,6 +2639,7 @@ describe('a handover on the window road (PRDCT-5678)', () => {
         model: 'claude-opus-5-5',
         dangerousMode: false,
         permissionMode: 'plan',
+        allowDangerous: true,
         effort: 'high'
       })
     })

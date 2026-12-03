@@ -2780,7 +2780,7 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
    * the host keeps the names, links, openers and assignments on its records
    * and applies the real rules.
    */
-  async function handoverFixture(): Promise<{
+  async function handoverFixture(facts: { launch?: undefined } = {}): Promise<{
     f: Awaited<ReturnType<typeof sessionFixture>>
     links: Map<string, string>
     openers: Map<string, string>
@@ -2849,7 +2849,7 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
       if (session) box.f!.sessions.set(id, { ...session, title: name })
     }
     const f = await sessionFixture({
-      options: { publish: (event) => published.push(event) },
+      options: { publish: (event) => published.push(event), ...facts },
       host: {
         listAdoptableRecords: (ids?: ReadonlyArray<string>) =>
           records().filter((r) => !ids || ids.includes(r.id)),
@@ -3137,28 +3137,52 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     // The host read it off the record: a Claude chat launched with the skip
     // flag, which the person then left for plan, at an effort. The road
     // reads no launch of its own.
-    const { f } = await handoverFixture()
-    const host = f.host as { previewHandOver: SessionHostService['previewHandOver'] }
-    const preview = host.previewHandOver.bind(f.host)
-    host.previewHandOver = (from) => ({
-      ...preview(from),
-      launch: {
-        cwd: f.directory,
-        mode: 'claude',
-        model: 'claude-opus-5-5',
-        dangerous: false,
-        permissionMode: 'plan',
-        effort: 'high'
-      }
-    })
+    const planned = async (
+      facts: { launch?: undefined } = {}
+    ): Promise<Awaited<ReturnType<typeof handoverFixture>>['f']> => {
+      const { f } = await handoverFixture(facts)
+      const host = f.host as { previewHandOver: SessionHostService['previewHandOver'] }
+      const preview = host.previewHandOver.bind(f.host)
+      host.previewHandOver = (from) => ({
+        ...preview(from),
+        launch: {
+          cwd: f.directory,
+          mode: 'claude',
+          model: 'claude-opus-5-5',
+          dangerous: false,
+          permissionMode: 'plan',
+          allowDangerous: true,
+          effort: 'high'
+        }
+      })
+      return f
+    }
+    const f = await planned()
     payload(await open(f.client, { handover: 'mine' }))
+    // The mode the person chose, and the way back a Resume would keep open.
     expect(f.started[0].options).toMatchObject({
       claudeMode: true,
       codexMode: false,
       model: 'claude-opus-5-5',
       dangerousMode: false,
       permissionMode: 'plan',
+      allowDangerous: true,
       effort: 'high'
+    })
+    // A call naming its own mode takes neither the tab's mode nor its way back.
+    const own = await planned()
+    payload(await open(own.client, { handover: 'mine', permissionMode: 'acceptEdits' }))
+    expect(own.started[0].options).toMatchObject({ permissionMode: 'acceptEdits' })
+    expect(own.started[0].options).not.toHaveProperty('allowDangerous')
+    // A server with no launch facts resolves the spawn the older way: the
+    // same mode and the same way back.
+    const bare = await planned({ launch: undefined })
+    payload(await open(bare.client, { handover: 'mine' }))
+    expect(bare.started[0].options).toMatchObject({
+      claudeMode: true,
+      dangerousMode: false,
+      permissionMode: 'plan',
+      allowDangerous: true
     })
   }, 15_000)
 
