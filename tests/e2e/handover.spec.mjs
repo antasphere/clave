@@ -2131,6 +2131,14 @@ export async function run(t) {
         const p = await chatOn(server, SERVER_PROFILE, workspace)
         await ok(p.mcp, 'clave_rename', { target: 'session', id: 'mine', name: 'Lane · Refunds' })
         const q = await chatOn(server, SERVER_PROFILE, workspace)
+        // The window names a server tab once it holds it, as clave_list
+        // lists it to an agent: both rows are in the sidebar first.
+        await eventually(
+          async () =>
+            (await win.locator(ownRowSel(key(p.id))).count()) === 1 &&
+            (await win.locator(ownRowSel(key(q.id))).count()) === 1,
+          'the two server tabs are in the desktop’s sidebar'
+        )
         const done = await o.call('clave_hand_over', { sessionId: key(p.id), to: key(q.id) })
         eq(
           'from the desktop: two server tabs with no work hand over at once',

@@ -5,7 +5,13 @@
  * (each change acknowledged by the stand-in CLI, so written back on the
  * record as a real chat writes it), hands over: its successor starts in
  * `plan` at `high`, not skipping permissions. A chat that still skips gives
- * a successor that skips. Proven on the Mac's served tools, on a Clave
+ * a successor that skips. The way back to the skip mode is read on the
+ * RECORD for a chat (`dangerousMode`: bypass available, what a Resume and
+ * the next successor inherit): kept for a successor of a chat that left
+ * skipping, absent otherwise, and absent when the call names a mode or the
+ * skip flag. The CLI's flag for it is the chat view's own (every chat not
+ * started in bypass carries it), checked once per setting so a change to
+ * that rule shows. Proven on the Mac's served tools, on a Clave
  * server's own tools, and on the window's road for a tab of the Mac and a tab
  * of a connected server.
  *
@@ -16,7 +22,9 @@
  *
  * Fails if: a successor starts on its predecessor's launch flags rather than
  * on what it ran at, skips permissions after its predecessor left bypass,
- * loses the effort, or is given a view other than the rule's.
+ * loses the effort, keeps or loses the way back on its record against the
+ * rule, is given a view other than the rule's, or a chat not started in
+ * bypass stops carrying the chat view's way-back flag.
  *
  * Agents are stand-ins: `fixtures/claude-settings-stub.mjs` (answers the
  * mode and effort changes as Claude Code does, logs each process's argv in
@@ -155,83 +163,205 @@ export async function run(t) {
     )
 
   /**
-   * The three cases on one road. `road` gives: `open(args)` (the tool call's
-   * rpc), `chat(name, extra)` (a chat started with its first message, its
-   * id), `write(id, input)`, `record(id)`, `root` (where the stand-ins log),
-   * `ref(id)` (the id as the caller names it), `raw(ref)` and `roadIs()`.
+   * The cases on one road. `road` gives: `open(args)` (the tool call's rpc),
+   * `chat(name, { dangerous } | { permissionMode })` (a chat started with its
+   * first message, its id as the machine names it), `write(id, input)`,
+   * `record(id)`, `root` (where the stand-ins log), `ref(id)` (the id as the
+   * caller names it), `raw(ref)`, `kick(ref)` on a Mac (the first message
+   * that starts a chat's CLI there) and `roadIs()`.
+   *
+   * The way back to the skip mode is read twice: the CLI's flag for it
+   * (`--allow-dangerously-skip-permissions`, `claude-adapter.ts`) and the
+   * record's `dangerousMode` (« bypass is available to this chat »,
+   * `pty-manager.ts`, the record written at spawn), which is what a Resume
+   * and the next successor inherit.
    */
   async function launchCases(label, road) {
-    // A chat started skipping permissions, then put in plan and on high.
-    const P = await road.chat('Lane · Plan')
-    const started = await until(() =>
-      road.record(P)?.permissionMode === 'bypassPermissions' ? true : null
-    )
-    t.check(`${label}: the chat starts skipping permissions`, started === true, {
-      record: road.record(P),
-      argv: launchOf(argvOf(road.root, P))
+    const ALLOW = '--allow-dangerously-skip-permissions'
+    const wayBack = (argv, rec) => ({
+      cliFlag: !!argv && argv.includes(ALLOW),
+      record: rec?.dangerousMode === true
     })
-    // Its first turn answered (that turn's init frame reports the launch's
-    // mode), then the person picks plan and High.
-    await until(() => (answeredIn(road.root, P) ? true : null), { tries: 120 })
-    await new Promise((r) => setTimeout(r, 1500))
-    await road.write(P, { type: 'set_permission_mode', mode: 'plan' })
-    await road.write(P, { type: 'set_effort', effort: 'high' })
-    const moved = await until(
-      () => {
-        const r = road.record(P)
-        return r?.permissionMode === 'plan' && r?.effort === 'high' ? true : null
-      },
-      { tries: 120 }
-    )
-    t.check(`${label}: its record says plan and high, as the CLI acknowledged`, moved === true, {
-      record: road.record(P)
-    })
-    const one = await road.open({ handover: road.ref(P), prompt: 'take over' })
-    const S = toolPayload(one)?.sessionId ?? null
-    t.check(`${label}: the handover opens a successor`, !toolErrored(one) && !!S, {
-      got: toolPayload(one) ?? errorText(one)
-    })
+    const settle = () => new Promise((r) => setTimeout(r, 1500))
+    /** The successors that start in a mode short of bypass with no way back
+     *  on their record: what their CLI was started with. */
+    const notInBypass = []
+    /** A chat launched with the skip flag whose person then chose plan (and
+     *  High, when `effort`): each change acknowledged by the CLI. */
+    const skipThenPlan = async (name, effort) => {
+      const P = await road.chat(name, { dangerous: true })
+      const started = await until(() =>
+        road.record(P)?.permissionMode === 'bypassPermissions' ? true : null
+      )
+      t.check(`${label}: ${name} starts skipping permissions`, started === true, {
+        record: road.record(P),
+        argv: launchOf(argvOf(road.root, P))
+      })
+      // Its first turn answered (that turn's init frame reports the launch's
+      // mode), then the person's picks.
+      await until(() => (answeredIn(road.root, P) ? true : null), { tries: 120 })
+      await settle()
+      await road.write(P, { type: 'set_permission_mode', mode: 'plan' })
+      if (effort) await road.write(P, { type: 'set_effort', effort })
+      const moved = await until(
+        () => {
+          const r = road.record(P)
+          return r?.permissionMode === 'plan' && (!effort || r?.effort === effort) ? true : null
+        },
+        { tries: 120 }
+      )
+      t.check(`${label}: ${name}'s record says plan, as the CLI acknowledged`, moved === true, {
+        record: road.record(P)
+      })
+      return P
+    }
+    /** A handover of the tab the caller names `ref`, and what its successor
+     *  was started with. */
+    const handOver = async (ref, extra = {}) => {
+      const rpc = await road.open({ handover: ref, prompt: 'take over', ...extra })
+      const S = toolPayload(rpc)?.sessionId ?? null
+      if (road.kick && S) await road.kick(S)
+      const argv = S ? await until(() => argvOf(road.root, road.raw(S)), { tries: 120 }) : null
+      const rec = S ? await until(() => road.record(road.raw(S))) : null
+      return { S, argv, rec, got: toolPayload(rpc) ?? errorText(rpc) }
+    }
+
+    // The skip flag, then plan and High: the successor starts in plan at
+    // High with the way back open, not skipping.
+    const P = await skipThenPlan('Lane · Plan', 'high')
+    const one = await handOver(road.ref(P))
+    t.check(`${label}: the handover opens a successor`, !!one.S, one.got)
     if (road.roadIs) eq(`${label}: on the expected road`, await road.roadIs(), road.expectRoad)
-    if (road.kick && S) await road.kick(S)
-    const sArgv = await until(() => argvOf(road.root, road.raw(S ?? '')), { tries: 120 })
     eq(
       `${label}: the successor starts in plan at high, not skipping permissions`,
-      launchOf(sArgv),
+      launchOf(one.argv),
       { permissionMode: 'plan', effort: 'high' },
-      { argv: sArgv, record: road.record(road.raw(S ?? '')) }
+      { argv: one.argv, record: one.rec }
     )
     eq(
-      `${label}: and its record says so`,
-      [
-        road.record(road.raw(S ?? ''))?.dangerousMode ?? false,
-        road.record(road.raw(S ?? ''))?.permissionMode ?? null
-      ],
-      [false, 'plan']
+      `${label}: its record says plan, with bypass available (the way back kept, as a Resume keeps it)`,
+      [one.rec?.dangerousMode ?? false, one.rec?.permissionMode ?? null],
+      [true, 'plan']
     )
+    eq(`${label}: the way back is open, on the CLI and on the record`, wayBack(one.argv, one.rec), {
+      cliFlag: true,
+      record: true
+    })
+    eq(`${label}: a successor of a chat is a chat`, one.rec?.launchProfileId ?? null, CHAT)
+
+    // A chain: that successor hands over in turn.
+    await until(() => (answeredIn(road.root, road.raw(one.S ?? '')) ? true : null), {
+      tries: 120
+    })
+    await until(() => (road.record(road.raw(one.S ?? ''))?.permissionMode === 'plan' ? true : null))
+    await settle()
+    {
+      const third = await handOver(one.S)
+      eq(
+        `${label}: in a chain, the third tab still starts in plan with the way back open`,
+        [launchOf(third.argv)?.permissionMode ?? null, wayBack(third.argv, third.rec)],
+        ['plan', { cliFlag: true, record: true }],
+        { argv: third.argv, record: third.rec, got: third.got }
+      )
+    }
+
+    // A chat in plan never launched with the skip flag: no way back.
+    {
+      const N = await road.chat('Lane · Planned', { permissionMode: 'plan' })
+      await until(() => (answeredIn(road.root, N) ? true : null), { tries: 120 })
+      await until(() => (road.record(N)?.permissionMode === 'plan' ? true : null))
+      await settle()
+      const h = await handOver(road.ref(N))
+      eq(
+        `${label}: a chat in plan never launched skipping gives a successor in plan`,
+        launchOf(h.argv)?.permissionMode ?? null,
+        'plan',
+        { argv: h.argv, record: h.rec }
+      )
+      eq(
+        `${label}: with no way back on the record (dangerousMode false)`,
+        wayBack(h.argv, h.rec).record,
+        false,
+        { record: h.rec }
+      )
+      notInBypass.push(h.argv)
+    }
+
+    // A call that names a mode or the skip flag inherits none of the three.
+    {
+      const A = await skipThenPlan('Lane · Accept')
+      const h = await handOver(road.ref(A), { permissionMode: 'acceptEdits' })
+      eq(
+        `${label}: permissionMode "acceptEdits" named: the successor starts in acceptEdits`,
+        launchOf(h.argv)?.permissionMode ?? null,
+        'acceptEdits',
+        { argv: h.argv, record: h.rec, got: h.got }
+      )
+      eq(
+        `${label}: without the way back on the record (dangerousMode false)`,
+        wayBack(h.argv, h.rec).record,
+        false,
+        { record: h.rec }
+      )
+      notInBypass.push(h.argv)
+    }
+    {
+      const D = await skipThenPlan('Lane · Default')
+      const h = await handOver(road.ref(D), { dangerous: false })
+      const mode = launchOf(h.argv)?.permissionMode ?? null
+      t.check(
+        `${label}: dangerous: false named: the successor starts in the default mode, neither plan nor skipping`,
+        !!h.argv && mode !== 'plan' && mode !== 'bypassPermissions',
+        { mode, argv: h.argv, record: h.rec, got: h.got }
+      )
+      eq(
+        `${label}: and without the way back on the record (dangerousMode false)`,
+        wayBack(h.argv, h.rec).record,
+        false,
+        { record: h.rec }
+      )
+      notInBypass.push(h.argv)
+    }
+    {
+      const B = await skipThenPlan('Lane · Skip again')
+      const h = await handOver(road.ref(B), { dangerous: true })
+      eq(
+        `${label}: dangerous: true named: the successor skips permissions`,
+        launchOf(h.argv)?.permissionMode ?? null,
+        'bypassPermissions',
+        { argv: h.argv, record: h.rec, got: h.got }
+      )
+    }
+
+    // The chat view's own rule, not the handover's: every Claude chat that
+    // does not start in bypass is given the CLI's flag that makes the switch
+    // to bypass possible (`claude-adapter.ts`, « Every chat can reach bypass
+    // from its mode menu »), whatever its predecessor was. Kept visible so a
+    // change to that rule shows here.
     eq(
-      `${label}: a successor of a chat is a chat`,
-      road.record(road.raw(S ?? ''))?.launchProfileId ?? null,
-      CHAT
+      `${label}: chat view rule (not the handover's): a chat not started in bypass carries ${ALLOW}`,
+      notInBypass.map((argv) => !!argv && argv.includes(ALLOW)),
+      [true, true, true],
+      { argvs: notInBypass }
     )
 
-    // A chat that still skips permissions.
-    const Q = await road.chat('Lane · Bypass')
-    const skips = await until(() =>
-      road.record(Q)?.permissionMode === 'bypassPermissions' ? true : null
-    )
-    t.check(`${label}: a second chat still skips permissions`, skips === true, {
-      record: road.record(Q)
-    })
-    const two = await road.open({ handover: road.ref(Q), prompt: 'take over' })
-    const S2 = toolPayload(two)?.sessionId ?? null
-    if (road.kick && S2) await road.kick(S2)
-    const s2Argv = await until(() => argvOf(road.root, road.raw(S2 ?? '')), { tries: 120 })
-    eq(
-      `${label}: its successor skips permissions too`,
-      launchOf(s2Argv)?.permissionMode,
-      'bypassPermissions',
-      { argv: s2Argv, got: toolPayload(two) ?? errorText(two) }
-    )
+    // A chat that still skips permissions gives a successor that skips.
+    {
+      const Q = await road.chat('Lane · Bypass', { dangerous: true })
+      const skips = await until(() =>
+        road.record(Q)?.permissionMode === 'bypassPermissions' ? true : null
+      )
+      t.check(`${label}: a chat still skips permissions`, skips === true, {
+        record: road.record(Q)
+      })
+      const h = await handOver(road.ref(Q))
+      eq(
+        `${label}: its successor skips permissions too`,
+        launchOf(h.argv)?.permissionMode ?? null,
+        'bypassPermissions',
+        { argv: h.argv, got: h.got }
+      )
+    }
   }
 
   // ── 1. The Mac's served tools (no server connected) ──
@@ -266,13 +396,13 @@ export async function run(t) {
         raw: (id) => id,
         open,
         kick,
-        chat: async (name) => {
+        chat: async (name, launch = { dangerous: true }) => {
           const id = toolPayload(
             await open({
               cwd: ROOT,
               mode: 'claude',
               profile: CHAT,
-              dangerous: true,
+              ...launch,
               name
             })
           )?.sessionId
@@ -380,13 +510,13 @@ export async function run(t) {
         ref: (id) => id,
         raw: (id) => id,
         open,
-        chat: async (name) =>
+        chat: async (name, launch = { dangerous: true }) =>
           toolPayload(
             await open({
               cwd: server.root,
               mode: 'claude',
               profile: CHAT,
-              dangerous: true,
+              ...launch,
               name,
               prompt: `${name}: first message`
             })
@@ -481,14 +611,14 @@ export async function run(t) {
         raw: (id) => id,
         open,
         kick: typeInto(win),
-        chat: async (name) => {
+        chat: async (name, launch = { dangerous: true }) => {
           const id = toolPayload(
             await open({
               server: 'local',
               cwd: macRoot,
               mode: 'claude',
               profile: CHAT,
-              dangerous: true,
+              ...launch,
               name
             })
           )?.sessionId
@@ -523,13 +653,14 @@ export async function run(t) {
         ref: key,
         raw,
         open,
-        chat: async (name) => {
+        chat: async (name, launch = { dangerous: true }) => {
           const s = await request(server, '/sessions/start', {
             cwd: server.root,
             options: {
               claudeMode: true,
               launchProfileId: CHAT,
-              dangerousMode: true,
+              ...(launch.dangerous ? { dangerousMode: true } : {}),
+              ...(launch.permissionMode ? { permissionMode: launch.permissionMode } : {}),
               workspaceId: workspace
             }
           })
