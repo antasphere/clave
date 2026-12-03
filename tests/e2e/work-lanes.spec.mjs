@@ -232,6 +232,33 @@ export async function run(t) {
       })
       t.equal('every tab the agents opened has joined the window', joined, true)
     }
+    // Lane B's lead was handed over twice while the wave was built (s37 to
+    // s08, then s08 to s09): the newest holds the first lead's name and the
+    // earlier holders are renumbered under it by rank, `(1/3)` then `(2/3)`.
+    {
+      const ids = all['mobile-beta'].ids
+      const base = 'Lane B · first lead · handed over'
+      // Read on the agents' own road. A window still taking in sixty tabs may
+      // answer a listing late: an unanswered read is read again.
+      const names = async () => {
+        const rpc = await seedClient.call('clave_list', {})
+        if (toolErrored(rpc)) return { unanswered: rpc?.result?.content?.[0]?.text ?? rpc }
+        const listed = toolPayload(rpc)?.sessions ?? []
+        return ['s37', 's08', 's09'].map((k) => listed.find((x) => x.id === ids[k])?.name ?? null)
+      }
+      const want = [`(1/3) ${base}`, `(2/3) ${base}`, base]
+      const got = await until(
+        async () => {
+          const n = await names()
+          return JSON.stringify(n) === JSON.stringify(want) ? n : null
+        },
+        { tries: 120 }
+      )
+      t.check('lane B: two accepted handovers number the chain (1/3), (2/3)', !!got, {
+        expected: want,
+        got: await names()
+      })
+    }
 
     // ── 2. The sidebar draws one entry per unit, from the records alone ──
     for (const shape of SHAPES) {
@@ -506,9 +533,11 @@ export async function run(t) {
           target: await entry(win, unit).getAttribute('data-work-target')
         })
       }
-      // An accepted handover renames (Valentin, 6 November 2026): the
-      // successor takes its predecessor's exact name, the predecessor
-      // becomes `<name> · gen <n>`, so no two open tabs share one name.
+      // An accepted handover renames, in the fold's numbering (PRDCT-5678):
+      // the successor takes its predecessor's exact name, the predecessor
+      // becomes `(g/N) <name>` (g its rank among the role's holders, N the
+      // chain's count with the successor), so no two open tabs share one name.
+      // Lane C's lead hands over for the first time here: `(1/2) <name>`.
       for (const step of phase.steps ?? []) {
         if (step.change.type !== 'accept' || step.as === 'human') continue
         const listed = (await callMcp(app, 'list', {}))?.sessions ?? []
@@ -522,9 +551,9 @@ export async function run(t) {
           namesBefore[predecessor]
         )
         t.equal(
-          `${phase.name}: the predecessor's name says its generation`,
+          `${phase.name}: the predecessor's name is numbered under it`,
           nameOf(predecessor),
-          `${namesBefore[predecessor]} · gen 1`
+          `(1/2) ${namesBefore[predecessor]}`
         )
       }
       const after = await readEntries(win, MB)

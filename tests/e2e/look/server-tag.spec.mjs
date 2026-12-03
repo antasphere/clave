@@ -64,11 +64,11 @@ export async function run(t) {
         })
       )?.sessionId
     const lead = await open('Lane · Invoice export')
-    const gen1 = await open('Lane · Invoice export · gen 1')
-    const gen2 = await open('Lane · Invoice export · gen 2')
+    const rank1 = await open('(1/3) Lane · Invoice export')
+    const rank2 = await open('(2/3) Lane · Invoice export')
     const notes = await open('Release notes')
-    for (const id of [lead, gen1, gen2, notes]) await row(win, id).waitFor()
-    for (const id of [gen1, gen2]) {
+    for (const id of [lead, rank1, rank2, notes]) await row(win, id).waitFor()
+    for (const id of [rank1, rank2]) {
       const nested = await win.evaluate(
         ([id, under]) => window.__claveSessionStoreForTests.getState().nestSession(id, under),
         [id, lead]
