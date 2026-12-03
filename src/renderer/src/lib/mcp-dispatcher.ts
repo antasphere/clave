@@ -500,6 +500,15 @@ const messagingParents = new Map<string, string>()
 // there alone, and a window reload emptied the map above, so a coordinator
 // was "not related" to every server lane it had opened.
 const persistedParents = new Map<string, string>()
+/** The server said a tab's opener changed (`session.opener_changed`,
+ *  PRDCT-5678): the window's own memory of the opens follows, whoever made
+ *  the handover. Its entry goes from both maps, and comes back in the live
+ *  one when it answers a tab now; cleared, the record's word is read. */
+export function followOpener(id: string, openedBy: string | null): void {
+  messagingParents.delete(id)
+  persistedParents.delete(id)
+  if (openedBy && openedBy !== id) messagingParents.set(id, openedBy)
+}
 const messagingParentOf = (session: Session): string | undefined =>
   messagingParents.get(session.id) ??
   persistedParents.get(session.id) ??

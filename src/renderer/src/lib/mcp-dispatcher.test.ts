@@ -66,7 +66,7 @@ vi.mock('../store/server-settings-store', () => ({
   loadServerSettings: launchInput.loadServerSettings,
   serverSettingsFor: launchInput.serverSettingsFor
 }))
-import { openSessionProgrammatically, initMcpDispatcher } from './mcp-dispatcher'
+import { openSessionProgrammatically, initMcpDispatcher, followOpener } from './mcp-dispatcher'
 import { usePinnedStore } from '../store/pinned-store'
 import { LOCAL_SERVER_ID, resourceKey } from '@clave/contract/fleet'
 import { useProviderConnectionsStore } from '../store/provider-connections-store'
@@ -2273,5 +2273,47 @@ describe('clave_list lists a server’s tabs as the server has them (#423, PRDCT
     const rows = await listed()
     expect(rows.find((s) => s.id === grouped)?.groupId).toBe(group)
     expect(rows.find((s) => s.id === phone)?.groupId).toBeNull()
+  })
+})
+
+/* PRDCT-5678: a handover re-points openers on the records and the server says
+   so (`session.opener_changed`); the window's own memory of the opens, which
+   answers "parent" before the record, follows it. */
+describe('the window’s memory of the opens follows the server’s opener event', () => {
+  const listParents = async (
+    lineage: Record<string, string>
+  ): Promise<Map<string, string | undefined>> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ result?: unknown }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    globals.window.electronAPI.lineageParents = vi.fn(async () => lineage)
+    const unsubscribe = initMcpDispatcher()
+    await new Promise((r) => setTimeout(r, 0))
+    receive({ requestId: 'list', command: 'list', payload: {} })
+    const answer = (await response) as {
+      result: { sessions: Array<{ id: string; parentId?: string }> }
+    }
+    unsubscribe()
+    return new Map(answer.result.sessions.map((s) => [s.id, s.parentId]))
+  }
+
+  it('answers the new opener after the event, and the record’s once it is cleared', async () => {
+    useSessionStore.setState({
+      sessions: [
+        { id: 'heir-5678', cwd: '/repo', sessionType: 'local', openedBy: 'record-opener' } as never
+      ],
+      groups: []
+    })
+    // Main's memory says the lead opened it, which wins over the record.
+    expect((await listParents({ 'heir-5678': 'lead-5678' })).get('heir-5678')).toBe('lead-5678')
+    followOpener('heir-5678', 'coord-5678')
+    expect((await listParents({})).get('heir-5678')).toBe('coord-5678')
+    followOpener('heir-5678', null)
+    expect((await listParents({})).get('heir-5678')).toBe('record-opener')
   })
 })
