@@ -467,7 +467,7 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     const files = recordFiles()
     expect(() => host.handOver(from, to, {})).toThrow(HandoverRefusal)
     expect(() => host.handOver(from, to, {})).toThrow(
-      'This tab is not running, and its record cannot be written until it runs again: resume it, then hand over'
+      "This tab's record cannot be written right now: try again in a moment, and if the tab is stopped, resume it first"
     )
     expect(recordFiles()).toEqual(files)
   })
@@ -479,7 +479,7 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     stoppedTerminal(to, 'clave-stopped-to')
     const files = recordFiles()
     expect(() => host.handOver(holder, to, {})).toThrow(
-      `The tab ${to} is not running, and its record cannot be written until it runs again: resume it, then hand over`
+      `The record of the tab ${to} cannot be written right now: try again in a moment, and if that tab is stopped, resume it first`
     )
     expect(recordFiles()).toEqual(files)
   })
