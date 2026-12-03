@@ -49,7 +49,8 @@ import {
 import {
   openStyleField,
   resolveProfileRef,
-  resolveSpawnModes
+  resolveSpawnModes,
+  withOpenChat
 } from '../../shared/open-session-modes'
 import { HARNESSES, HARNESS_BY_ID } from '../../shared/harness'
 import {
@@ -476,7 +477,13 @@ async function successorOf(
   return {
     from: fromSession.id,
     preview,
-    p: inheritedOpenArgs(p as Payload & InheritableOpenArgs, source, profileFamilyOf(ctx)),
+    // Its view decided once its launch is inherited: a profile it inherited
+    // decides, none opens as a plain open would (`withOpenChat`).
+    p: withOpenChat(
+      inheritedOpenArgs(p as Payload & InheritableOpenArgs, source, profileFamilyOf(ctx)),
+      ctx.shell.interactionMode?.() ?? 'terminal',
+      process.platform
+    ),
     windowKey: fromSession.windowKey || key,
     ...(workspaceId !== undefined ? { workspaceId } : {})
   }

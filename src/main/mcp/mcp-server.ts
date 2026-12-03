@@ -31,7 +31,7 @@ import {
   STYLE_ARGUMENT_DESCRIPTION,
   STYLE_ARGUMENT_MAX,
   chatDefaultFor,
-  chatOfInteractionMode
+  withOpenChat
 } from '../../shared/open-session-modes'
 import { getLaunchSettings } from '../launch-settings'
 import { getPreference } from '../ipc-handlers/clave-file-handlers'
@@ -820,20 +820,15 @@ async function runCommand(command: string, payload: unknown, caller?: string): P
       // interaction mode (PRDCT-4175, PRDCT-4425): decided here, once, so
       // every road after this one (served, window, fleet) receives an
       // explicit flag. A named profile decides for itself; a Claude chat
-      // is not offered on Windows, where its terminal stays the answer.
-      if (p.chat === undefined && !handover) {
-        const mode = typeof p.mode === 'string' ? p.mode : undefined
-        const chat = chatOfInteractionMode(
-          {
-            ...(mode ? { mode: mode as Parameters<typeof chatOfInteractionMode>[0]['mode'] } : {}),
-            ...(typeof p.profile === 'string' ? { profile: p.profile } : {})
-          },
-          getLaunchSettings().interactionMode
+      // is not offered on Windows, where its terminal stays the answer
+      // (`withOpenChat`). A successor's is decided by its road, once its
+      // launch is inherited (PRDCT-5678).
+      if (!handover)
+        p = withOpenChat(
+          p as typeof p & { mode?: string; chat?: boolean; profile?: string },
+          getLaunchSettings().interactionMode,
+          process.platform
         )
-        const claudeOnWindows =
-          process.platform === 'win32' && (mode === undefined || mode === 'claude')
-        if (chat !== undefined && !(chat && claudeOnWindows)) p = { ...p, chat }
-      }
     }
     if (command === 'openWindow') {
       result = await openWindowFromTool(p, callerSessionId)

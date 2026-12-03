@@ -2120,6 +2120,33 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     expect(rowsOf(h)).toEqual(['caller', 'other', 'new-1', 'helper'])
   })
 
+  it('decides the successor’s view once its launch is inherited', async () => {
+    // A chat tab's successor is the chat its profile opens, whatever the
+    // person's launcher says.
+    const chat = handoverWorld()
+    const terminalLauncher = (h: Harness): Partial<ServedContext> => ({
+      shell: { ...h.ctx().shell, interactionMode: () => 'terminal' }
+    })
+    await run(chat, 'openSession', { handover: 'mine' }, terminalLauncher(chat))
+    expect(startOptions(chat).launchProfileId).toBe('chat:codex:yolo')
+    // A tab whose record names no profile: its successor opens the way the
+    // person's launcher does, a chat here, a terminal there.
+    for (const [mode, profile] of [
+      ['chat', 'codex-chat'],
+      ['terminal', undefined]
+    ] as const) {
+      const h = handoverWorld()
+      h.w.records.caller = { ...h.w.records.caller, launchProfileId: undefined }
+      await run(
+        h,
+        'openSession',
+        { handover: 'mine' },
+        { shell: { ...h.ctx().shell, interactionMode: () => mode } }
+      )
+      expect(startOptions(h).launchProfileId).toBe(profile)
+    }
+  })
+
   it('starts the successor in the workspace the rule reads for the tab, none for none', async () => {
     // The rule reads a record with no workspace as its folder's; one under
     // no root as none, and the successor then starts in none, never the
