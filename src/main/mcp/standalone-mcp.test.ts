@@ -3144,7 +3144,7 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
       'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
     )
     expect(errorText(await open(f.client, { handover: 'ghost' }))).toContain(
-      'Unknown session "ghost".'
+      'No tab of this server has the id "ghost": a tab hands over to a tab of its own machine'
     )
     expect(f.started).toHaveLength(0)
   }, 15_000)
@@ -3287,6 +3287,32 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(again).toMatchObject({ groupId, handover: { changed: false } })
     expect(moved).toEqual([])
     expect(groupOf(f.sidebar, groupId)).toEqual(rows)
+  }, 15_000)
+
+  it('says a handover goes to a tab of this machine when it names an id the server does not hold', async () => {
+    const { f, links, published } = await handoverFixture()
+    const linksBefore = new Map(links)
+    const notHere = (id: string): string =>
+      `No tab of this server has the id "${id}": a tab hands over to a tab of its own machine`
+    expect(errorText(await open(f.client, { handover: 'elsewhere-1' }))).toContain(
+      notHere('elsewhere-1')
+    )
+    expect(
+      errorText(
+        await f.client.callTool({ name: 'clave_hand_over', arguments: { to: 'elsewhere-2' } })
+      )
+    ).toContain(notHere('elsewhere-2'))
+    expect(
+      errorText(
+        await f.client.callTool({
+          name: 'clave_hand_over',
+          arguments: { sessionId: 'elsewhere-3', to: 'other' }
+        })
+      )
+    ).toContain(notHere('elsewhere-3'))
+    expect(f.started).toHaveLength(0)
+    expect(links).toEqual(linksBefore)
+    expect(published).toEqual([])
   }, 15_000)
 
   it('clave_hand_over folds a plain tab at once, the subject named by sessionId', async () => {

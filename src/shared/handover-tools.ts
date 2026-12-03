@@ -41,6 +41,12 @@ export const HANDOVER_SERVER_NOT_NAMED = 'Clave server is not available'
 export const HANDOVER_DIFFERENT_MACHINES =
   'The two tabs are on different machines: a tab hands over to a tab of its own machine'
 
+/** A server's own tools, when a handover names an id none of its tabs has
+ *  (PRDCT-5678): most often a tab of another machine, which a server cannot
+ *  see, so the answer says the rule rather than only « unknown ». */
+export const HANDOVER_TAB_NOT_ON_SERVER = (id: string): string =>
+  `No tab of this server has the id "${id}": a tab hands over to a tab of its own machine`
+
 /** What a tab the server no longer knows is answered with. */
 export const HANDOVER_TAB_GONE = 'That tab is gone'
 

@@ -107,6 +107,7 @@ import {
   HAND_OVER_DESCRIPTION,
   HAND_OVER_TO_DESCRIPTION,
   HANDOVER_ARG_DESCRIPTION,
+  HANDOVER_TAB_NOT_ON_SERVER,
   SET_WORK_DESCRIPTION,
   answeredBy,
   handoverAnswer,
@@ -308,6 +309,13 @@ function buildServer(
   const known = (id: string): string => {
     const resolved = own(id)
     if (!sessions.get(resolved)) throw new Error(`Unknown session "${id}".`)
+    return resolved
+  }
+  // A handover's tabs (PRDCT-5678): an id this server does not hold is most
+  // often a tab of another machine, so the answer says the rule.
+  const knownHere = (id: string): string => {
+    const resolved = own(id)
+    if (!sessions.get(resolved)) throw new Error(HANDOVER_TAB_NOT_ON_SERVER(id))
     return resolved
   }
   const groups = (): SidebarLayouts => {
@@ -968,7 +976,7 @@ function buildServer(
       // rule on that tab's side. Then the successor runs on that tab's launch
       // where the call says nothing (never its connection), the one the
       // preview read off its record for every road. ──
-      const handoverFrom = args.handover !== undefined ? known(args.handover) : undefined
+      const handoverFrom = args.handover !== undefined ? knownHere(args.handover) : undefined
       const preview =
         handoverFrom !== undefined ? sessions.previewHandOver(handoverFrom) : undefined
       if (preview !== undefined)
@@ -1431,11 +1439,11 @@ function buildServer(
       }
     },
     async (args) => {
-      const subject = known(args.sessionId ?? 'mine')
+      const subject = knownHere(args.sessionId ?? 'mine')
       const request = handOverRequest(args)
       if (request.type !== 'offer')
         return text(workToolAnswer(subject, changeWork(subject, handOverChange(request))))
-      const successor = known(request.to)
+      const successor = knownHere(request.to)
       // A tab that works on no wave or lane hands over at once (PRDCT-5678):
       // the fold, told, remembered and placed as an open with handover is.
       if (!recordOf(subject)?.work) {
