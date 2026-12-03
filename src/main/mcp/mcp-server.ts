@@ -35,7 +35,7 @@ import {
 } from '../../shared/open-session-modes'
 import { getLaunchSettings } from '../launch-settings'
 import { getPreference } from '../ipc-handlers/clave-file-handlers'
-import { initLineage, parentOf, setParent } from '../sessions/lineage'
+import { childrenOf, forgetLineage, initLineage, parentOf, setParent } from '../sessions/lineage'
 import { publishOrSend } from '../server/session-events'
 import { sessionWindows } from '../sessions/windows'
 import { shellSidebarClient } from './shell-sidebar'
@@ -120,7 +120,12 @@ import {
   ATTACH_SESSION_DESCRIPTION,
   ATTACH_SESSION_TOOL
 } from '../../shared/nest-tools'
-import { SET_WORK_DESCRIPTION } from '../../shared/handover-tools'
+import {
+  HANDOVER_ARG_DESCRIPTION,
+  HAND_OVER_DESCRIPTION,
+  SET_WORK_DESCRIPTION,
+  handoverOpenRefusal
+} from '../../shared/handover-tools'
 
 const MCP_PATH = '/mcp'
 
@@ -648,6 +653,8 @@ const servedShell: ServedShell<NonNullable<BrowserWindowLike>> = {
   pins: () => workspaceManager.load().pins as PinnedBlueprint[],
   parentOf: (sessionId) => parentOf(sessionId),
   setParent: (childId, parentId) => setParent(childId, parentId),
+  forgetParent: (childId) => forgetLineage(childId),
+  childrenOf: (parentId) => childrenOf(parentId),
   captureMessage: (payload) => captureMessage(payload),
   captureTabSpawn: (payload) => captureTabSpawn(payload),
   publish: (event, windowKey) =>
@@ -786,6 +793,19 @@ async function runCommand(command: string, payload: unknown, caller?: string): P
       caller ?? (typeof p.callerSessionId === 'string' ? p.callerSessionId : undefined)
     let result: unknown
     if (command === 'openSession') {
+      // A successor (PRDCT-5678) is refused its ruled-out arguments before
+      // any road, a resume before the History is read; its folder and its
+      // launch, the chat view among them, are the tab it takes over from's,
+      // which the road reads once that tab is known.
+      const handover = typeof p.handover === 'string'
+      if (handover) {
+        const refusal = handoverOpenRefusal({
+          attachToParent: p.attachToParent === true,
+          ...(typeof p.groupId === 'string' ? { groupId: p.groupId } : {}),
+          ...(typeof p.resume === 'string' ? { resume: p.resume } : {})
+        })
+        if (refusal) throw new Error(refusal)
+      }
       // A past conversation (PRDCT-4236): the History decides the directory,
       // the provider and whether a tab already holds it, before any road.
       if (typeof p.resume === 'string') {
@@ -793,7 +813,7 @@ async function runCommand(command: string, payload: unknown, caller?: string): P
         if ('result' in prepared)
           return { content: [{ type: 'text', text: JSON.stringify(prepared.result) }] }
         p = prepared.payload
-      } else if (typeof p.cwd !== 'string' || !p.cwd) {
+      } else if (!handover && (typeof p.cwd !== 'string' || !p.cwd)) {
         throw new Error('cwd is required unless resume names a conversation to reopen.')
       }
       // An omitted `chat` opens the way the person's launcher does, their
@@ -801,7 +821,7 @@ async function runCommand(command: string, payload: unknown, caller?: string): P
       // every road after this one (served, window, fleet) receives an
       // explicit flag. A named profile decides for itself; a Claude chat
       // is not offered on Windows, where its terminal stays the answer.
-      if (p.chat === undefined) {
+      if (p.chat === undefined && !handover) {
         const mode = typeof p.mode === 'string' ? p.mode : undefined
         const chat = chatOfInteractionMode(
           {
@@ -1142,6 +1162,8 @@ function buildServer(callerSessionId: string | undefined): McpServer {
           .string()
           .optional()
           .describe('Target group: a group id, an exact group name, or "mine"'),
+        // PRDCT-5678: one wording on every road (`handover-tools.ts`).
+        handover: z.string().min(1).max(256).optional().describe(HANDOVER_ARG_DESCRIPTION),
         name: z.string().optional().describe('Display name for the new tab'),
         chat: z
           .boolean()
@@ -1490,9 +1512,15 @@ function buildServer(callerSessionId: string | undefined): McpServer {
   server.registerTool(
     'clave_hand_over',
     {
-      description:
-        "Hand your role in a wave or lane to a successor tab, or take over a role handed to you. As the holder: open the successor first (clave_open_session), then pass to: its session id (any tab of this Mac or of a connected Clave server); it shows as taking over and you keep the role until it accepts. As the successor: once you have read the handover, pass accept: true; the role becomes yours and the holder moves to the entry's history, its process left running. cancel: true withdraws your offer. The sidebar entry keeps its place through every handover, and a handover never accepted stays visible as pending.",
+      // One wording on every road (PRDCT-5678), the plain tab's handover in it.
+      description: HAND_OVER_DESCRIPTION,
       inputSchema: {
+        sessionId: z
+          .string()
+          .optional()
+          .describe(
+            'The tab that hands over, accepts or cancels: "mine" (the default) or any tab\'s session id'
+          ),
         to: z.string().optional().describe("The successor's session id"),
         accept: z.boolean().optional().describe('Take over the role handed to you'),
         cancel: z.boolean().optional().describe('Withdraw your offer'),

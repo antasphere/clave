@@ -191,4 +191,30 @@ describe('clave_hand_over on the server road', () => {
     ).rejects.toThrow(/exactly one of/)
     await expect(serveCommand('handOver', {}, w.ctx(ID.lead))).rejects.toThrow(/exactly one of/)
   })
+
+  it('offers, accepts and cancels for the tab sessionId names, the caller by default (PRDCT-5678)', async () => {
+    const w = world()
+    await serveCommand(
+      'setWork',
+      { unit: 'lane-a', kind: 'lane', label: 'L', role: 'lead' },
+      w.ctx(ID.lead)
+    )
+    // A coordinator's tab offers the lead's role on the lead's behalf.
+    const offered = (await serveCommand(
+      'handOver',
+      { sessionId: ID.lead, to: ID.next },
+      w.ctx(ID.stranger)
+    )) as { sessionId: string }
+    expect(offered.sessionId).toBe(ID.lead)
+    expect(w.calls.at(-1)?.[0]).toBe(ID.lead)
+    expect(w.works.get(ID.next)?.standing).toBe('pending')
+    await serveCommand('handOver', { sessionId: ID.lead, cancel: true }, w.ctx(ID.stranger))
+    expect(w.calls.at(-1)).toEqual([ID.lead, { type: 'cancel' }])
+    await serveCommand('handOver', { to: ID.next }, w.ctx(ID.lead))
+    await serveCommand('handOver', { sessionId: ID.next, accept: true }, w.ctx(ID.stranger))
+    expect(w.works.get(ID.next)?.standing).toBe('current')
+    await expect(
+      serveCommand('handOver', { sessionId: 'ghost', cancel: true }, w.ctx(ID.lead))
+    ).rejects.toThrow('No session with id "ghost"')
+  })
 })

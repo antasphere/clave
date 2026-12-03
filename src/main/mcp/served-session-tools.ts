@@ -15,6 +15,15 @@
  * the tool answers `NOT_SERVED` and the caller sends it to the window.
  */
 import type { AccountOverride, Session } from '@clave/contract/sessions'
+import type { HandoverPreview } from '@clave/contract/handover-rules'
+import {
+  type InheritableOpenArgs,
+  handoverAnswer,
+  handoverOpenRefusal,
+  handoverSource,
+  inheritedOpenArgs
+} from '../../shared/handover-tools'
+import { handOver, placeHandover, previewHandOver } from './served-handover'
 import { pickAccount } from '../../shared/account-pool'
 import { launchModeFields } from '../../shared/runtime-choices'
 import { readChatHistory } from '../../shared/history-read'
@@ -43,7 +52,11 @@ import {
   resolveSpawnModes
 } from '../../shared/open-session-modes'
 import { HARNESSES, HARNESS_BY_ID } from '../../shared/harness'
-import { capturesExchange, exchangeCaptureRefusal } from '../../shared/agent-launch'
+import {
+  type LauncherFamily,
+  capturesExchange,
+  exchangeCaptureRefusal
+} from '../../shared/agent-launch'
 import { accountArgumentRefusal, accountPoolsOf } from '../../shared/launch-options'
 import {
   providerConnectionSpawnFields,
@@ -102,7 +115,7 @@ const modeOfSession = (ctx: Ctx, session: Session): string =>
  *  session's record, which is what still says it after a restart (#259):
  *  the opener nested or not (`openedBy`, PRDCT-4192), else the nesting
  *  parent (`spawnedBy`). */
-function parentOfSession(ctx: Ctx, sessionId: string): string | null {
+export function parentOfSession(ctx: Ctx, sessionId: string): string | null {
   const record = ctx.shell.record(sessionId)
   return ctx.shell.parentOf(sessionId) ?? record?.openedBy ?? record?.spawnedBy ?? null
 }
@@ -418,18 +431,72 @@ async function switchAccount(ctx: Ctx, _key: string, p: Payload): Promise<unknow
 
 type OpenMode = 'claude' | 'antigravity' | 'gemini' | 'codex' | 'pi' | 'opencode' | 'terminal'
 
-async function openSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> {
+/** The profile ids of this Mac's launcher, read as their family. */
+const LAUNCHER_FAMILIES: readonly LauncherFamily[] = [
+  'claude',
+  'antigravity',
+  'codex',
+  'pi',
+  'opencode'
+]
+const profileFamilyOf =
+  (ctx: Ctx) =>
+  (id: string): LauncherFamily | undefined =>
+    LAUNCHER_FAMILIES.find((f) => ctx.shell.launchProfiles(f).some((x) => x.id === id))
+
+/**
+ * The successor of a tab (PRDCT-5678), before anything starts: the tab it
+ * takes over from, the arguments that rule a successor out, the rule on that
+ * tab's side; then that tab's launch where the call says nothing (never its
+ * connection), its window and its workspace. Undefined for a plain open.
+ */
+async function successorOf(
+  ctx: Ctx,
+  key: string,
+  p: Payload
+): Promise<
+  | { from: string; preview: HandoverPreview; p: Payload; windowKey: string; workspaceId?: string }
+  | undefined
+> {
+  const ref = str(p.handover)
+  if (ref === undefined) return undefined
+  const fromSession = await getSession(ctx, ownSessionRef(ref, ctx.callerSessionId), ref)
+  const refused = handoverOpenRefusal({
+    attachToParent: p.attachToParent === true,
+    ...(str(p.groupId) !== undefined ? { groupId: str(p.groupId) } : {}),
+    ...(str(p.resumeSessionId) !== undefined ? { resume: str(p.resumeSessionId) } : {})
+  })
+  if (refused) throw new Error(refused)
+  const preview = await previewHandOver(ctx, fromSession.id)
+  const record = ctx.shell.record(fromSession.id)
+  const source = handoverSource(record ?? { cwd: fromSession.cwd }, modeOfSession(ctx, fromSession))
+  const workspaceId = record?.workspaceId || undefined
+  return {
+    from: fromSession.id,
+    preview,
+    p: inheritedOpenArgs(p as Payload & InheritableOpenArgs, source, profileFamilyOf(ctx)),
+    windowKey: fromSession.windowKey || key,
+    ...(workspaceId !== undefined ? { workspaceId } : {})
+  }
+}
+
+async function openSession(ctx: Ctx, key: string, payload: Payload): Promise<unknown> {
+  const successor = await successorOf(ctx, key, payload)
+  const p = successor?.p ?? payload
   // The target group first, so a bad reference fails cleanly; its window is
-  // where the tab opens when the group lives in another window.
+  // where the tab opens when the group lives in another window. A successor
+  // opens in the window and the workspace of the tab it takes over from.
   const groupRef = str(p.groupId)
   const target = groupRef
     ? resolveGroupRef(await allLayouts(ctx, key), key, groupRef, groupOptions(ctx))
     : null
-  const spawnKey = target?.windowKey ?? key
+  const spawnKey = successor?.windowKey ?? target?.windowKey ?? key
   const explicitWorkspace = str(p.workspace)
-  const workspaceId = explicitWorkspace
-    ? resolveWorkspace(ctx, explicitWorkspace)
-    : (target?.group.workspaceId ?? workspaceForSpawn(ctx, undefined))
+  const workspaceId = successor
+    ? (successor.workspaceId ?? workspaceForSpawn(ctx, undefined))
+    : explicitWorkspace
+      ? resolveWorkspace(ctx, explicitWorkspace)
+      : (target?.group.workspaceId ?? workspaceForSpawn(ctx, undefined))
 
   if (explicitWorkspace && target?.group.workspaceId && workspaceId !== target.group.workspaceId)
     throw new Error('The group and workspace arguments name different workspaces')
@@ -552,7 +619,17 @@ async function openSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
           : {}),
         // The opener, nested or not, on the record (PRDCT-4192): what the
         // name tie-break read once this process's memory of the open is gone.
-        ...(ctx.callerSessionId ? { openedBy: ctx.callerSessionId } : {})
+        // A successor (PRDCT-5678) starts where the tab it takes over from
+        // sits, answering that tab's opener, never the caller: no opener at
+        // all when that tab had none.
+        ...(successor
+          ? {
+              ...(successor.preview.under ? { spawnedBy: successor.preview.under } : {}),
+              ...(successor.preview.openedBy ? { openedBy: successor.preview.openedBy } : {})
+            }
+          : ctx.callerSessionId
+            ? { openedBy: ctx.callerSessionId }
+            : {})
       }
     })
   } catch (err) {
@@ -568,9 +645,13 @@ async function openSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
   await afterSpawn(warnings, 'records', () => ctx.shell.syncRecords?.())
   // The parent link for "parent": only when the open came from inside
   // another tab (an agent's delegation), never from the app's own UI.
-  if (ctx.callerSessionId) ctx.shell.setParent(info.id, ctx.callerSessionId)
+  // A successor's is the opener of the tab it takes over from.
+  const opener = successor ? successor.preview.openedBy : ctx.callerSessionId
+  if (opener) ctx.shell.setParent(info.id, opener)
   const name = str(p.name)
-  if (name) await afterSpawn(warnings, 'name', () => ctx.api.sessions.rename(info.id, name))
+  // A successor's name is the handover's to give.
+  if (name && !successor)
+    await afterSpawn(warnings, 'name', () => ctx.api.sessions.rename(info.id, name))
   // The tab enters the window's sidebar: the first row of its group, or the
   // first row of the sidebar; the window takes it in from its record.
   const placed = await afterSpawn(warnings, target ? 'group' : 'place', () =>
@@ -599,6 +680,23 @@ async function openSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
       })
       landed = moved.groups.find((g) => g.sessionIds.includes(info.id))?.id ?? null
     })
+  }
+  // The handover itself, once the tab is in the sidebar: written and told on
+  // the server, main's memory of the openers brought in line, the rows placed
+  // in the window that holds the tab taken over from. A failure leaves the
+  // tab open and says how to finish (PRDCT-5678).
+  let handover: ReturnType<typeof handoverAnswer> | undefined
+  if (successor) {
+    try {
+      const plan = await handOver(ctx, successor.from, info.id, name ? { name } : {})
+      await ctx.shell.syncRecords?.()
+      landed = (await placeHandover(ctx, spawnKey, successor.from, info.id, plan)) ?? landed
+      handover = handoverAnswer(plan, parentOfSession(ctx, info.id))
+    } catch (err) {
+      warnings.push(
+        `The tab is open but the handover was not made: ${err instanceof Error ? err.message : String(err)}. Make it with clave_hand_over.`
+      )
+    }
   }
   // With no window to mount a pane, nothing would ever start the process.
   if (!ctx.shell.windowByKey(spawnKey)) {
@@ -631,7 +729,10 @@ async function openSession(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
       // observability only
     }
   }
-  return withWarnings({ sessionId: info.id, groupId: landed }, warnings)
+  return withWarnings(
+    { sessionId: info.id, groupId: landed, ...(handover ? { handover } : {}) },
+    warnings
+  )
 }
 
 // ── Launching a pinned group ──
