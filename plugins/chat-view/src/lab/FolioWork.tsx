@@ -7,6 +7,7 @@ import { ShellPeek } from '../ShellPeek'
 import { WorkDrawing, WorkMark } from '../WorkDrawing'
 import type { SubagentLogs } from '../subagents'
 import { isQuiet, useLeavingWork, useWorkClock, workFigures } from '../work'
+import { useWorkMenu, type WorkStop } from '../WorkMenu'
 import {
   CLOSE_BEAT_MS,
   OPEN_BEAT_MS,
@@ -32,14 +33,17 @@ import {
    pill grows a card from its corner: the count in the Terminal view's
    words, then a row per running thing with its full drawing, the type and
    the task, the last step, the figures. A row opens the same window onto
-   its work as the strip's card does, with the same relaunch. The open and
+   its work as the strip's card does, with the same relaunch, and its
+   right-click opens the same menu that stops it by itself. The open and
    close rule is the reducer of folio-work.ts; this component feeds it and
    runs its two timers, and never takes the focus by itself. */
 export function FolioWork({
   agents,
   logs,
   canRelaunch,
-  onRelaunch
+  onRelaunch,
+  stopOf,
+  onStop
 }: {
   agents: SubAgent[]
   /** Each agent's own conversation, by the row's id (`subagents.ts`). */
@@ -48,12 +52,17 @@ export function FolioWork({
   canRelaunch: (agent: SubAgent) => boolean
   /** Stop the agent and have the conversation launch it again on `alias`. */
   onRelaunch: (agent: SubAgent, alias: string) => void
+  /** How this row's work can be stopped by itself (its right-click menu). */
+  stopOf: (agent: SubAgent) => WorkStop
+  /** Stop this one agent or command, nothing else. */
+  onStop: (agent: SubAgent) => void
 }): React.JSX.Element | null {
   const rows = useLeavingWork(agents)
   const running = agents.length > 0
   const now = useWorkClock(running)
   const [dock, send] = useReducer(nextDock, closedDock)
   const [asked, setAsked] = useState<{ agent: SubAgent; alias: string } | null>(null)
+  const stopMenu = useWorkMenu(agents, stopOf, onStop)
   // The windows open over the card, by row: one whose row has gone closes
   // with it and tells nobody, so only the rows still running count.
   const [peeks, setPeeks] = useState<ReadonlySet<string>>(() => new Set())
@@ -66,7 +75,8 @@ export function FolioWork({
   const returning = useRef(false)
   const cardId = useId()
 
-  const held = asked !== null || agents.some((agent) => peeks.has(agent.id))
+  // A row's menu holds the dock open as its window does.
+  const held = asked !== null || stopMenu.open || agents.some((agent) => peeks.has(agent.id))
   useEffect(() => {
     send(held ? 'window-open' : 'window-close')
     if (!held && !inside.current) send('pointer-out')
@@ -262,6 +272,7 @@ export function FolioWork({
                 data-quiet={quiet || undefined}
                 data-leaving={gone || undefined}
                 style={{ '--row-i': index } as React.CSSProperties}
+                onContextMenu={gone ? undefined : stopMenu.onContextMenu(agent)}
               >
                 {gone ? (
                   face
@@ -287,6 +298,7 @@ export function FolioWork({
         </ul>
       </div>
       {confirm}
+      {stopMenu.menu}
     </div>
   )
 }

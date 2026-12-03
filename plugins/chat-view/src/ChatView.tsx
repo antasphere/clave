@@ -89,6 +89,7 @@ import {
   type TerminalStatus
 } from './terminal-status'
 import { WorkCards } from './WorkCards'
+import { workStopFor } from './WorkMenu'
 import { foldSubagents, noSubagents, reduceSubagents, type SubagentLogs } from './subagents'
 import { claudeContextWindow } from '../../../src/shared/claude-models'
 import { Attachments } from './Attachments'
@@ -1503,6 +1504,12 @@ export function ChatView({
         <WorkCards
           agents={work}
           logs={subagents}
+          // A right-click stops this one card's work and nothing else
+          // (PRDCT-5692): Escape and Interrupt leave it running.
+          stopOf={workStopFor(session.provider)}
+          onStop={(agent) => {
+            if (agent.taskId) void write({ type: 'stop_task', taskId: agent.taskId }).catch(report)
+          }}
           // A relaunch asks for Claude's Agent tool on a Claude model: only an
           // agent that tool started (a pane remounted since never saw the call,
           // hence the session's provider) can be launched again that way.

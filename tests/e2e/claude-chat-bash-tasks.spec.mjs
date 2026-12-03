@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
   REPO,
@@ -24,6 +24,8 @@ import {
      card for it, now background work;
    - the background card stays past the turn, with no model and no relaunch,
      and leaves at its completion;
+   - its right-click menu stops that one task by its id (PRDCT-5692), and
+     nothing else reaches the CLI: no interrupt;
    - the background card reads by the title its call gave it (the Bash
      `description`, PROSE below) in every frame painted, from its tool_use
      through its promotion to its end: one text, never the command the list
@@ -43,6 +45,22 @@ const GATES = `${ROOT}/gates`
 const gate = (name) => writeFileSync(`${GATES}/${name}`, '')
 const FIXTURE = path.join(REPO, 'src/main/sessions/fixtures/claude-stream/background-bash.ndjson')
 const PROSE = 'Sleep 10 seconds then echo a marker in the background'
+// What the chat process read on its stdin, one JSON line each.
+const INPUTS = `${ROOT}/inputs.jsonl`
+const readInputs = () =>
+  existsSync(INPUTS)
+    ? readFileSync(INPUTS, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : []
+// The background command's task, as the capture's task_started names it.
+const TASK_ID = readFileSync(FIXTURE, 'utf8')
+  .trim()
+  .split('\n')
+  .map((line) => JSON.parse(line))
+  .find((f) => f.type === 'system' && f.subtype === 'task_started' && f.is_backgrounded)?.task_id
 
 function writeFixtures() {
   rmSync(ROOT, { recursive: true, force: true })
@@ -107,6 +125,7 @@ function play(rest, gates) {
   next();
 }
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  fs.appendFileSync(${JSON.stringify(INPUTS)}, line + '\\n');
   const input = JSON.parse(line);
   if (input.type === 'user') play([...frames], stops);
   if (input.type === 'control_request' && input.request.subtype === 'initialize')
@@ -243,6 +262,33 @@ export async function run(t) {
       'past the turn, one background card stays, with no model and no relaunch',
       !!ended && ended[0].icon && ended[0].model === null && !ended[0].relaunch,
       { rows: describe(await readRows(view)), state: await state() }
+    )
+
+    /* 4b. Its right-click menu stops that one task (PRDCT-5692). The stub
+       takes the request and goes on with the capture, so the card still
+       leaves at the completion below. */
+    await view.locator('.term-agent:not([data-leaving])').first().click({ button: 'right' })
+    const stopItem = win.getByRole('menuitem', { name: 'Stop this command' })
+    await stopItem.waitFor({ timeout: 5000 })
+    await stopItem.click()
+    const stops = await until(
+      async () => {
+        const asked = readInputs().filter(
+          (input) => input.type === 'control_request' && input.request?.subtype === 'stop_task'
+        )
+        return asked.length ? asked : null
+      },
+      { tries: 60 }
+    )
+    const interrupts = readInputs().filter((input) => input.request?.subtype === 'interrupt')
+    t.check(
+      "the card's right-click menu stops that one task by its id, and sends no interrupt",
+      !!TASK_ID &&
+        stops?.length === 1 &&
+        stops[0].request.task_id === TASK_ID &&
+        interrupts.length === 0 &&
+        (await win.locator('[data-work-menu]').count()) === 0,
+      { taskId: TASK_ID, stops, interrupts: interrupts.length }
     )
     gate('turn-end')
 

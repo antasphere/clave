@@ -38,6 +38,12 @@ reducer marks the last user entry `interrupted`, the row reads muted with
 "Interrupted" under it, an answer still streaming is closed as it stands, and no
 error card is raised — Claude closes such a turn with an `is_error` result that
 carries no text, which used to read as "Claude turn failed" under the message.
+A stop ends the turn and nothing else (PRDCT-5691): Claude Code kills the
+background agents on a plain interrupt, so the Claude adapter declares
+`perTaskStopAffordance` on its initialize and sends `spare_background_tasks`
+with every interrupt, and the background agents and commands keep running,
+each stopped from its own card's menu (below). An agent the turn waits on is
+part of the turn and stops with it.
 
 The composer takes the caret the moment it can accept input and this session is
 the focused one (`src/focus.ts`, both views): a new tab opens ready to type, the
@@ -78,7 +84,13 @@ command's (`src/ShellPeek.tsx`) shows its full command line and what it has
 written so far, read again every second from the file Claude names for a
 background command (Codex names none; its output lands in the transcript at
 completion). Both are views only, with no field and no button that answers
-anything; the agent reports to the conversation when it is done. An agent's
+anything; the agent reports to the conversation when it is done. A right-click
+on a card, or on a row of Folio's dock, opens its menu (`src/WorkMenu.tsx`,
+PRDCT-5692): « Stop this agent » or « Stop this command » sends `stop_task`
+for that one task, the only way to stop it by itself since a stop spares the
+background work; an agent the turn waits on has no task of its own and the
+menu says it stops with the answer; a provider that stops no single task
+(Codex, a plugin's) offers no menu. An agent's
 log is reduced off the same stream by `src/subagents.ts`: every
 message, text, call and result an adapter stamps with a `parent` (Claude the
 call that started the agent, Codex its thread) goes to that agent's own

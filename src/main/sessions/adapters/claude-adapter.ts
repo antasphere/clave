@@ -1476,7 +1476,16 @@ export class ClaudeAdapter implements SessionAdapter {
       })
     } else {
       live.translator.interrupted = true
-      send({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt' } })
+      // A stop ends the turn and nothing else (PRDCT-5691): the background
+      // agents and commands keep running, each stopped from its own card
+      // (`stop_task`). The CLI kills them on a plain interrupt; this flag
+      // spares them for this request whatever the initialize declared, and a
+      // CLI that does not read it takes the request as a plain one.
+      send({
+        type: 'control_request',
+        request_id: randomUUID(),
+        request: { subtype: 'interrupt', spare_background_tasks: true }
+      })
     }
   }
   /** The commands the CLI offers this folder (skills included, with what each
@@ -1567,9 +1576,18 @@ export class ClaudeAdapter implements SessionAdapter {
   }
   /** The CLI's initialize answer (commands, models, account), asked of the
    *  session's own process, started if the session has not spoken yet. No turn
-   *  is sent and no token spent; the CLI answers it any number of times. */
+   *  is sent and no token spent; the CLI answers it any number of times. It
+   *  declares the per-task stop the chat views draw on each running card
+   *  (`perTaskStopAffordance`, PRDCT-5691), so that a stop spares the
+   *  background work; the interrupt says so again itself, since a session may
+   *  take its first turn before anything asks this. */
   private initialize(live: Live): Promise<Record<string, unknown>> {
-    return this.request(live, { subtype: 'initialize' }, INITIALIZE_TIMEOUT_MS, 'initialize')
+    return this.request(
+      live,
+      { subtype: 'initialize', perTaskStopAffordance: true },
+      INITIALIZE_TIMEOUT_MS,
+      'initialize'
+    )
   }
   /** Send the session's provider one control request from the closed set a
    *  view may ask (the MCP servers, the plugins) and answer the CLI's own
