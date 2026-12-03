@@ -964,6 +964,146 @@ export async function run(t) {
         )
         eq('and the tab the holder opened answers the successor', l[helped]?.parentId ?? null, T)
       }
+
+      // ── A chain folded by hand, as agents did before the flag, continued ──
+      /** The order of every row of the server's layouts, groups flattened. */
+      const flatOn = async () => {
+        const layouts = await request(server, '/sidebar/layouts')
+        const all = Array.isArray(layouts) ? layouts : Object.values(layouts ?? {})
+        return all.flatMap((l) => {
+          const layout = l.layout ?? l
+          const groups = new Map((layout.groups ?? []).map((g) => [g.id, g]))
+          return (layout.displayOrder ?? []).flatMap((id) =>
+            groups.has(id) ? [id, ...(groups.get(id).sessionIds ?? [])] : [id]
+          )
+        })
+      }
+      const handFolded = async (base) => {
+        const older1 = await openTerminal(o, `${base} · first`)
+        const older2 = await openTerminal(o, `${base} · second`)
+        const holder = await openChat(o, base)
+        for (const id of [older1, older2])
+          await ok(o, 'clave_attach_session', { sessionId: id, to: holder })
+        await ok(o, 'clave_rename', { target: 'session', id: older1, name: `(1/3) ${base}` })
+        await ok(o, 'clave_rename', { target: 'session', id: older2, name: `(2/3) ${base}` })
+        return { older1, older2, holder }
+      }
+      const PAY = 'Lane · Payments'
+      const chain = await handFolded(PAY)
+      eq(
+        'a chain folded by hand: two numbered tabs nested under the one holding the name',
+        [nameOf(chain.older1), nameOf(chain.older2), nameOf(chain.holder)],
+        [`(1/3) ${PAY}`, `(2/3) ${PAY}`, PAY]
+      )
+      const continued = await ok(await agentOn(server, chain.holder), 'clave_open_session', {
+        handover: 'mine',
+        prompt: 'take over'
+      })
+      const P1 = continued?.sessionId
+      eq('the flag continues it: changed: true', continued?.handover?.changed, true, {
+        got: continued
+      })
+      eq(
+        'the successor holds the name, the three are numbered (1/4), (2/4), (3/4)',
+        [nameOf(P1), nameOf(chain.older1), nameOf(chain.older2), nameOf(chain.holder)],
+        [PAY, `(1/4) ${PAY}`, `(2/4) ${PAY}`, `(3/4) ${PAY}`]
+      )
+      {
+        const l = await listOn(o)
+        eq(
+          'all three nested under the successor',
+          [
+            l[chain.older1]?.nestedUnder,
+            l[chain.older2]?.nestedUnder,
+            l[chain.holder]?.nestedUnder
+          ],
+          [P1, P1, P1]
+        )
+        let order = []
+        const kept = await until(async () => {
+          order = await flatOn()
+          const at = order.indexOf(P1)
+          const want = [P1, chain.older1, chain.older2, chain.holder]
+          return at >= 0 && want.every((id, i) => order[at + i] === id) ? true : null
+        })
+        t.check(
+          'the successor first, the earlier ones after it in their order',
+          kept === true,
+          order
+        )
+      }
+      // The same with a chain whose middle tab was closed before the handover.
+      {
+        const REF = 'Lane · Refunds'
+        const gap = await handFolded(REF)
+        await ok(o, 'clave_close_session', { sessionId: gap.older2 })
+        const next = await ok(await agentOn(server, gap.holder), 'clave_open_session', {
+          handover: 'mine',
+          prompt: 'take over'
+        })
+        eq(
+          'a chain with a gap keeps its ranks: (1/4) and (3/4), never (2/3)',
+          [nameOf(next?.sessionId), nameOf(gap.older1), nameOf(gap.holder)],
+          [REF, `(1/4) ${REF}`, `(3/4) ${REF}`],
+          { got: next }
+        )
+      }
+
+      // ── A restart of the server keeps the fold, and the chain continues ──
+      await world.restart(0)
+      {
+        try {
+          await request(server, '/launch-profiles', {
+            profile: {
+              id: 'handover-stub',
+              name: 'Handover stream stub',
+              family: 'claude',
+              command: [process.execPath, STUB],
+              additionalArgs: []
+            }
+          })
+        } catch {
+          // Kept across the restart already.
+        }
+        const after = await chatOn(server, 'handover-stub')
+        eq(
+          'after a restart, the names hold',
+          [nameOf(P1), nameOf(chain.older1), nameOf(chain.older2), nameOf(chain.holder)],
+          [PAY, `(1/4) ${PAY}`, `(2/4) ${PAY}`, `(3/4) ${PAY}`]
+        )
+        const l = await listOn(after.mcp)
+        eq(
+          'the nest links hold',
+          [
+            l[chain.older1]?.nestedUnder,
+            l[chain.older2]?.nestedUnder,
+            l[chain.holder]?.nestedUnder
+          ],
+          [P1, P1, P1]
+        )
+        eq(
+          'and "parent": the successor answers the opener of the tab it took over from',
+          l[P1]?.parentId ?? null,
+          O
+        )
+        const further = await after.mcp.call('clave_open_session', {
+          handover: P1,
+          prompt: 'take over'
+        })
+        const P2 = toolPayload(further)?.sessionId
+        eq(
+          'a further handover continues the chain',
+          [
+            nameOf(P2),
+            nameOf(chain.older1),
+            nameOf(chain.older2),
+            nameOf(chain.holder),
+            nameOf(P1)
+          ],
+          [PAY, `(1/5) ${PAY}`, `(2/5) ${PAY}`, `(3/5) ${PAY}`, `(4/5) ${PAY}`],
+          { got: toolPayload(further) ?? errorText(further) }
+        )
+      }
     } finally {
       await world.close()
     }
@@ -1168,6 +1308,7 @@ export async function run(t) {
           !toolErrored(rpc) && answer?.handover?.changed === true && !answer?.warnings,
           { got: answer ?? errorText(rpc), tabsBefore: n, tabsAfter: await count() }
         )
+        eq('and it opens the successor alone: no tab left over', await count(), n + 1)
       }
     } finally {
       await world.close()
