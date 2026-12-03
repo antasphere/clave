@@ -384,6 +384,7 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
       requireLive(id)
       const renamed = base.rename(id, name)
       conversations?.observe(id)
+      for (const r of renamed.chain) conversations?.observe(r.id)
       return renamed
     },
     setPage: (id, page) => {

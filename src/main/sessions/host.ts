@@ -36,6 +36,7 @@ import {
 } from '@clave/contract/work-rules'
 import { applyNest, NestRefusal, type NestRecord } from '@clave/contract/nest-rules'
 import {
+  chainRenames,
   handoverOpeners,
   handoverPlan,
   handoverPreview,
@@ -349,11 +350,18 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       if (!session) throw new Error(`Unknown session: ${id}`)
       const folderName = ptyManager.getSession(id)?.folderName ?? ''
       const next = name.trim() || folderName
+      // The chain is read by name, so a rename carries it (PRDCT-5678): the
+      // sessions numbered under the name the tab showed before are renamed
+      // under the new one (`chainRenames`), read before the tab's own write.
+      const records = handoverRecords()
+      const before = records.find((r) => r.id === id)?.name ?? session.title
+      const chain = chainRenames(records, id, before, next)
       // The name on the record, as the sidebar's rename keeps it: equal to
       // the folder name means "no name", and a rename protects it from the
       // auto-title (`userRenamed`).
       ptyManager.setSessionDisplayName(id, next === folderName ? null : next, true)
-      return project(manager.get(id) ?? session)
+      for (const r of chain) ptyManager.setSessionDisplayName(r.id, r.name, true)
+      return { session: project(manager.get(id) ?? session), chain }
     },
     // ── Wave 6, lane A: the window's name and page, on the record only ──
     keepOnRecord: (id, { name, page, claudeSessionId, workspaceId, window }) => {

@@ -292,6 +292,27 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(readRecord(holder)).not.toHaveProperty('spawnedBy')
   })
 
+  it('a rename of the successor renames the sessions folded under its old name, on the records', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const helper = await spawn({ spawnedBy: holder })
+    ptyManager.setSessionDisplayName(helper, 'Verifier', true)
+    const successor = await spawn()
+    host.handOver(holder, successor, {})
+    const outcome = host.rename(successor, 'Lane · Ledger')
+    expect(outcome.session.title).toBe('Lane · Ledger')
+    expect(outcome.chain).toEqual([{ id: holder, name: '(1/2) Lane · Ledger' }])
+    expect(readRecord(successor)).toMatchObject({ displayName: 'Lane · Ledger', userRenamed: true })
+    expect(readRecord(holder)).toMatchObject({
+      displayName: '(1/2) Lane · Ledger',
+      userRenamed: true
+    })
+    // A helper the fold moved is no session of the chain: its name stays.
+    expect(readRecord(helper).displayName).toBe('Verifier')
+    // The same name again carries nothing.
+    expect(host.rename(successor, 'Lane · Ledger').chain).toEqual([])
+  })
+
   it('refuses in words, writing nothing, when either tab keeps no record', async () => {
     const holder = await spawn()
     ptyManager.setSessionDisplayName(holder, NAME, true)

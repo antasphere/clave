@@ -1272,7 +1272,13 @@ function buildServer(
     async (args) => {
       if (args.target === 'session') {
         const id = known(args.id)
-        sessions.rename(id, args.name)
+        const { session, chain } = sessions.rename(id, args.name)
+        // Told as the server's `RenameSession` tells it (these tools call the
+        // host past the bus): the tab's name, then the sessions numbered under
+        // its old name, which the rename carried (PRDCT-5678).
+        options.publish?.({ _tag: 'session.renamed', id, name: session.title })
+        for (const r of chain)
+          options.publish?.({ _tag: 'session.renamed', id: r.id, name: r.name })
         return text({ renamed: id })
       }
       const renamed = groups().renameGroup(SERVER_LAYOUT_KEY, args.id, args.name)

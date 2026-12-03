@@ -1004,7 +1004,10 @@ describe('the server’s own History is told what its tabs run (PRDCT-4321)', ()
     const f = fixture(directory(), { conversations })
     const started = await f.host.start({ cwd: '/repo' })
     conversations.observe.mockClear()
-    const rename = vi.fn((id: string, name: string) => ({ ...f.live.get(id)!, title: name }))
+    const rename = vi.fn((id: string, name: string) => ({
+      session: { ...f.live.get(id)!, title: name },
+      chain: []
+    }))
     ;(f.base as unknown as { rename: typeof rename }).rename = rename
     f.host.rename(started.id, 'Invoices')
     expect(rename).toHaveBeenCalledWith(started.id, 'Invoices')

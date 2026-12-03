@@ -40,6 +40,13 @@ import type { HandoverLaunch, HandoverPlan, HandoverPreview } from '@clave/contr
 
 export type Unsubscribe = () => void
 
+/** A tab's rename: the tab as it stands, and the names its chain took
+ *  (PRDCT-5678). */
+export interface RenameOutcome {
+  readonly session: Session
+  readonly chain: ReadonlyArray<{ readonly id: string; readonly name: string }>
+}
+
 export interface StartInput {
   readonly cwd: string
   readonly windowKey?: string | undefined
@@ -98,8 +105,11 @@ export interface SessionHostService extends SessionStreamSource {
   readonly release: (ids: ReadonlyArray<string>, fallbackWindowKey?: string) => ReleaseOutcome
   // ── Wave 4, lane D: the last agent tools (PRDCT-3377) ──
   /** The tab's name, on the record, protected from the auto-title; throws
-   *  when the session is unknown. */
-  readonly rename: (id: string, name: string) => Session
+   *  when the session is unknown. Since PRDCT-5678 a rename carries the
+   *  chain: the sessions numbered under the tab's old name are renamed under
+   *  the new one in the same act (`chainRenames`), written as a rename is,
+   *  and answered in `chain`, in the order they were written. */
+  readonly rename: (id: string, name: string) => RenameOutcome
   /** The page on the tab's row, on the record; null takes it off. Throws
    *  when the session is unknown. */
   readonly setPage: (id: string, page: SessionPage | null) => void
@@ -217,7 +227,7 @@ export class SessionHost extends Context.Tag('@clave/server/SessionHost')<
       throw NO_SESSIONS
     },
     // ── Wave 4, lane D ──
-    rename: (id) => {
+    rename: (id): RenameOutcome => {
       throw new Error(`Unknown session: ${id}`)
     },
     setPage: (id) => {

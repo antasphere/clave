@@ -29,7 +29,9 @@ vi.mock('../pty-manager', () => ({
     setSessionWorkspace: mocks.setSessionWorkspace,
     getSessionRecord: mocks.getSessionRecord,
     setSessionWindowKey: mocks.setSessionWindowKey,
-    getSession: (id: string) => (id === 'gone' ? undefined : { id, folderName: mocks.folderName })
+    getSession: (id: string) => (id === 'gone' ? undefined : { id, folderName: mocks.folderName }),
+    // The records a rename reads its chain from (PRDCT-5678): none here.
+    listHandoverRecords: () => []
   }
 }))
 vi.mock('./lifecycle', () => ({
@@ -56,6 +58,7 @@ const writes: unknown[] = []
 const streams = new Map<string, (stream: unknown) => void>()
 const manager = {
   get: (id: string) => sessions.get(id),
+  list: () => [...sessions.values()],
   write: (id: string, input: unknown) => void writes.push([id, input]),
   capabilities: () => ({ images: false }),
   subscribe: (id: string, listener: (stream: unknown) => void) => {

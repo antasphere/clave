@@ -481,7 +481,7 @@ async function sessionFixture(
       if (!session) throw new Error('Unknown session.')
       const renamed = { ...session, title: name }
       sessions.set(id, renamed)
-      return renamed
+      return { session: renamed, chain: [] }
     },
     resize: (id, cols, rows) => {
       resized.push([id, cols, rows])

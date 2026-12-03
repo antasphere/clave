@@ -334,9 +334,13 @@ export const sessionHandlers = [
     Effect.gen(function* () {
       const host = yield* SessionHost
       yield* known(host, payload.id)
-      const session = host.rename(payload.id, payload.name)
+      const { session, chain } = host.rename(payload.id, payload.name)
       const events = yield* ServerEvents
       yield* events.publish({ _tag: 'session.renamed', id: payload.id, name: session.title })
+      // The sessions numbered under the tab's old name, renamed with it
+      // (PRDCT-5678), told after the tab's own.
+      for (const r of chain)
+        yield* events.publish({ _tag: 'session.renamed', id: r.id, name: r.name })
       return session
     })
   ),
