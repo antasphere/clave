@@ -343,6 +343,41 @@ function foldPlan(
   }
 }
 
+/** A fact a handover tells the windows, as the server's events spell it. */
+export type HandoverEvent =
+  | { _tag: 'session.work_changed'; id: string; work: WorkAssignment | null }
+  | { _tag: 'session.renamed'; id: string; name: string }
+  | { _tag: 'session.nested'; id: string; under: string | null }
+  | { _tag: 'session.opener_changed'; id: string; openedBy: string | null }
+
+/**
+ * The facts a written plan tells the windows, in the order the host wrote
+ * them: a `session.work_changed` per work update, a `session.renamed` per
+ * name, a `session.nested` per nest link, a `session.opener_changed` per
+ * opener. The server's `HandOverSession` publishes them, and so does every
+ * road that calls the host past the bus (a Clave server's own tools); none
+ * for a plan already made.
+ */
+export function handoverEvents(
+  plan: Pick<HandoverPlan, 'changed' | 'work' | 'renamed' | 'nested' | 'openers'>
+): HandoverEvent[] {
+  if (!plan.changed) return []
+  return [
+    ...plan.work.map(
+      (u): HandoverEvent => ({ _tag: 'session.work_changed', id: u.id, work: u.work })
+    ),
+    ...plan.renamed.map(
+      (r): HandoverEvent => ({ _tag: 'session.renamed', id: r.id, name: r.name })
+    ),
+    ...plan.nested.map(
+      (n): HandoverEvent => ({ _tag: 'session.nested', id: n.id, under: n.under })
+    ),
+    ...plan.openers.map(
+      (o): HandoverEvent => ({ _tag: 'session.opener_changed', id: o.id, openedBy: o.openedBy })
+    )
+  ]
+}
+
 /** Merge two lists of updates: each id where it first appears, with the
  *  later write's value. */
 function merged(first: WorkUpdate[], second: WorkUpdate[]): WorkUpdate[] {

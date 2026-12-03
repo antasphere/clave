@@ -44,12 +44,21 @@ import {
   // ── PRDCT-4997: which tab a tab is nested under ──
   NestRefused,
   NestSession,
+  // ── PRDCT-5678: a tab hands over to a successor ──
+  HandOverSession,
+  HandoverRefused,
+  PreviewHandOver,
   // ── The mobile wave, lane B: whether a client's message landed ──
   GetSessionWriteStatus
 } from '@clave/contract/sessions'
 import { WorkChangeRefused } from '@clave/contract/work'
 import { WorkChangeRefusal, WorkSessionUnknown } from '@clave/contract/work-rules'
 import { NestRefusal, NestSessionUnknown } from '@clave/contract/nest-rules'
+import {
+  HandoverRefusal,
+  HandoverSessionUnknown,
+  handoverEvents
+} from '@clave/contract/handover-rules'
 import { SessionHost, type SessionHostService } from './port'
 import { ServerEvents } from '../events'
 import { SessionWrites, sanitizeReason } from './writes'
@@ -74,6 +83,19 @@ const known = (host: SessionHostService, id: string): Effect.Effect<Session, Ses
   const session = host.get(id)
   return session ? Effect.succeed(session) : Effect.fail(new SessionNotFound({ id }))
 }
+
+/** What the host threw on a handover, as the declared failure (PRDCT-5678). */
+const handoverFailure = (
+  error: unknown,
+  from: string
+): SessionNotFound | HandoverRefused | CapabilityUnavailable =>
+  error instanceof HandoverSessionUnknown
+    ? new SessionNotFound({ id: error.id })
+    : error instanceof HandoverRefusal
+      ? new HandoverRefused({ id: from, message: error.message })
+      : error instanceof SessionNotFound || error instanceof CapabilityUnavailable
+        ? error
+        : new CapabilityUnavailable({ capability: 'sessions', message: messageOf(error) })
 
 export const sessionHandlers = [
   QueryHandler.make(ListSessions, (payload) =>
@@ -402,6 +424,39 @@ export const sessionHandlers = [
       }
       return { id: result.id, under: result.under, changed: result.changed }
     })
+  ),
+  // ── PRDCT-5678: a tab hands over to a successor. The host applies the rule
+  // over every record it keeps and writes the plan; once it wrote everything,
+  // each fact is published in the plan's order (the work, the names, the nest
+  // links, the openers), and only when the records changed, so the same call
+  // again says nothing. A refusal is the rule's own words, and nothing is
+  // published. The not-found is about the id the rule names. ──
+  CommandHandler.make(HandOverSession, (payload) =>
+    Effect.gen(function* () {
+      const host = yield* SessionHost
+      const plan = yield* Effect.try({
+        try: () =>
+          host.handOver(
+            payload.from,
+            payload.to,
+            payload.name !== undefined ? { name: payload.name } : {}
+          ),
+        catch: (error) => handoverFailure(error, payload.from)
+      })
+      if (plan.changed) {
+        const events = yield* ServerEvents
+        for (const event of handoverEvents(plan)) yield* events.publish(event)
+      }
+      return plan
+    })
+  ),
+  QueryHandler.make(PreviewHandOver, (payload) =>
+    Effect.flatMap(SessionHost, (host) =>
+      Effect.try({
+        try: () => host.previewHandOver(payload.from),
+        catch: (error) => handoverFailure(error, payload.from)
+      })
+    )
   ),
   QueryHandler.make(ReadSessionScreen, (payload) =>
     Effect.flatMap(SessionHost, (host) =>

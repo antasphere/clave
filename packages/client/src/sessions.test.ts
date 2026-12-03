@@ -142,6 +142,47 @@ describe('nesting a tab under another (PRDCT-4997)', () => {
   })
 })
 
+describe('a handover (PRDCT-5678)', () => {
+  it('sends both tabs and a name only when one is given, and answers the plan and the preview', async () => {
+    const payloads: unknown[] = []
+    const plan = {
+      from: 'f',
+      to: 't',
+      kind: 'fold',
+      name: 'Lane',
+      changed: true,
+      renamed: [{ id: 't', name: 'Lane' }],
+      nested: [{ id: 'f', under: 't' }],
+      openers: [],
+      work: [],
+      fold: ['f'],
+      placeSuccessor: 'before'
+    }
+    const preview = { name: 'Lane', under: null, openedBy: null, kind: 'fold' }
+    const client = {
+      sessions: {
+        handOver: ({ payload }: { payload: unknown }) => {
+          payloads.push(payload)
+          return plan
+        },
+        previewHandOver: ({ payload }: { payload: unknown }) => {
+          payloads.push(payload)
+          return preview
+        }
+      }
+    }
+    const call = (async (run: (c: unknown) => unknown) => run(client)) as unknown as Call
+    expect(await sessionsClient(call).handOver('f', 't')).toEqual(plan)
+    expect(await sessionsClient(call).handOver('f', 't', { name: 'Lane' })).toEqual(plan)
+    expect(await sessionsClient(call).previewHandOver('f')).toEqual(preview)
+    expect(payloads).toEqual([
+      { from: 'f', to: 't' },
+      { from: 'f', to: 't', name: 'Lane' },
+      { from: 'f' }
+    ])
+  })
+})
+
 describe('refusedWrite', () => {
   it('names the field that failed in one line instead of the union tree', async () => {
     const { Schema, ParseResult } = await import('effect')

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  handoverEvents,
   handoverPlan,
   handoverPreview,
   HandoverRefusal,
@@ -634,6 +635,25 @@ describe('a role: the work rules transfer it, nothing is nested', () => {
       fold: [],
       placeSuccessor: 'after'
     })
+  })
+})
+
+describe('the facts a written plan tells the windows', () => {
+  it('tells the work, the names, the nest links and the openers, in that order', () => {
+    const plan = {
+      changed: true,
+      work: [{ id: ID.to, work: lane() }],
+      renamed: [{ id: ID.from, name: `(1/2) ${NAME}` }],
+      nested: [{ id: ID.from, under: ID.to }],
+      openers: [{ id: ID.to, openedBy: null }]
+    }
+    expect(handoverEvents(plan)).toEqual([
+      { _tag: 'session.work_changed', id: ID.to, work: lane() },
+      { _tag: 'session.renamed', id: ID.from, name: `(1/2) ${NAME}` },
+      { _tag: 'session.nested', id: ID.from, under: ID.to },
+      { _tag: 'session.opener_changed', id: ID.to, openedBy: null }
+    ])
+    expect(handoverEvents({ ...plan, changed: false })).toEqual([])
   })
 })
 

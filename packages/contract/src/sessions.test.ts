@@ -17,6 +17,9 @@ import {
   RestartRequestId,
   GetSessionHistory,
   GetSessionWriteStatus,
+  HandOverSession,
+  HandoverPlan,
+  PreviewHandOver,
   Session,
   SessionControl,
   SessionEvent,
@@ -30,6 +33,8 @@ import {
 } from './sessions'
 import { CapabilityUnavailable } from './errors'
 import { ServerEvent } from './events'
+import { handoverPlan, handoverPreview } from './handover-rules'
+import type { WorkAssignment } from './work-rules'
 
 /** A whole valid work assignment (PRDCT-4123), as a record keeps it. */
 const work = {
@@ -643,7 +648,9 @@ describe('the sessions’ server events', () => {
     { _tag: 'session.work_changed', id: 's1', work },
     { _tag: 'session.work_changed', id: 's1', work: null },
     { _tag: 'session.nested', id: 's1', under: 's2' },
-    { _tag: 'session.nested', id: 's1', under: null }
+    { _tag: 'session.nested', id: 's1', under: null },
+    { _tag: 'session.opener_changed', id: 's1', openedBy: 's2' },
+    { _tag: 'session.opener_changed', id: 's1', openedBy: null }
   ]
   it.each(events.map((event) => [JSON.stringify(event), event]))('decodes %s', (_, event) => {
     expect(decode(ServerEvent, event)).toEqual(Either.right(event))
@@ -665,6 +672,64 @@ describe('the sessions’ server events', () => {
     const event = { _tag: 'session.limit_cleared', id: 's1' }
     expect(Schema.decodeUnknownSync(ServerEvent)(event)).toEqual(event)
     expect(Either.isLeft(decode(ServerEvent, { _tag: 'session.limit_cleared' }))).toBe(true)
+  })
+})
+
+describe('a handover on the wire (PRDCT-5678)', () => {
+  const a = '00000000-0000-4000-8000-000000000001'
+  const b = '00000000-0000-4000-8000-000000000002'
+  it('carries the rule’s plan whole, a fold and a role alike', () => {
+    const fold = handoverPlan(
+      [
+        { id: a, name: 'Lane · Invoice export', openedBy: b },
+        { id: b, name: 'New tab' }
+      ],
+      a,
+      b,
+      {},
+      5
+    )
+    const role = handoverPlan(
+      [
+        {
+          id: a,
+          name: 'Lane · Invoice export',
+          work: { ...work, standing: 'current' } as WorkAssignment
+        },
+        { id: b, name: 'New tab' }
+      ],
+      a,
+      b,
+      { name: 'Lane · CSV export' },
+      5
+    )
+    for (const plan of [fold, role]) {
+      expect(plan.changed).toBe(true)
+      const decoded = Schema.decodeUnknownSync(HandoverPlan)(plan)
+      expect(decoded).toEqual(plan)
+      expect(Schema.encodeSync(HandoverPlan)(decoded)).toEqual(plan)
+      expect(Schema.decodeUnknownSync(HandOverSession.success)(plan)).toEqual(plan)
+    }
+  })
+  it('takes a name or none, and refuses a payload without both tabs', () => {
+    const payload = Schema.decodeUnknownEither(HandOverSession.payload)
+    expect(payload({ from: a, to: b })).toEqual(Either.right({ from: a, to: b }))
+    expect(payload({ from: a, to: b, name: 'Lane' })).toEqual(
+      Either.right({ from: a, to: b, name: 'Lane' })
+    )
+    expect(Either.isLeft(payload({ from: a }))).toBe(true)
+    expect(Schema.decodeUnknownSync(PreviewHandOver.payload)({ from: a })).toEqual({ from: a })
+    expect(
+      Schema.decodeUnknownSync(PreviewHandOver.success)(
+        handoverPreview(
+          [
+            { id: a, name: 'Lane', under: b },
+            { id: b, name: 'x' }
+          ],
+          a
+        )
+      )
+    ).toEqual({ name: 'Lane', under: b, openedBy: null, kind: 'fold' })
   })
 })
 

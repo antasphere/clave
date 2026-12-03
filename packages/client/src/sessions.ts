@@ -31,6 +31,7 @@ import {
 } from '@clave/contract/sessions'
 import type { WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import type { NestResult } from '@clave/contract/nest-rules'
+import type { HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 import type { Call } from './call'
 
 export interface StartSessionInput {
@@ -106,6 +107,17 @@ export interface SessionsClient {
   /** Nest the session under another tab, or take it out with null; `changed`
    *  is false when its record already said so. */
   readonly nest: (id: string, under: string | null) => Promise<NestResult>
+  // ── PRDCT-5678: a tab hands over to a successor ──
+  /** The tab `to` takes over from the tab `from`, answered with the plan the
+   *  host wrote (`changed` false when it was already made). */
+  readonly handOver: (
+    from: string,
+    to: string,
+    options?: { name?: string }
+  ) => Promise<HandoverPlan>
+  /** What a successor not opened yet will inherit from `from`; refused as the
+   *  handover would refuse on `from`'s side. */
+  readonly previewHandOver: (from: string) => Promise<HandoverPreview>
 }
 
 /** A write goes over the wire in its encoded form: bytes as base64. A write
@@ -264,5 +276,20 @@ export const sessionsClient = (call: Call, historyCall: Call = call): SessionsCl
       id: r.id,
       under: r.under,
       changed: r.changed
-    }))
+    })),
+  // ── PRDCT-5678 ──
+  handOver: (from, to, options) =>
+    call((c) =>
+      c.sessions.handOver({
+        payload: { from, to, ...(options?.name !== undefined && { name: options.name }) }
+      })
+    ).then((r) => ({
+      ...r,
+      renamed: [...r.renamed],
+      nested: [...r.nested],
+      openers: [...r.openers],
+      work: [...r.work],
+      fold: [...r.fold]
+    })),
+  previewHandOver: (from) => call((c) => c.sessions.previewHandOver({ payload: { from } }))
 })
