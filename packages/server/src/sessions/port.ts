@@ -36,6 +36,7 @@ import type {
 } from '@clave/contract/sessions'
 import type { WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import type { NestResult } from '@clave/contract/nest-rules'
+import type { HandoverPlan, HandoverPreview } from '@clave/contract/handover-rules'
 
 export type Unsubscribe = () => void
 
@@ -119,6 +120,18 @@ export interface SessionHostService extends SessionStreamSource {
    *  `NestSessionUnknown` when either session is unknown, and `NestRefusal`
    *  when the rule says no or the subject keeps no record. */
   readonly nest: (id: string, under: string | null) => NestResult
+  /** PRDCT-5678: what a successor not opened yet will inherit from the tab
+   *  `from` hands over (`handoverPreview`), read over every record this host
+   *  keeps. Throws `HandoverSessionUnknown` when `from` is unknown, and
+   *  `HandoverRefusal` when it cannot hand over; writes nothing. */
+  readonly previewHandOver: (from: string) => HandoverPreview
+  /** PRDCT-5678: the tab `to` takes over from the tab `from`, the plan
+   *  (`handoverPlan`) applied over every record this host keeps and written
+   *  in its order: the work, the names, the nest links, the openers. Throws
+   *  `HandoverSessionUnknown` when either is unknown, and `HandoverRefusal`
+   *  when the rule says no or either keeps no record. A plan with `changed`
+   *  false writes nothing. */
+  readonly handOver: (from: string, to: string, options: { name?: string }) => HandoverPlan
   /** The last `lines` rendered lines of a terminal session. Throws when the
    *  session is unknown; rejects with `SessionScreenUnavailable` when it has
    *  no screen this host kept (a chat tab). */
@@ -215,6 +228,12 @@ export class SessionHost extends Context.Tag('@clave/server/SessionHost')<
       throw NO_SESSIONS
     },
     nest: () => {
+      throw NO_SESSIONS
+    },
+    previewHandOver: () => {
+      throw NO_SESSIONS
+    },
+    handOver: () => {
       throw NO_SESSIONS
     },
     screen: (id) => Promise.reject(new Error(`Unknown session: ${id}`)),

@@ -406,6 +406,10 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
     // so a stopped tab can be tucked away or taken out, and its Resume reads
     // the record's link (`restartSpawn`).
     nest: (id, under) => base.nest(id, under),
+    // A handover is records only too (PRDCT-5678): a stopped tab hands over
+    // or takes over, and its Resume reads the record's name, link and opener.
+    previewHandOver: (from) => base.previewHandOver(from),
+    handOver: (from, to, options) => base.handOver(from, to, options),
     // Releasing a client window is not a server lifecycle operation.
     release: () => ({ released: [], refused: [] }),
     restart: (id, account, resendRejected, onlyIfStopped, provider) => {

@@ -32,6 +32,13 @@ import {
 } from '@clave/contract/work-rules'
 import { applyNest, type NestResult } from '@clave/contract/nest-rules'
 import {
+  handoverPlan,
+  handoverPreview,
+  type HandoverPlan,
+  type HandoverPreview,
+  type HandoverRecord
+} from '@clave/contract/handover-rules'
+import {
   type ServerFrame,
   decodeServerFrame,
   encodeClientFrame,
@@ -292,6 +299,42 @@ export class FakeSource implements SessionHostService {
       else this.nested.delete(id)
     }
     return result
+  }
+  // ── PRDCT-5678: a tab hands over to a successor, kept by hand ──
+  /** Each live session's opener, as its record's `openedBy` would keep it. */
+  readonly openers = new Map<string, string>()
+  private handoverRecords = (): HandoverRecord[] =>
+    [...this.sessions.values()].map((s) => ({
+      id: s.id,
+      name: s.title,
+      under: this.nested.get(s.id) ?? null,
+      openedBy: this.openers.get(s.id) ?? null,
+      windowKey: s.windowKey,
+      work: this.works.get(s.id) ?? null
+    }))
+  previewHandOver = (from: string): HandoverPreview => handoverPreview(this.handoverRecords(), from)
+  handOver = (from: string, to: string, options: { name?: string }): HandoverPlan => {
+    // The rule is the real one; the plan is written as the app's host
+    // writes it, in its order, and not at all when nothing changed.
+    const plan = handoverPlan(this.handoverRecords(), from, to, options, Date.now())
+    if (!plan.changed) return plan
+    for (const u of plan.work) {
+      if (u.work) this.works.set(u.id, u.work)
+      else this.works.delete(u.id)
+    }
+    for (const r of plan.renamed) {
+      const session = this.sessions.get(r.id)
+      if (session) this.sessions.set(r.id, { ...session, title: r.name })
+    }
+    for (const n of plan.nested) {
+      if (n.under) this.nested.set(n.id, n.under)
+      else this.nested.delete(n.id)
+    }
+    for (const o of plan.openers) {
+      if (o.openedBy) this.openers.set(o.id, o.openedBy)
+      else this.openers.delete(o.id)
+    }
+    return plan
   }
   screen = async (id: string): Promise<SessionScreen> => {
     if (!this.sessions.has(id)) throw new Error(`Unknown session: ${id}`)

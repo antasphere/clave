@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 import { NestRefusal, NestSessionUnknown } from '@clave/contract/nest-rules'
+import { HandoverRefusal, HandoverSessionUnknown } from '@clave/contract/handover-rules'
 import type { WorkAssignment } from '@clave/contract/work-rules'
 import { installSettingsPorts, resetSettingsPorts } from '../ports/registry'
 import { installTerminalPorts, resetTerminalPorts } from '../ports/terminals'
@@ -161,6 +162,86 @@ describe('the host’s nesting on a chat’s record, which only its id keys', ()
     expect(readRecord(id).spawnedBy).toBe(parent)
     expect(host.nest(id, null).changed).toBe(true)
     expect(readRecord(id)).not.toHaveProperty('spawnedBy')
+  })
+})
+
+describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
+  const NAME = 'Lane · Invoice export'
+
+  it('writes a fold on the records: names, links and openers, and nothing the second time', async () => {
+    const opener = await spawn()
+    const holder = await spawn({ openedBy: opener })
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const helper = await spawn({ spawnedBy: holder, openedBy: holder })
+    const successor = await spawn({ openedBy: holder })
+    expect(host.previewHandOver(holder)).toEqual({
+      name: NAME,
+      under: null,
+      openedBy: opener,
+      kind: 'fold'
+    })
+    const plan = host.handOver(holder, successor, {})
+    expect(plan).toMatchObject({ kind: 'fold', name: NAME, changed: true })
+    expect(readRecord(successor)).toMatchObject({
+      displayName: NAME,
+      userRenamed: true,
+      openedBy: opener
+    })
+    expect(readRecord(successor)).not.toHaveProperty('spawnedBy')
+    expect(readRecord(holder)).toMatchObject({
+      displayName: `(1/2) ${NAME}`,
+      spawnedBy: successor,
+      openedBy: opener
+    })
+    expect(readRecord(helper)).toMatchObject({ spawnedBy: successor, openedBy: successor })
+    expect(sessionManager.get(successor)?.title).toBe(NAME)
+    // Made already: the facts as they stand, and not one record written.
+    const files = [holder, helper, successor].map((id) => fs.readFileSync(recordFile(id), 'utf-8'))
+    const again = host.handOver(holder, successor, {})
+    expect(again).toMatchObject({ changed: false, renamed: [], nested: [], openers: [] })
+    expect(
+      [holder, helper, successor].map((id) => fs.readFileSync(recordFile(id), 'utf-8'))
+    ).toEqual(files)
+    // A handover made is answered so even once the successor's record is
+    // gone: nothing is to be written, so no record is asked for.
+    fs.rmSync(recordFile(successor))
+    expect(host.handOver(holder, successor, {}).changed).toBe(false)
+  })
+
+  it('writes a role’s transfer on the records, the work first', async () => {
+    const holder = await spawn()
+    const successor = await spawn()
+    host.changeWork(holder, {
+      type: 'assign',
+      work: { unit: 'stable-wave/lane-a', kind: 'lane', label: 'Lane A', role: 'lead' }
+    })
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const plan = host.handOver(holder, successor, {})
+    expect(plan).toMatchObject({ kind: 'role', changed: true, placeSuccessor: 'after' })
+    expect(readRecord(successor).work).toMatchObject({ standing: 'current', from: holder })
+    expect(readRecord(holder).work).toMatchObject({ standing: 'superseded' })
+    expect(readRecord(holder).displayName).toBe(`(1/2) ${NAME}`)
+    expect(readRecord(successor).displayName).toBe(NAME)
+    expect(readRecord(holder)).not.toHaveProperty('spawnedBy')
+  })
+
+  it('refuses in words, writing nothing, when either tab keeps no record', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const bare = await spawn()
+    fs.rmSync(recordFile(bare))
+    expect(() => host.handOver(holder, bare, {})).toThrow(HandoverRefusal)
+    expect(() => host.handOver(holder, bare, {})).toThrow(
+      `The session ${bare} keeps no record, so the handover cannot be kept`
+    )
+    expect(() => host.handOver(bare, holder, {})).toThrow(
+      'This session keeps no record, so the handover cannot be kept'
+    )
+    expect(readRecord(holder).displayName).toBe(NAME)
+    expect(readRecord(holder)).not.toHaveProperty('spawnedBy')
+    expect(() => host.handOver(holder, '77777777-7777-4777-8777-777777777777', {})).toThrow(
+      HandoverSessionUnknown
+    )
   })
 })
 

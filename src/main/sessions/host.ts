@@ -34,6 +34,12 @@ import {
   type WorkAssignment
 } from '@clave/contract/work-rules'
 import { applyNest, NestRefusal, type NestRecord } from '@clave/contract/nest-rules'
+import {
+  handoverPlan,
+  handoverPreview,
+  HandoverRefusal,
+  type HandoverRecord
+} from '@clave/contract/handover-rules'
 import type { PtySpawnOptions } from '../pty-manager'
 import { type SessionManager, sessionManager } from './session-manager'
 import { preparePrompt } from './attachments'
@@ -131,6 +137,24 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
     const workspaceId = deps.workspaceIdOf?.(session.id)
     if (workspaceId !== undefined) current.workspaceId = workspaceId
     return current
+  }
+  /** The records the handover rule reads (PRDCT-5678): every record this
+   *  host keeps, its name the live title when it keeps none of its own, plus
+   *  each live session whose record is not on disk yet. A windowless key is
+   *  empty on a session and absent on a record: both read as none. */
+  const handoverRecords = (): HandoverRecord[] => {
+    const all = new Map<string, HandoverRecord>()
+    for (const r of ptyManager.listHandoverRecords())
+      all.set(r.id, r.name ? r : { ...r, name: manager.get(r.id)?.title ?? '' })
+    for (const s of manager.list())
+      if (!all.has(s.id))
+        all.set(s.id, {
+          id: s.id,
+          name: s.title,
+          windowKey: s.windowKey || null,
+          workspaceId: s.workspaceId || null
+        })
+    return [...all.values()]
   }
   /** The key of the window the session's record names, for the per-window
    *  arm of its news when no server publishes them. */
@@ -409,6 +433,33 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
       if (result.changed && !ptyManager.setSessionSpawnedBy(id, result.under))
         throw new NestRefusal('This session keeps no record, so where it is nested cannot be kept')
       return result
+    },
+    // ── PRDCT-5678: a tab hands over to a successor, on the records ──
+    // The rule (`handover-rules.ts`) reads every record this host keeps, as
+    // the nesting does, plus each live session whose record is not on disk
+    // yet. Both tabs must keep a record before anything is written: a
+    // handover half written (the names without the links) would be worse
+    // than none. Then the plan is written in its order: the work first, as
+    // `changeWork` writes it, the names, the nest links (the successor's,
+    // the children's, the holder's), the openers. A plan already made writes
+    // nothing.
+    previewHandOver: (from) => handoverPreview(handoverRecords(), from),
+    handOver: (from, to, options) => {
+      const plan = handoverPlan(handoverRecords(), from, to, options, Date.now())
+      if (!plan.changed) return plan
+      const kept = new Set(ptyManager.listHandoverRecords().map((r) => r.id))
+      for (const id of [from, to])
+        if (!kept.has(id))
+          throw new HandoverRefusal(
+            id === from
+              ? 'This session keeps no record, so the handover cannot be kept'
+              : `The session ${id} keeps no record, so the handover cannot be kept`
+          )
+      for (const update of plan.work) ptyManager.setSessionWork(update.id, update.work)
+      for (const r of plan.renamed) ptyManager.setSessionDisplayName(r.id, r.name, true)
+      for (const n of plan.nested) ptyManager.setSessionSpawnedBy(n.id, n.under)
+      for (const o of plan.openers) ptyManager.setSessionOpenedBy(o.id, o.openedBy)
+      return plan
     },
     setPage: (id, page) => {
       if (!manager.get(id)) throw new Error(`Unknown session: ${id}`)
