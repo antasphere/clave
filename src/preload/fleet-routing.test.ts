@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ElectronAPI } from './index.d'
 import { resourceKey } from '../../packages/contract/src/fleet'
 import { nestRefusalIn } from '../shared/nest-tools'
+import {
+  HANDOVER_DIFFERENT_MACHINES,
+  HANDOVER_SERVER_TOO_OLD,
+  HANDOVER_TAB_GONE,
+  handoverRefusalIn
+} from '../shared/handover-tools'
 
 const mocks = vi.hoisted(() => ({
   exposed: new Map<string, unknown>(),
@@ -10,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   calls: [] as Array<{ owner: string; method: string; args: unknown[] }>,
   /** What a server's `nest` throws instead of answering, when set. */
   nestAnswers: null as unknown,
+  /** What a server's `handOver` and `previewHandOver` throw instead of answering. */
+  handoverAnswers: null as unknown,
   listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
   registries: new Map<string, Array<Record<string, unknown>>>(),
   revisions: new Map<string, number>(),
@@ -99,6 +107,40 @@ vi.mock('@clave/client/node', () => ({
             mocks.calls.push({ owner, method: 'nest', args: [id, under] })
             if (mocks.nestAnswers) throw mocks.nestAnswers
             return { id, under, changed: true }
+          },
+          handOver: async (from: string, to: string, options: unknown) => {
+            mocks.calls.push({ owner, method: 'handOver', args: [from, to, options] })
+            if (mocks.handoverAnswers) throw mocks.handoverAnswers
+            return {
+              from,
+              to,
+              kind: 'fold',
+              name: 'Lane · Invoice export',
+              changed: true,
+              renamed: [{ id: to, name: 'Lane · Invoice export' }],
+              nested: [
+                { id: from, under: to },
+                { id: 'helper', under: null }
+              ],
+              openers: [
+                { id: to, openedBy: 'coord' },
+                { id: 'gone', openedBy: null }
+              ],
+              work: [{ id: to, work: { unit: 'u', role: 'lead', from } }],
+              fold: [from],
+              placeSuccessor: 'before'
+            }
+          },
+          previewHandOver: async (from: string) => {
+            mocks.calls.push({ owner, method: 'previewHandOver', args: [from] })
+            if (mocks.handoverAnswers) throw mocks.handoverAnswers
+            return {
+              name: 'Lane · Invoice export',
+              under: 'lead',
+              openedBy: 'coord',
+              workspaceId: 'ws-1',
+              kind: 'fold'
+            }
           }
         },
         sidebar: {
@@ -480,6 +522,93 @@ describe('desktop owner routing', () => {
     expect(heard.mock.calls).toEqual([
       [{ id: resourceKey('session', 'a', 'child'), under: resourceKey('session', 'a', 'parent') }],
       [{ id: resourceKey('session', 'a', 'child'), under: null }]
+    ])
+  })
+  it('hands a server tab over on its server, by wire ids, every id of the plan keyed (PRDCT-5678)', async () => {
+    const k = (id: string): string => resourceKey('session', 'b', id)
+    expect(await api.sessionsHandOver(k('from'), k('to'), 'Lane · Billing')).toEqual({
+      from: k('from'),
+      to: k('to'),
+      kind: 'fold',
+      name: 'Lane · Invoice export',
+      changed: true,
+      renamed: [{ id: k('to'), name: 'Lane · Invoice export' }],
+      nested: [
+        { id: k('from'), under: k('to') },
+        { id: k('helper'), under: null }
+      ],
+      openers: [
+        { id: k('to'), openedBy: k('coord') },
+        { id: k('gone'), openedBy: null }
+      ],
+      work: [{ id: k('to'), work: { unit: 'u', role: 'lead', from: k('from') } }],
+      fold: [k('from')],
+      placeSuccessor: 'before'
+    })
+    expect(await api.sessionsPreviewHandOver(k('from'))).toEqual({
+      name: 'Lane · Invoice export',
+      under: k('lead'),
+      openedBy: k('coord'),
+      workspaceId: resourceKey('workspace', 'b', 'ws-1'),
+      kind: 'fold'
+    })
+    expect(
+      mocks.calls.filter((c) => c.method === 'handOver' || c.method === 'previewHandOver')
+    ).toEqual([
+      { owner: 'b', method: 'handOver', args: ['from', 'to', { name: 'Lane · Billing' }] },
+      { owner: 'b', method: 'previewHandOver', args: ['from'] }
+    ])
+  })
+  it('refuses a handover across machines before any server is asked, marked (PRDCT-5678)', async () => {
+    for (const [from, to] of [
+      [resourceKey('session', 'b', 'from'), resourceKey('session', 'a', 'to')],
+      ['from', resourceKey('session', 'a', 'to')],
+      [resourceKey('session', 'a', 'from'), 'to']
+    ]) {
+      const split = await api.sessionsHandOver(from!, to!).catch((e: unknown) => e)
+      expect(handoverRefusalIn((split as Error).message)).toBe(HANDOVER_DIFFERENT_MACHINES)
+    }
+    expect(mocks.calls.filter((c) => c.method === 'handOver')).toEqual([])
+  })
+  it('says a server’s no, a tab gone and a server too old in words; a silent call as it came (PRDCT-5678)', async () => {
+    const from = resourceKey('session', 'b', 'from')
+    const to = resourceKey('session', 'b', 'to')
+    const said = async (answer: unknown): Promise<string | null> => {
+      mocks.handoverAnswers = answer
+      const error = await api.sessionsHandOver(from, to).catch((e: unknown) => e)
+      const preview = await api.sessionsPreviewHandOver(from).catch((e: unknown) => e)
+      expect((preview as Error).message).toBe((error as Error).message)
+      return handoverRefusalIn((error as Error).message)
+    }
+    try {
+      const rule = Object.assign(new Error('A tab cannot hand over to itself'), {
+        _tag: 'HandoverRefused'
+      })
+      expect(await said(rule)).toBe('A tab cannot hand over to itself')
+      expect(
+        await said(Object.assign(new Error('{}'), { _tag: 'SessionNotFound', id: 'from' }))
+      ).toBe(HANDOVER_TAB_GONE)
+      // The client's HandoverMissing: the router of a server before PRDCT-5678 answered 404.
+      const older = Object.assign(new Error('no handover route'), { _tag: 'HandoverMissing' })
+      expect(await said(older)).toBe(HANDOVER_SERVER_TOO_OLD)
+      expect(await said(new Error('socket hang up'))).toBeNull()
+    } finally {
+      mocks.handoverAnswers = null
+    }
+  })
+  it('hears a server’s session.opener_changed with both ends keyed by that server (PRDCT-5678)', async () => {
+    await api.sessionsNest(resourceKey('session', 'a', 'x'), null)
+    const heard = vi.fn()
+    api.onSessionOpenerChanged(heard)
+    const emit = (event: unknown): void => {
+      for (const listener of mocks.pushListeners.get('a') ?? [])
+        listener({ id: 'e1', seq: 1, at: 1, event })
+    }
+    emit({ _tag: 'session.opener_changed', id: 'next', openedBy: 'coord' })
+    emit({ _tag: 'session.opener_changed', id: 'next', openedBy: null })
+    expect(heard.mock.calls).toEqual([
+      [{ id: resourceKey('session', 'a', 'next'), openedBy: resourceKey('session', 'a', 'coord') }],
+      [{ id: resourceKey('session', 'a', 'next'), openedBy: null }]
     ])
   })
   it('keeps a `/clear` of a Mac tab on the Mac, with no server asked', async () => {

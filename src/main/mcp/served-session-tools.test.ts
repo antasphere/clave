@@ -2078,6 +2078,17 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     })
   })
 
+  it('clave_hand_over reads to: "mine" as the caller’s own tab, a successor making sure of its fold', async () => {
+    const h = handoverWorld()
+    const answer = (await run(h, 'handOver', { sessionId: 'other', to: 'mine' })) as {
+      to: string
+      handover: { from: string; kind: string }
+    }
+    expect(answer.to).toBe('caller')
+    expect(answer.handover).toMatchObject({ from: 'other', kind: 'fold' })
+    expect(h.w.records.other.spawnedBy).toBe('caller')
+  })
+
   it('clave_hand_over folds a plain tab at once, the subject named by sessionId', async () => {
     const h = handoverWorld()
     const answer = await run(h, 'handOver', { sessionId: 'helper', to: 'other' })
@@ -2104,6 +2115,17 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     expect(h.w.parents.other).toBe('caller')
     // The tab nested from the other window stays in that window.
     expect(rowsOf(h)).toEqual(['caller', 'other', 'helper'])
+  })
+
+  it('places a successor that existed before with the tabs nested under it', async () => {
+    const h = handoverWorld()
+    h.w.sessions.push(session('aide'))
+    h.w.records.aide = record('aide', { workspaceId: 'ws2', spawnedBy: 'other' })
+    h.w.layouts = [
+      layout('wA', [group('g1', { sessionIds: ['aide', 'caller', 'helper', 'other'] })])
+    ]
+    await run(h, 'handOver', { sessionId: 'helper', to: 'other' })
+    expect(rowsOf(h)).toEqual(['caller', 'other', 'helper', 'aide'])
   })
 
   it('starts a nested tab’s successor nested where it sat, in its window, from any window', async () => {

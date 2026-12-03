@@ -603,7 +603,13 @@ class PtyManager {
       windowKey: options?.windowKey ?? '',
       state: reattached ? (lastHookState(session.id) ?? 'idle') : 'idle',
       createdAt: Date.now(),
-      title: session.folderName,
+      // A session taken back keeps the name its record holds (PRDCT-5686), as a
+      // relaunch puts it back (`lifecycle.ts`): registered under its folder, a
+      // named tab was listed by its folder to every agent after a restart. Read
+      // only: the record, its event and `userRenamed` are left as they are.
+      title:
+        (reattached ? ptyBackend.getSessionRecord(session.id)?.displayName?.trim() : undefined) ||
+        session.folderName,
       groupId: options?.link?.kind === 'group-terminal' ? options.link.groupId : undefined,
       // The tab's own view when a restart carries it; else the view a new
       // chat opens in (the interaction mode's, `initialChatView`), or the

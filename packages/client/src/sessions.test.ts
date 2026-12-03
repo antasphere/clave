@@ -218,3 +218,35 @@ describe('refusedWrite', () => {
     expect(message.split('\n')).toHaveLength(1)
   })
 })
+
+describe('a server older than the handover (PRDCT-5678)', () => {
+  it('answers HandoverMissing for its router’s 404, never for a tab a current server does not know', async () => {
+    const { createServer } = await import('node:http')
+    const { createApiClient } = await import('./api')
+    const { HandoverMissing } = await import('./sessions')
+    const { startEmbedded } = await import('@clave/server')
+    const { FakeSource } = await import('@clave/server/test-support')
+    const old = createServer((_request, response) => {
+      response
+        .writeHead(404, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ error: 'NotFound', message: 'route not found', correlationId: 'c' }))
+    })
+    await new Promise<void>((resolve) => old.listen(0, '127.0.0.1', resolve))
+    const { port } = old.address() as { port: number }
+    const before = createApiClient({ url: `http://127.0.0.1:${port}`, token: 't' })
+    const current = await startEmbedded({ ports: { sessions: new FakeSource() } })
+    const now = createApiClient({ url: current.url, token: current.token })
+    try {
+      await expect(before.sessions.handOver('f', 't')).rejects.toBeInstanceOf(HandoverMissing)
+      await expect(before.sessions.previewHandOver('f')).rejects.toBeInstanceOf(HandoverMissing)
+      const gone = await now.sessions.previewHandOver('nobody').catch((e: unknown) => e)
+      expect(gone).not.toBeInstanceOf(HandoverMissing)
+      expect((gone as { _tag?: string })._tag).toBe('SessionNotFound')
+    } finally {
+      await before.dispose()
+      await now.dispose()
+      await current.stop()
+      await new Promise((resolve) => old.close(resolve))
+    }
+  })
+})

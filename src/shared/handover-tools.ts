@@ -1,4 +1,5 @@
 import type { HandoverPlan } from '@clave/contract/handover-rules'
+import { withNested, type NestRecord } from '@clave/contract/nest-rules'
 import type { LauncherFamily } from './agent-launch'
 import { runtimeChoices, type RuntimeRecord } from './runtime-choices'
 
@@ -20,8 +21,68 @@ export const HANDOVER_ARG_DESCRIPTION =
 export const HAND_OVER_DESCRIPTION =
   'Hand a tab\'s role over to a successor tab that exists ("hand over to that tab", "make it my successor"), or take over a role handed to you. A tab that works on no wave or lane hands over at once: pass to: the successor\'s session id, and it takes the tab\'s name and its place in the sidebar, the tab and its earlier sessions nested under it as (k/N) <name>, "parent" re-pointed both ways. To open the successor and hand over in one call, use clave_open_session with handover instead. A tab that holds a role in a wave or lane offers it: the successor shows as taking over and the holder keeps the role until the successor passes accept: true; cancel: true withdraws the offer. sessionId names the tab that hands over, accepts or cancels ("mine", the default, or any tab\'s session id).'
 
+/** `clave_hand_over`'s `to`, one wording on every road: « mine » is the
+ *  caller's own tab, as for `sessionId` (a successor that makes sure of the
+ *  fold itself names its predecessor and itself). */
+export const HAND_OVER_TO_DESCRIPTION =
+  'The successor\'s session id, or "mine" when you are the successor'
+
 export const SET_WORK_DESCRIPTION =
-  'Say which wave or lane a tab works on and its role, so the sidebar shows one stable entry per lane with its current lead, its verifier and its history, instead of one row per session. Use it when you coordinate a wave or lead a lane: for yourself ("mine", the default) or for any other tab of this Mac or of a connected Clave server. A unit is a stable key you choose (a workstream stem, a run and lane id) with a short label; a lane may name its wave. Roles: coordinator (holds a wave), lead (holds a lane), verifier, worker. A role someone else holds is refused unless replace is true; to pass your own role to a successor use clave_hand_over. action "complete" marks your assignment done, "leave" removes it. clave_list shows every tab\'s assignment as work.'
+  'Say which wave or lane a tab works on and its role, so the sidebar shows one stable entry per lane with its current lead, its verifier and its history, instead of one row per session. Use it when you coordinate a wave or lead a lane: for yourself ("mine", the default) or for any other tab you can reach. A unit is a stable key you choose (a workstream stem, a run and lane id) with a short label; a lane may name its wave. Roles: coordinator (holds a wave), lead (holds a lane), verifier, worker. A role someone else holds is refused unless replace is true; to pass your own role to a successor use clave_hand_over. action "complete" marks your assignment done, "leave" removes it. clave_list shows every tab\'s assignment as work.'
+
+/** What a window is answered when it asks for a handover before main has
+ *  named the server to it, as a nesting is (`NEST_SERVER_NOT_NAMED`): the
+ *  command is the server's alone. Not a refusal: the call can be made again. */
+export const HANDOVER_SERVER_NOT_NAMED = 'Clave server is not available'
+
+/** A handover between a tab of this Mac and a tab of a connected server, or
+ *  of two servers: each machine keeps its own records, so it is refused
+ *  before any server is asked. */
+export const HANDOVER_DIFFERENT_MACHINES =
+  'The two tabs are on different machines: a tab hands over to a tab of its own machine'
+
+/** What a tab the server no longer knows is answered with. */
+export const HANDOVER_TAB_GONE = 'That tab is gone'
+
+/** A connected Clave server older than the handover: it does not know the
+ *  command, and says so in words rather than as a transport error. */
+export const HANDOVER_SERVER_TOO_OLD = 'That Clave server cannot hand a tab over yet: update it'
+
+/**
+ * A handover the server ANSWERED with a no (the rule's refusal, a tab that is
+ * gone), as opposed to one it never answered. It crosses the context bridge
+ * as a nesting's does (`nest-tools.ts`): an Error keeps its message alone, so
+ * the sentence travels in the message, marked; nothing is read off the
+ * sentence's own words.
+ */
+export const HANDOVER_REFUSAL_MARK = '[handover refused] '
+export const handoverRefusalMessage = (sentence: string): string => HANDOVER_REFUSAL_MARK + sentence
+/** The server's sentence when `message` is a marked refusal, else null. */
+export function handoverRefusalIn(message: string): string | null {
+  return message.startsWith(HANDOVER_REFUSAL_MARK)
+    ? message.slice(HANDOVER_REFUSAL_MARK.length)
+    : null
+}
+
+/** The refusal as the renderer throws and catches it, once unmarked. */
+export class HandoverRefused extends Error {
+  override readonly name = 'HandoverRefused'
+}
+
+/** The error a tagged answer of the server becomes on its way to a window:
+ *  the rule's refusal, a tab that is gone and a server older than the
+ *  handover (the client's `HandoverMissing`) marked with their sentence,
+ *  anything else as it came (a server that cannot is not a no). */
+export function handoverAnswerError(error: unknown): unknown {
+  const tagged = error as { _tag?: unknown; message?: unknown } | null
+  if (!tagged || typeof tagged !== 'object') return error
+  if (tagged._tag === 'HandoverRefused' && typeof tagged.message === 'string')
+    return new Error(handoverRefusalMessage(tagged.message))
+  if (tagged._tag === 'SessionNotFound') return new Error(handoverRefusalMessage(HANDOVER_TAB_GONE))
+  if (tagged._tag === 'HandoverMissing')
+    return new Error(handoverRefusalMessage(HANDOVER_SERVER_TOO_OLD))
+  return error
+}
 
 /** The refusals of an open that names a `handover`, in the order they are
  *  checked: each argument the successor's place or its new conversation
@@ -168,4 +229,27 @@ export function handoverAnswer(
     nested: plan.nested.map((n) => n.id),
     parentId
   }
+}
+
+/**
+ * What moves when a successor is placed against the tab it takes over from,
+ * on every road: the successor with the tabs nested under it, as an attach
+ * places a tab (a successor that existed before may have helpers of its own,
+ * whose rows must not stay behind), never a row the fold then places after
+ * it. `all` is the rows of the layout the move is made in, linked as the
+ * records say, before or after the handover alike.
+ */
+export function successorRows(
+  all: ReadonlyArray<NestRecord>,
+  to: string,
+  fold: ReadonlyArray<string>
+): string[] {
+  const folded = new Set(withNested(all, fold))
+  return withNested(all, [to]).filter((id) => id === to || !folded.has(id))
+}
+
+/** The warning an open with `handover` carries when the tab started and the
+ *  handover then failed, in one wording on every road. */
+export function handoverNotMade(err: unknown): string {
+  return `The tab is open but the handover was not made: ${err instanceof Error ? err.message : String(err)}. Make it with clave_hand_over.`
 }

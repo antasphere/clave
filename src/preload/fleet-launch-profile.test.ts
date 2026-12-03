@@ -277,4 +277,14 @@ describe('a remote server keeps the tab that opened a tab in its own ids (#259, 
       expect(started().options?.spawnedBy).toBeUndefined()
     }
   })
+  it('sends that server the opener of a successor by its own id, never one from elsewhere (PRDCT-5678)', async () => {
+    await api.fleetStart('a', '/repo', {
+      claudeMode: true,
+      openedBy: resourceKey('session', 'a', 'coord')
+    })
+    expect(started().options?.openedBy).toBe('coord')
+    mocks.calls.length = 0
+    await api.fleetStart('a', '/repo', { claudeMode: true, openedBy: 'local-coord' })
+    expect(started().options?.openedBy).toBeUndefined()
+  })
 })
