@@ -502,9 +502,12 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
               : `The session ${id} keeps no record, so the handover cannot be kept`
           )
       // Listed is not enough: the writers must reach both records now. A
-      // terminal that is not running keeps its record under its tmux name,
-      // which only a live session gives, so nothing could be written for it
-      // and the plan would be answered as made with nothing kept.
+      // terminal this process has not taken back (a restored tab whose start
+      // was refused) keeps its record under its tmux name, which only a
+      // session the backend holds gives, so nothing could be written for it
+      // and the plan would be answered as made with nothing kept. A terminal
+      // whose agent has exited is still held, and a Clave server's terminals
+      // are keyed by their id: both are written as any other tab.
       for (const id of [from, to])
         if (!ptyManager.getSessionRecord(id))
           throw new HandoverRefusal(
