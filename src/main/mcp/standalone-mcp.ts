@@ -409,10 +409,12 @@ function buildServer(
         if (parent === from && child !== to) parents.set(child, to)
     }
     if (!sidebar) return null
+    // A handover already made moves no row: the rows are where it put them.
+    if (!plan.changed) return groupHolding(to)
     try {
       sidebar.moveItems(
         SERVER_LAYOUT_KEY,
-        successorRows(rowRecords(), to, plan.fold),
+        successorRows(rowRecords(), to, from, plan.fold),
         from,
         plan.placeSuccessor
       )

@@ -2733,6 +2733,43 @@ describe('a handover on the window road (PRDCT-5678)', () => {
     expect(rows()).toEqual(['other', 'caller', 'helper'])
     expect(useSessionStore.getState().sidebarUndoStack).toEqual([])
   })
+  it('moves no row when the handover was already made, and still says the group', async () => {
+    await dispatch('handOver', { callerSessionId: 'other', sessionId: 'caller', to: 'mine' })
+    const rowsBefore = rows()
+    // Made already: the rule answers the facts as they stand, nothing to write.
+    sessionsHandOver.mockImplementationOnce(async (from: string, to: string) => ({
+      from,
+      to,
+      kind: 'fold',
+      name: NAME,
+      changed: false,
+      renamed: [],
+      nested: [],
+      openers: [],
+      work: [],
+      fold: [],
+      placeSuccessor: 'before'
+    }))
+    const moveItems = useSessionStore.getState().moveItems
+    const moved = vi.fn(moveItems)
+    useSessionStore.setState({ moveItems: moved })
+    try {
+      const again = await dispatch('handOver', {
+        callerSessionId: 'other',
+        sessionId: 'caller',
+        to: 'mine'
+      })
+      expect(again).toMatchObject({
+        ok: true,
+        result: { groupId: 'g1', handover: { changed: false } }
+      })
+      expect(moved).not.toHaveBeenCalled()
+      expect(rows()).toEqual(rowsBefore)
+    } finally {
+      useSessionStore.setState({ moveItems })
+    }
+  })
+
   it('brings the window’s memory of the opens in line, as main’s is on road B', async () => {
     useSessionStore.setState((state) => ({
       sessions: [...state.sessions, { id: 'memo', name: 'memo', sessionType: 'local' } as never]

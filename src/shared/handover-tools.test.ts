@@ -262,12 +262,27 @@ describe('the rows a successor takes along (PRDCT-5678)', () => {
       { id: 'next-helper', under: 'next' },
       { id: 'lead-helper', under: 'lead' }
     ]
-    expect(successorRows(before, 'next', ['lead'])).toEqual(['next', 'next-helper'])
+    expect(successorRows(before, 'next', 'lead', ['lead'])).toEqual(['next', 'next-helper'])
     const after = before.map((r) => (r.id === 'lead' ? { ...r, under: 'next' } : r))
-    expect(successorRows(after, 'next', ['lead'])).toEqual(['next', 'next-helper'])
-    expect(new Set(successorRows(after, 'next', []))).toEqual(
-      new Set(['next', 'next-helper', 'lead', 'lead-helper'])
-    )
+    expect(successorRows(after, 'next', 'lead', ['lead'])).toEqual(['next', 'next-helper'])
+  })
+
+  it('never the tab taken over from, nor its rows, whatever the fold says', () => {
+    // Its rows are what the successor is placed against: moved along, the
+    // tab would be moved against itself. A fold already made names none.
+    const after = [
+      { id: 'next', under: null },
+      { id: 'next-helper', under: 'next' },
+      { id: 'lead', under: 'next' },
+      { id: 'lead-helper', under: 'lead' }
+    ]
+    expect(successorRows(after, 'next', 'lead', [])).toEqual(['next', 'next-helper'])
+    // A role: the tab taken over from is nested nowhere near its successor.
+    const role = [
+      { id: 'lead', under: null },
+      { id: 'next', under: null }
+    ]
+    expect(successorRows(role, 'next', 'lead', [])).toEqual(['next'])
   })
 })
 

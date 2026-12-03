@@ -3190,6 +3190,27 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     ])
   }, 15_000)
 
+  it('moves no row when the handover was already made, and still says the group', async () => {
+    const { f, groupId } = await handoverFixture()
+    payload(await open(f.client, { handover: 'mine' }))
+    const rows = groupOf(f.sidebar, groupId)
+    const moved: unknown[] = []
+    const moveItems = f.sidebar.moveItems.bind(f.sidebar)
+    f.sidebar.moveItems = (...call: Parameters<typeof moveItems>) => {
+      moved.push(call)
+      return moveItems(...call)
+    }
+    const again = payload(
+      await f.client.callTool({
+        name: 'clave_hand_over',
+        arguments: { sessionId: 'caller', to: 'started-1' }
+      })
+    )
+    expect(again).toMatchObject({ groupId, handover: { changed: false } })
+    expect(moved).toEqual([])
+    expect(groupOf(f.sidebar, groupId)).toEqual(rows)
+  }, 15_000)
+
   it('clave_hand_over folds a plain tab at once, the subject named by sessionId', async () => {
     const { f, links, openers, published, groupId } = await handoverFixture()
     const answer = payload(

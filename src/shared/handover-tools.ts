@@ -233,15 +233,19 @@ export function handoverAnswer(
  * on every road: the successor with the tabs nested under it, as an attach
  * places a tab (a successor that existed before may have helpers of its own,
  * whose rows must not stay behind), never a row the fold then places after
- * it. `all` is the rows of the layout the move is made in, linked as the
- * records say, before or after the handover alike.
+ * it, and never `from` nor the rows nested under it: they are what the move
+ * is made against, and a fold already made names no rows to leave out while
+ * `from` sits under `to` (PRDCT-5678). `all` is the rows of the layout the
+ * move is made in, linked as the records say, before or after the handover
+ * alike.
  */
 export function successorRows(
   all: ReadonlyArray<NestRecord>,
   to: string,
+  from: string,
   fold: ReadonlyArray<string>
 ): string[] {
-  const folded = new Set(withNested(all, fold))
+  const folded = new Set(withNested(all, [from, ...fold]))
   return withNested(all, [to]).filter((id) => id === to || !folded.has(id))
 }
 

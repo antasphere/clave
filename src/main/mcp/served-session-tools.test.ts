@@ -2312,4 +2312,19 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     expect(again.handover.changed).toBe(false)
     expect(h.w.parents['opened-since']).toBe('caller')
   })
+
+  it('moves no row when the handover was already made, and still says the group', async () => {
+    const h = handoverWorld()
+    await run(h, 'openSession', { handover: 'mine' })
+    const rows = rowsOf(h)
+    const moves = h.argsOf('sidebar.moveItems').length
+    const again = (await run(h, 'handOver', { sessionId: 'caller', to: 'new-1' })) as {
+      groupId: string | null
+      handover: { changed: boolean }
+    }
+    expect(again.handover.changed).toBe(false)
+    expect(again.groupId).toBe('g1')
+    expect(h.argsOf('sidebar.moveItems')).toHaveLength(moves)
+    expect(rowsOf(h)).toEqual(rows)
+  })
 })

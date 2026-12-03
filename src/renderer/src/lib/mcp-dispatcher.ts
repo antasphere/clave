@@ -1011,6 +1011,8 @@ function parentAfter(
  * where they were. Answers the group `to` sits in.
  */
 function placeHandover(from: string, to: string, plan: HandoverPlan): string | null {
+  // A handover already made moves no row: the rows are where it put them.
+  if (!plan.changed) return groupOfSession(useSessionStore.getState().groups, to)?.id ?? null
   try {
     const state = useSessionStore.getState()
     const nested = new Map(plan.nested.map((n) => [n.id, n.under]))
@@ -1023,7 +1025,7 @@ function placeHandover(from: string, to: string, plan: HandoverPlan): string | n
         id: s.id,
         under: nested.has(s.id) ? (nested.get(s.id) ?? null) : (s.spawnedBy ?? null)
       }))
-    state.moveItems(successorRows(links, to, plan.fold), from, plan.placeSuccessor, {
+    state.moveItems(successorRows(links, to, from, plan.fold), from, plan.placeSuccessor, {
       undo: false
     })
     const fold = plan.fold.filter((id) => rows.has(id))
