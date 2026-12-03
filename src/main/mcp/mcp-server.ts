@@ -142,7 +142,7 @@ Reach for a clave_* tool when:
 - to SHOW an HTML page or deck -> clave_open_artefact: a folder with index.html, opened ONCE; it reloads itself and keeps a version per turn.
 - they only need to READ a file -> clave_open_file (a tab).
 - a live page belongs to a group or a tab -> clave_set_group_view / clave_set_session_view.
-- work could run in parallel -> clave_open_session (an agent tab or terminal, any directory, a prompt, a model) or clave_add_group_terminal (a saved command). clave_launch_group starts a pinned .clave template.
+- work could run in parallel -> clave_open_session (an agent or terminal, any folder, prompt, model; handover: "mine" opens your successor) or clave_add_group_terminal (a saved command). clave_launch_group starts a pinned .clave template.
 - a PAST conversation ("reopen it") -> clave_history lists them; clave_open_session with resume: <id> reopens one.
 - a secret -> clave_request_secret; any question or value -> clave_request_input, a form in the chat that outlives your turn: ask, end the turn; answers go in via clave_input_set. Never ask in prose or with your own question tool.
 - the user must copy something -> clave_offer_copy.
@@ -150,7 +150,7 @@ Reach for a clave_* tool when:
 - a job on a schedule -> clave_routine_create, never cron or launchd.
 - tabs must talk -> clave_send_to_session ("parent" reports back to the tab that opened yours; your own id logs a checkpoint) and clave_read_session (recent output).
 
-Also: clave_list, clave_create_group, clave_move_session, clave_rename, clave_focus, clave_close_session, clave_open_window, clave_switch_workspace (when they should look there). Pi tabs can be messaged and read only.`
+Also: clave_list, clave_create_group, clave_move_session, clave_rename, clave_focus, clave_close_session, clave_open_window, clave_switch_workspace. Pi tabs can be messaged and read only.`
 
 let httpServer: http.Server | null = null
 let serverToken: string | null = null

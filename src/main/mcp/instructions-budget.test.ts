@@ -34,6 +34,13 @@ describe('MCP server instructions', () => {
     expect(text).toMatch(/Never ask in prose or with your own question tool\./)
   })
 
+  it('names the handover in one clause on the Mac and on a server (PRDCT-5678)', () => {
+    expect(instructions()).toMatch(/handover: "mine" opens your successor/)
+    expect(readFileSync(join(__dirname, 'standalone-mcp.ts'), 'utf8')).toContain(
+      'to hand your role to a successor, clave_open_session with handover'
+    )
+  })
+
   it("tells a server's agents the same: every question through the form (PRDCT-4322)", () => {
     const src = readFileSync(join(__dirname, 'standalone-mcp.ts'), 'utf8')
     const at = src.indexOf("'Your Clave tools run on this server")
