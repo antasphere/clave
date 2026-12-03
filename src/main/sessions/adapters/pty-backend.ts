@@ -2001,14 +2001,25 @@ export class PtyBackend {
     return this.sessions.get(id)?.tmuxName ?? null
   }
 
-  setSessionDisplayName(id: string, displayName: string | null, userRenamed: boolean): void {
+  /**
+   * Persist a session's name on its record. A name a rename gave is never
+   * replaced by an automatic one (PRDCT-5678): a write of a name with
+   * `userRenamed: false` over a record a rename named is dropped, since a
+   * window that had not heard of the rename yet writes its tab's automatic
+   * title back after it, and a handover's names carry the chain. A reset (no
+   * name, the folder's put back) and every rename still go through. Answers
+   * false when the write was dropped, true otherwise.
+   */
+  setSessionDisplayName(id: string, displayName: string | null, userRenamed: boolean): boolean {
     const key = this.recordKeyForSession(id)
-    if (!key) return
+    if (!key) return true
     const meta = readSessionRecord(key)
-    if (!meta) return
+    if (!meta) return true
     const next = displayName?.trim() || undefined
-    if (meta.displayName === next && !!meta.userRenamed === userRenamed) return
+    if (next !== undefined && !userRenamed && meta.userRenamed === true) return false
+    if (meta.displayName === next && !!meta.userRenamed === userRenamed) return true
     writeSessionRecord({ ...meta, displayName: next, userRenamed })
+    return true
   }
 
   /** Persist (or clear, with null) a session's attached web view in its

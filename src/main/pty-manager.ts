@@ -1503,9 +1503,11 @@ class PtyManager {
     return ptyBackend.tmuxNameOf(id)
   }
   setSessionDisplayName(id: string, name: string | null, userRenamed: boolean): void {
+    // An automatic title the record refuses over a rename (PRDCT-5678)
+    // leaves the live title on the renamed name too.
+    if (!ptyBackend.setSessionDisplayName(id, name, userRenamed)) return
     const session = this.getSession(id)
     if (session) sessionManager.update(id, { title: name?.trim() || session.folderName })
-    ptyBackend.setSessionDisplayName(id, name, userRenamed)
   }
   setSessionWindowKey(id: string, windowKey: string): void {
     if (sessionManager.get(id)) sessionManager.update(id, { windowKey })

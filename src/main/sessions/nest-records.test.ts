@@ -247,6 +247,43 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
   })
 })
 
+describe('a name a rename gave, on the record (PRDCT-5678)', () => {
+  it('is never replaced by an automatic title, on the record nor on the live tab', async () => {
+    const id = await spawn()
+    ptyManager.setSessionDisplayName(id, '(1/2) Lane · Invoice export', true)
+    // A window that had not heard of the rename writes its tab's title back.
+    ptyManager.setSessionDisplayName(id, 'Fix the invoice export', false)
+    expect(readRecord(id)).toMatchObject({
+      displayName: '(1/2) Lane · Invoice export',
+      userRenamed: true
+    })
+    expect(sessionManager.get(id)?.title).toBe('(1/2) Lane · Invoice export')
+  })
+
+  it('still lets a rename replace a rename, and a reset clear it', async () => {
+    const id = await spawn()
+    ptyManager.setSessionDisplayName(id, 'Lane · Invoice export', true)
+    ptyManager.setSessionDisplayName(id, 'Lane · CSV export', true)
+    expect(readRecord(id)).toMatchObject({ displayName: 'Lane · CSV export', userRenamed: true })
+    // The person puts the folder's name back: no name, no longer renamed.
+    ptyManager.setSessionDisplayName(id, null, false)
+    expect(readRecord(id)).not.toHaveProperty('displayName')
+    expect(readRecord(id).userRenamed).toBe(false)
+  })
+
+  it('lets an automatic title name a tab nobody renamed', async () => {
+    const id = await spawn()
+    ptyManager.setSessionDisplayName(id, 'Fix the invoice export', false)
+    expect(readRecord(id)).toMatchObject({
+      displayName: 'Fix the invoice export',
+      userRenamed: false
+    })
+    ptyManager.setSessionDisplayName(id, 'Export the invoices as CSV', false)
+    expect(readRecord(id).displayName).toBe('Export the invoices as CSV')
+    expect(sessionManager.get(id)?.title).toBe('Export the invoices as CSV')
+  })
+})
+
 describe('the opener on the record, which a handover re-points (PRDCT-5678)', () => {
   it('is written, cleared with null, and refused for no session id, the session itself or no record', async () => {
     const opener = await spawn()
