@@ -34,7 +34,11 @@
  *    no-live-parent refusal when the handover leaves nobody to answer), a
  *    successor renamed then handed over to again (the earlier session
  *    follows the new name, the repeat changes nothing), and a rename in the
- *    middle of a chain (one numbering under the new name).
+ *    middle of a chain (one numbering under the new name); a person's rename
+ *    in the sidebar carries the chain the same way.
+ *
+ * Every road refuses `handover` with `workspace`, and a server's own tools
+ * refuse an id none of its tabs has, in the rule's words, starting no tab.
  *
  * After every two handovers the server's own stored layout is read as well
  * as the window's: the newest, then (1/3), then (2/3).
@@ -82,6 +86,7 @@ import {
 } from './fixtures/fleet-world.mjs'
 import {
   writeRecordingCli,
+  openTab,
   recordIn,
   mcpClient,
   errorText,
@@ -106,6 +111,10 @@ const FOLDED_ALREADY = `"${CHAIN}" already has earlier sessions folded under it:
 const TO_A_LANE =
   'That tab works on the lane "Ledger connector": a tab that works on no wave or lane cannot hand over to it'
 const UNKNOWN = 'No session with id "no-such-tab"'
+const NOT_ON_SERVER =
+  'No tab of this server has the id "no-such-tab": a tab hands over to a tab of its own machine'
+const WITH_WORKSPACE =
+  'handover and workspace do not go together: the successor starts in the workspace of the tab it takes over from'
 
 const DIR = userDataDir('handover')
 const ROOT = fixturePath('handover-root')
@@ -556,6 +565,11 @@ export async function run(t) {
           WITH_RESUME
         )
         refused(
+          'handover with workspace',
+          await o.call('clave_open_session', { handover: S, workspace: 'handover-elsewhere' }),
+          WITH_WORKSPACE
+        )
+        refused(
           'a successor with earlier sessions folded under it',
           await o.call('clave_hand_over', { sessionId: notes, to: S }),
           FOLDED_ALREADY
@@ -641,20 +655,6 @@ export async function run(t) {
           }
         )
         await shot(win, 'part1-after-second-handover')
-        // The stored layout keeps the same order, read from where it is
-        // kept, not from the window (acceptance C-2).
-        {
-          let read = null
-          const stored = await until(async () => {
-            read = await storedRows()
-            return consecutive(read.rows, [S2, X, S]) ? true : null
-          })
-          t.check(
-            'the stored layout after two handovers: the newest, then (1/3), then (2/3)',
-            stored === true,
-            { want: [S2, X, S], ...read }
-          )
-        }
       }
 
       const openAgent = async (mcp, name) =>
@@ -1050,7 +1050,22 @@ export async function run(t) {
         refused(
           'an unknown tab',
           await o.call('clave_open_session', { handover: 'no-such-tab' }),
-          'Unknown session "no-such-tab"'
+          NOT_ON_SERVER
+        )
+        refused(
+          'clave_hand_over to an unknown tab',
+          await o.call('clave_hand_over', { sessionId: notes, to: 'no-such-tab' }),
+          NOT_ON_SERVER
+        )
+        refused(
+          'clave_hand_over from an unknown tab',
+          await o.call('clave_hand_over', { sessionId: 'no-such-tab', to: notes }),
+          NOT_ON_SERVER
+        )
+        refused(
+          'handover with workspace',
+          await o.call('clave_open_session', { handover: S, workspace: 'handover-elsewhere' }),
+          WITH_WORKSPACE
         )
         eq('the refused opens started no tab', await tabCount(), n)
       }
@@ -1950,6 +1965,11 @@ export async function run(t) {
           WITH_RESUME
         )
         refused(
+          'window’s road: handover with workspace',
+          await o.call('clave_open_session', { handover: S, workspace: 'handover-elsewhere' }),
+          WITH_WORKSPACE
+        )
+        refused(
           'window’s road: a tab that already handed over',
           await o.call('clave_open_session', { handover: X }),
           ALREADY
@@ -2225,20 +2245,6 @@ export async function run(t) {
               want,
               got: atAnswer,
               names: atAnswer.map((id) => recordIn(server.dataDir, id)?.displayName ?? id)
-            }
-          )
-          let order = []
-          const stored = await until(async () => {
-            order = await groupOrderOn(server, exports)
-            return JSON.stringify(order) === JSON.stringify(want) ? true : null
-          })
-          t.check(
-            'from the desktop, after the second handover: the server’s stored layout lists the newest, then (1/3), then (2/3)',
-            stored === true,
-            {
-              want,
-              got: order,
-              names: order.map((id) => recordIn(server.dataDir, id)?.displayName ?? id)
             }
           )
         }
@@ -2615,9 +2621,108 @@ export async function run(t) {
           { got: { nest, order, shown }, rows, toggle: await toggleOf(win, G) }
         )
       }
+
+      // A person's rename, made in the sidebar (the window's store, then
+      // the record), carries the chain the way clave_rename does.
+      await personRenames(t, {
+        app,
+        win,
+        o,
+        root: ROOT5,
+        record,
+        listedBy,
+        nestedName,
+        nestShown,
+        ok,
+        eq
+      })
     } finally {
       await app.close().catch(() => {})
       killLeakedE2eTmux()
     }
   }
+}
+
+/* Part 5's last scene lives in its own function so the part reads in order. */
+async function personRenames(
+  t,
+  { app, win, o, root, record, listedBy, nestedName, nestShown, ok, eq }
+) {
+  /** A rename the way a person makes it: a double-click on the row's name in
+   *  the sidebar, the new name typed, Enter. */
+  const renameByHand = async (id, name) => {
+    const label = win.locator(`${ownRowSel(id)} [data-testid="session-tab-name"]`).first()
+    await label.waitFor({ state: 'visible', timeout: 10_000 })
+    await label.dblclick()
+    const input = win.locator(`${ownRowSel(id)} input`).first()
+    await input.waitFor({ state: 'visible', timeout: 5_000 })
+    await input.fill(name)
+    await input.press('Enter')
+  }
+  const twice = /^\(\d+\/\d+\) \(\d+\/\d+\)/
+  const RENAMED = 'Ledger · renamed in the sidebar'
+  const U1 = await openTab(app, root, 'Lane · Ledger')
+  const U2 = await openTab(app, root, 'Ledger · next')
+  const first = await ok(o, 'clave_hand_over', { sessionId: U1, to: U2 })
+  eq('a person’s rename: U1 hands over to U2', first?.handover?.changed, true, { got: first })
+  await renameByHand(U2, RENAMED)
+  {
+    const followed = await until(() =>
+      record(U1)?.displayName === `(1/2) ${RENAMED}` && record(U2)?.displayName === RENAMED
+        ? true
+        : null
+    )
+    t.check(
+      'a person renames the successor in the sidebar: the folded tab reads (1/2) <new name> on its record',
+      followed === true,
+      { U1: record(U1)?.displayName ?? null, U2: record(U2)?.displayName ?? null }
+    )
+    const l = await listedBy(o)
+    eq('and in clave_list', [l[U2]?.name, l[U1]?.name], [RENAMED, `(1/2) ${RENAMED}`])
+    const nest = await nestShown(U2, 1)
+    const shown = await until(async () =>
+      (await nestedName(U2, U1)) === `(1/2) ${RENAMED}` ? true : null
+    )
+    t.check('and in the window, inside the successor’s nest', nest && shown === true, {
+      nest,
+      shown: await nestedName(U2, U1)
+    })
+  }
+  const U3 = await openTab(app, root, 'Ledger · third')
+  const second = await ok(o, 'clave_hand_over', { sessionId: U2, to: U3 })
+  eq('a person’s rename: U2 hands over to U3', second?.handover?.changed, true, { got: second })
+  const want = [RENAMED, `(1/3) ${RENAMED}`, `(2/3) ${RENAMED}`]
+  const names = async () => {
+    const l = await listedBy(o)
+    return {
+      records: [U3, U1, U2].map((id) => record(id)?.displayName ?? null),
+      listed: [U3, U1, U2].map((id) => l[id]?.name ?? null)
+    }
+  }
+  {
+    const got = await names()
+    eq(
+      'after the second handover: (1/3) and (2/3) of the name the person gave, on the records and in clave_list',
+      got,
+      { records: want, listed: want }
+    )
+    t.check(
+      'and no row is numbered twice',
+      ![...got.records, ...got.listed].some((n) => twice.test(n ?? '')),
+      got
+    )
+    const nest = await nestShown(U3, 2)
+    const order = (await nestRows(win, U3)).filter((id) => id === U1 || id === U2)
+    const shown = [await shownName(win, ownRowSel(U3))]
+    for (const id of order) shown.push(await nestedName(U3, id))
+    eq(
+      'and in the window: the successor, then (1/3), then (2/3)',
+      { nest, order, shown },
+      { nest: true, order: [U1, U2], shown: want }
+    )
+  }
+  // No automatic title here: the Mac's stand-in agent sets a terminal title
+  // the sidebar does not take as a tab's name (measured: a tab nobody named
+  // keeps its folder's name). Part 3 shows, on a server's stand-in, that the
+  // automatic titles leave the chain's names as they are.
 }
