@@ -1508,12 +1508,17 @@ class PtyManager {
   tmuxNameOf(id: string): string | null {
     return ptyBackend.tmuxNameOf(id)
   }
-  setSessionDisplayName(id: string, name: string | null, userRenamed: boolean): void {
+  /** The tab's name, on its record and on the live tab. Answers whether the
+   *  record holds the name now: false when the session keeps no record or the
+   *  write was refused (PRDCT-5678: a handover lists only what it wrote). */
+  setSessionDisplayName(id: string, name: string | null, userRenamed: boolean): boolean {
     // An automatic title the record refuses over a rename (PRDCT-5678)
     // leaves the live title on the renamed name too.
-    if (!ptyBackend.setSessionDisplayName(id, name, userRenamed)) return
+    const outcome = ptyBackend.setSessionDisplayName(id, name, userRenamed)
+    if (outcome === 'dropped') return false
     const session = this.getSession(id)
     if (session) sessionManager.update(id, { title: name?.trim() || session.folderName })
+    return outcome === 'kept'
   }
   setSessionWindowKey(id: string, windowKey: string): void {
     if (sessionManager.get(id)) sessionManager.update(id, { windowKey })

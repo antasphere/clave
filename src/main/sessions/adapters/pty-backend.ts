@@ -2008,18 +2008,24 @@ export class PtyBackend {
    * window that had not heard of the rename yet writes its tab's automatic
    * title back after it, and a handover's names carry the chain. A reset (no
    * name, the folder's put back) and every rename still go through. Answers
-   * false when the write was dropped, true otherwise.
+   * what became of the write: `kept` when the record holds the name now
+   * (written, or already so), `dropped` when it was refused, `none` when the
+   * session keeps no record (PRDCT-5678: a handover lists only what it wrote).
    */
-  setSessionDisplayName(id: string, displayName: string | null, userRenamed: boolean): boolean {
+  setSessionDisplayName(
+    id: string,
+    displayName: string | null,
+    userRenamed: boolean
+  ): 'kept' | 'dropped' | 'none' {
     const key = this.recordKeyForSession(id)
-    if (!key) return true
+    if (!key) return 'none'
     const meta = readSessionRecord(key)
-    if (!meta) return true
+    if (!meta) return 'none'
     const next = displayName?.trim() || undefined
-    if (next !== undefined && !userRenamed && meta.userRenamed === true) return false
-    if (meta.displayName === next && !!meta.userRenamed === userRenamed) return true
+    if (next !== undefined && !userRenamed && meta.userRenamed === true) return 'dropped'
+    if (meta.displayName === next && !!meta.userRenamed === userRenamed) return 'kept'
     writeSessionRecord({ ...meta, displayName: next, userRenamed })
-    return true
+    return 'kept'
   }
 
   /** Persist (or clear, with null) a session's attached web view in its

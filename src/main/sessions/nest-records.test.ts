@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 import { NestRefusal, NestSessionUnknown } from '@clave/contract/nest-rules'
-import { HandoverRefusal, HandoverSessionUnknown } from '@clave/contract/handover-rules'
+import {
+  HandoverRefusal,
+  HandoverSessionUnknown,
+  handoverEvents
+} from '@clave/contract/handover-rules'
 import type { WorkAssignment } from '@clave/contract/work-rules'
 import { installSettingsPorts, resetSettingsPorts } from '../ports/registry'
 import { installTerminalPorts, resetTerminalPorts } from '../ports/terminals'
@@ -311,6 +315,35 @@ describe('the host’s handover (HandOverSession, PRDCT-5678)', () => {
     expect(readRecord(helper).displayName).toBe('Verifier')
     // The same name again carries nothing.
     expect(host.rename(successor, 'Lane · Ledger').chain).toEqual([])
+  })
+
+  it('answers only what the records hold: a child of the holder it cannot write is in no list and no event', async () => {
+    const holder = await spawn()
+    ptyManager.setSessionDisplayName(holder, NAME, true)
+    const successor = await spawn()
+    // A stopped terminal's record, kept under its tmux name by another run:
+    // the rule reads it as a child of the holder, and this host has no
+    // record of that session it can write.
+    const child = '88888888-8888-4888-8888-888888888888'
+    fs.writeFileSync(
+      path.join(dir, SESSION_RECORDS_FOLDER, 'clave-stopped-child.json'),
+      JSON.stringify({
+        id: child,
+        tmuxName: 'clave-stopped-child',
+        cwd,
+        folderName: 'c',
+        ...modes,
+        spawnedBy: holder,
+        openedBy: holder
+      })
+    )
+    const plan = host.handOver(holder, successor, {})
+    expect(plan.changed).toBe(true)
+    expect(plan.nested).toEqual([{ id: holder, under: successor }])
+    expect(plan.openers.map((o) => o.id)).not.toContain(child)
+    expect(plan.fold).toEqual([holder])
+    expect(handoverEvents(plan).some((e) => e.id === child)).toBe(false)
+    expect(readRecord(holder).spawnedBy).toBe(successor)
   })
 
   it('refuses in words, writing nothing, when either tab keeps no record', async () => {
