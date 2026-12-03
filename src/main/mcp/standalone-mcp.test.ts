@@ -398,6 +398,8 @@ async function sessionFixture(
   sessions: Map<string, Session>
   sidebar: SidebarLayouts
   host: SessionHostService
+  /** The server's word of an opener, as `server-entry.ts` hands it on (PRDCT-5678). */
+  followOpener: (id: string, openedBy: string | null) => void
   directory: string
 }> {
   const scratch = join('/tmp', process.env.CLAVE_E2E_NS ?? 'clave-vps-d-impl')
@@ -524,7 +526,8 @@ async function sessionFixture(
     sidebar,
     host,
     directory,
-    launchState
+    launchState,
+    followOpener: mcp.followOpener
   }
 }
 const errorText = (result: Awaited<ReturnType<Client['callTool']>>): string => {
@@ -2982,6 +2985,42 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     expect(after.get('started-2')).toBe('coord')
     expect(after.get('helper')).toBe('started-2')
     expect(after.get('started-1')).toBe('started-2')
+  }, 15_000)
+
+  it('gives a successor its predecessor’s opener when only the memory linked them, and follows the server’s word', async () => {
+    const { f, openers } = await handoverFixture()
+    const host = f.host as { listAdoptableRecords: SessionHostService['listAdoptableRecords'] }
+    const listed = host.listAdoptableRecords.bind(f.host)
+    host.listAdoptableRecords = (ids) =>
+      listed(ids).map((r) => ({ ...r, openedBy: undefined, spawnedBy: undefined }))
+    const parents = async (): Promise<Map<string, string | undefined>> => {
+      const { sessions } = payload(
+        await f.client.callTool({ name: 'clave_list', arguments: {} })
+      ) as { sessions: Array<{ id: string; parentId?: string }> }
+      return new Map(sessions.map((s) => [s.id, s.parentId]))
+    }
+    // The caller opens a tab, which opens another; the records forget both
+    // openers, so only the listener's memory links them.
+    payload(await open(f.client, { cwd: f.directory }))
+    const first = await f.connectAs('started-1')
+    payload(await open(first, { cwd: f.directory }))
+    expect((await parents()).get('started-2')).toBe('started-1')
+    openers.delete('started-1')
+    openers.delete('started-2')
+    payload(
+      await f.client.callTool({
+        name: 'clave_hand_over',
+        arguments: { sessionId: 'started-1', to: 'started-2' }
+      })
+    )
+    expect((await parents()).get('started-2')).toBe('caller')
+    // The server's word of an opener, from any caller: the memory follows.
+    f.followOpener('started-2', 'coord')
+    expect((await parents()).get('started-2')).toBe('coord')
+    f.followOpener('started-2', null)
+    expect((await parents()).get('started-2')).toBeUndefined()
+    f.followOpener('started-2', 'started-2')
+    expect((await parents()).get('started-2')).toBeUndefined()
   }, 15_000)
 
   it('numbers the chain again at a second handover', async () => {

@@ -99,6 +99,14 @@ export function forgetLineage(id: string): void {
   persist()
 }
 
+/** The server said a tab's opener changed (`session.opener_changed`,
+ *  PRDCT-5678): the memory follows, set to the new opener, or forgotten when
+ *  it answers nobody now, whoever made the handover. */
+export function followOpener(childId: string, openedBy: string | null): void {
+  if (openedBy) setParent(childId, openedBy)
+  else forgetLineage(childId)
+}
+
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**

@@ -2212,6 +2212,19 @@ describe('a handover on the Mac’s served tools (PRDCT-5678)', () => {
     expect(h.w.parents).not.toHaveProperty('helper')
   })
 
+  it('gives the successor the opener main remembers for the tab when only that memory linked them', async () => {
+    const h = handoverWorld()
+    h.w.parents.coord = 'other'
+    h.w.parents.other = 'lead'
+    await run(h, 'handOver', { sessionId: 'other', to: 'coord' })
+    expect(h.w.records.coord.openedBy).toBeUndefined()
+    expect(h.w.parents.coord).toBe('lead')
+    const bare = handoverWorld()
+    bare.w.parents.coord = 'other'
+    await run(bare, 'handOver', { sessionId: 'other', to: 'coord' })
+    expect(bare.w.parents).not.toHaveProperty('coord')
+  })
+
   it('leaves main’s memory as it is when the handover was already made', async () => {
     const h = handoverWorld()
     await run(h, 'openSession', { handover: 'mine' })

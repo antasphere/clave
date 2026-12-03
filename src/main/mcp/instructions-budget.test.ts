@@ -126,4 +126,15 @@ describe('MCP server instructions', () => {
     expect(handOver).toContain("run('handOver', { ...args, callerSessionId })")
     expect(tool('clave_set_work')).toContain('description: SET_WORK_DESCRIPTION')
   })
+
+  // The handover writes the successor's opener; main's link to the caller
+  // after an open is never written over it (PRDCT-5678).
+  it('never links a successor to the caller after an open with handover', () => {
+    const src = readFileSync(join(__dirname, 'mcp-server.ts'), 'utf8')
+    const at = src.indexOf("if (typeof childId === 'string') setParent(childId, callerSessionId)")
+    expect(at).toBeGreaterThanOrEqual(0)
+    const guard = src.slice(src.lastIndexOf('if (', src.lastIndexOf('const childId', at)), at)
+    expect(guard).toContain("command === 'openSession'")
+    expect(guard).toContain("typeof p.handover !== 'string'")
+  })
 })

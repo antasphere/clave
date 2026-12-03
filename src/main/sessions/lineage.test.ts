@@ -4,6 +4,7 @@ import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   childrenOf,
+  followOpener,
   forgetLineage,
   initLineage,
   lineageParents,
@@ -29,6 +30,14 @@ describe('the parent link', () => {
     setParent('child', 'parent')
     resetLineageForTests()
     expect(parentOf('child')).toBeNull()
+  })
+  it('follows the server’s word of an opener: set, then forgotten for nobody (PRDCT-5678)', () => {
+    setParent('next', 'lead')
+    followOpener('next', 'coord')
+    expect(parentOf('next')).toBe('coord')
+    followOpener('next', null)
+    expect(parentOf('next')).toBeNull()
+    expect(lineageParents()).toEqual({})
   })
 })
 
