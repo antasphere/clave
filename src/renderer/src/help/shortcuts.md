@@ -25,8 +25,7 @@ The master key is a **Cmd** chord on purpose: Clave reads the key before the ter
 | Cmd+Y | New Codex CLI session in YOLO mode |
 | Cmd+Shift+P | New Pi session |
 | Cmd+Option plus a launch shortcut | Choose the new session's folder |
-| Cmd+Backspace | Kill focused session |
-| Middle click on a sidebar tab | Kill that session |
+| Middle click on a sidebar tab | Kill that session (no key by default: bind one in Settings → Keymaps) |
 | Cmd+W | Close focused file tab, or the window when no file tab is focused |
 | Cmd+1–9 | Switch to session by index |
 | Cmd+Shift+] | Next session |

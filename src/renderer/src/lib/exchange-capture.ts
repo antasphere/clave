@@ -133,7 +133,7 @@ export function emitSessionExited(s: Session, groups: SessionGroup[]): void {
 }
 
 /**
- * A tab is being closed. `by`: `user` (sidebar, header, Cmd+Backspace;
+ * A tab is being closed. `by`: `user` (sidebar, header, the Kill session shortcut;
  * `closer` null), `agent` (clave_close_session; `closer` = the calling tab),
  * `app` (a kill-all). An app QUIT emits nothing — the session survives in
  * tmux and is re-adopted. Call it BEFORE the kill, while the identity and

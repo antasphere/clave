@@ -170,6 +170,15 @@ export async function run(t) {
         name: 'the keyboard',
         key: keyboardKey,
         close: async () => {
+          // Kill session has no key by default (PRDCT-5693): this road is the
+          // key a person binds to it.
+          await win.evaluate(() =>
+            window.electronAPI.keymapsSave({
+              version: 1,
+              bindings: { killFocusedSession: ['Mod+Backspace'] }
+            })
+          )
+          await win.waitForTimeout(400)
           await win.evaluate(() => document.activeElement?.blur?.())
           await armRowGone(win, keyboardKey)
           await win.keyboard.press('Meta+Backspace')

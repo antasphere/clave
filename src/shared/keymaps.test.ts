@@ -29,7 +29,8 @@ describe('keymap defaults', () => {
     expect(config.bindings.newCodex).toContain('Mod+U')
     expect(config.bindings.newYoloCodex).toContain('Mod+Y')
     expect(config.bindings.resetSessions).toEqual(['Mod+Shift+Backspace'])
-    expect(config.bindings.killFocusedSession).toEqual(['Mod+Backspace', 'MouseMiddle'])
+    // ⌘⌫ closed the tab from the composer, one key from ⌥⌫ (PRDCT-5693).
+    expect(config.bindings.killFocusedSession).toEqual(['MouseMiddle'])
     expect(config.bindings.archiveAndKillSession).toEqual([])
     expect(config.bindings.newPi).toContain('Mod+Shift+P')
     expect(config.bindings.newClaudeAtFolder).toEqual(['Mod+Alt+N'])

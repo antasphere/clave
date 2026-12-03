@@ -119,8 +119,9 @@ async function terminals(t) {
       (await killRow.innerText()).includes('Middle click'),
       await killRow.innerText()
     )
-    // Its second binding is the middle click; remove it.
-    await killRow.getByRole('button', { name: 'Remove binding for Kill session' }).nth(1).click()
+    // The middle click is its one default binding (no key since PRDCT-5693);
+    // remove it.
+    await killRow.getByRole('button', { name: 'Remove binding for Kill session' }).first().click()
     await win.getByRole('button', { name: 'Save keymaps' }).click()
     await win.waitForTimeout(400)
     const saved = await win.evaluate(() => window.electronAPI.keymapsLoad())
@@ -132,7 +133,7 @@ async function terminals(t) {
     t.equal(
       'and the kill action without its middle click',
       JSON.stringify(saved?.bindings?.killFocusedSession),
-      JSON.stringify(['Mod+Backspace'])
+      JSON.stringify([])
     )
     const settingsAccelerator = await app.evaluate(({ Menu }) => {
       const settings = Menu.getApplicationMenu()?.items[0]?.submenu?.items.find(

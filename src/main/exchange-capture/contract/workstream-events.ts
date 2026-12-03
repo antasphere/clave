@@ -213,7 +213,7 @@ export type TabClosedBy = (typeof TAB_CLOSED_BY)[number];
 
 /** Emitted once when a tab is closed; a `session_state: exited` may precede
  *  it. Carries the full identity so the record survives the tab's deletion.
- *  `by`: `user` = a UI close (sidebar, header, Cmd+Backspace; `closer` null),
+ *  `by`: `user` = a UI close (sidebar, header, the Kill session shortcut; `closer` null),
  *  `agent` = the close tool called from another agent tab (`closer` = that
  *  tab), `app` = an app-initiated kill-all (Clave's reset). An app QUIT emits
  *  no `tab_closed`: the session survives in tmux and is re-adopted at the next

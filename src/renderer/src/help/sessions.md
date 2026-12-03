@@ -62,8 +62,8 @@ Some conversations are not work: a situation you handle over weeks, like an exch
 
 ## Closing Sessions
 
-- **Cmd+Backspace**: Kill the focused session
-- Right-click a session in the sidebar and close it
+- Right-click a session in the sidebar and close it, or middle-click its row
+- **Kill session** has no key by default: bind one in Settings → Keymaps
 
 ## Auto-Naming
 
