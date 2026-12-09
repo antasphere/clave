@@ -110,13 +110,22 @@ export function parseArgs(argv) {
       values[name] = value
       continue
     }
-    if (arg.startsWith('-') && arg !== '-') throw usage(`Unknown option ${arg}.`)
+    // Up to its `=` only: a secret passed as `--token=<value>` is never echoed.
+    if (arg.startsWith('-') && arg !== '-')
+      throw usage(`Unknown option ${eq > 0 ? arg.slice(0, eq) : arg}.`)
     words.push(arg)
   }
   if (words.length === 0) throw usage('Which command? Run clave --help for the list.')
   const verb = words[0] === 'status' ? 'status' : words.slice(0, 2).join(' ')
   const spec = VERBS[verb]
-  if (!spec) throw usage(`Unknown command: ${words.slice(0, 2).join(' ')}.`)
+  // A command word is echoed only when it is one of the command's own: a
+  // value typed in the wrong place (a token among them) never is.
+  if (!spec) {
+    const subs = { workspace: 'add or list', account: 'add, list or rm' }[words[0]]
+    throw usage(
+      subs ? `clave ${words[0]} takes ${subs}.` : 'Unknown command: run clave --help for the list.'
+    )
+  }
   const positional = words.slice(verb.split(' ').length)
   if (positional.length !== spec.positional)
     throw usage(
