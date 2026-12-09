@@ -416,6 +416,20 @@ function applyExternalState(state: { workspaces: Workspace[]; pins: unknown[] })
   // sends it again.
   for (const key of resend) lastPersistedPins.delete(key)
   usePinnedStore.setState({ pinnedGroups: next })
+  // A window with no workspace that hears one added elsewhere (a `clave
+  // workspace add`, another window; PRDCT-5822, round 2 of the verifier)
+  // leaves no-workspace mode as its own first add does: the unscoped
+  // sidebar becomes that workspace's content. Invariant: active is null ⟺
+  // zero workspaces. Its own add already holds the workspace before this
+  // fold, so this never runs twice for one add.
+  const landing = state.workspaces[0]
+  if (shown === null && before.length === 0 && landing) {
+    useWorkspaceStore.setState({ activeWorkspaceId: landing.id })
+    stampUnowned(landing.id)
+    void claimWorkspace(landing.id)
+    void refreshWorkspacePins(landing)
+    return
+  }
   if (!hadShown) return
   // The workspace this window shows was removed from another window: land on
   // the first remaining one, else the unscoped state.

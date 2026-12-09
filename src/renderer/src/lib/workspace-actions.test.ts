@@ -826,6 +826,41 @@ describe('workspace changes keep file viewers reachable', () => {
     useSessionStore.setState({ fileTabs: [] })
   })
 
+  // Round 2 of the verifier: a window with no workspace that HEARS one
+  // added elsewhere (a `clave workspace add` on a fresh Mac) leaves
+  // no-workspace mode as its own add does.
+  it('lands on a workspace another writer added while it had none', async () => {
+    const { useSessionStore } = await import('../store/session-store')
+    loaded = boot(1, [])
+    await actions.bootWorkspaces()
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
+    useSessionStore.setState({
+      sessions: [],
+      groups: [],
+      fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
+    })
+    window.electronAPI.discoverClaveFiles = vi.fn(async () => [])
+    const added = { id: 'ws-cli', name: 'Cli', rootDir: '/cli', profileFile: null, createdAt: 1 }
+    fold!({ workspaces: [added], pins: [], revision: 2, instance: 'main' })
+    await tick()
+    expect(registry()).toEqual(['ws-cli'])
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('ws-cli')
+    expect(switches).toContain('ws-cli')
+    expect(useSessionStore.getState().fileTabs[0].workspaceId).toBe('ws-cli')
+    useSessionStore.setState({ fileTabs: [] })
+  })
+
+  it('stays on its workspace when it hears another one added', async () => {
+    loaded = boot(1, [])
+    await actions.bootWorkspaces()
+    const shown = useWorkspaceStore.getState().activeWorkspaceId
+    const added = { id: 'ws-cli', name: 'Cli', rootDir: '/cli', profileFile: null, createdAt: 1 }
+    fold!({ workspaces: [WS, added], pins: [], revision: 2, instance: 'main' })
+    await tick()
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(shown)
+    expect(switches).not.toContain('ws-cli')
+  })
+
   it('changes nothing on a refused add, and answers the server’s sentence (PRDCT-5822)', async () => {
     const { useSessionStore } = await import('../store/session-store')
     useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
