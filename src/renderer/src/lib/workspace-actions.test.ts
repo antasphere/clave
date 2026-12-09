@@ -761,16 +761,165 @@ describe('workspace changes keep file viewers reachable', () => {
       groups: [],
       fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
     })
-    window.electronAPI.trustWorkspaceRoot = vi.fn(async () => {})
     window.electronAPI.discoverClaveFiles = vi.fn(async () => [])
+    // The server adds it (PRDCT-5822) and answers the state it left.
+    const first = {
+      id: 'ws-first',
+      name: 'First',
+      rootDir: '/first',
+      profileFile: null,
+      createdAt: 1
+    }
+    window.electronAPI.workspaceAdd = vi.fn(async () => ({
+      ok: true as const,
+      created: true,
+      workspace: first,
+      workspaces: [first],
+      pins: [],
+      revision: 1,
+      instance: 'main'
+    }))
     const adding = actions.addWorkspace('/first', null)
     await tick()
-    const id = useWorkspaceStore.getState().activeWorkspaceId
-    expect(id).toBeTruthy()
-    const stamp = useSessionStore.getState().fileTabs[0].workspaceId
-    await landAll({ revision: 1, instance: 'main' })
-    await adding
-    expect(stamp).toBe(id)
+    await landAll({ revision: 2, instance: 'main' })
+    expect(await adding).toEqual({ ok: true, workspace: first })
+    expect(window.electronAPI.workspaceAdd).toHaveBeenCalledWith({
+      rootDir: '/first',
+      profileFile: null
+    })
+    expect(registry()).toEqual(['ws-first'])
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('ws-first')
+    expect(useSessionStore.getState().fileTabs[0].workspaceId).toBe('ws-first')
+    expect(switches).toContain('ws-first')
+    useSessionStore.setState({ fileTabs: [] })
+  })
+
+  // Verifier F7 (M44): a window in no-workspace mode whose add the server
+  // answers with a workspace it already held still leaves that mode.
+  it('makes an existing workspace active and claims it when the add answers it', async () => {
+    const { useSessionStore } = await import('../store/session-store')
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
+    useSessionStore.setState({
+      sessions: [],
+      groups: [],
+      fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
+    })
+    window.electronAPI.discoverClaveFiles = vi.fn(async () => [])
+    const held = { id: 'ws-held', name: 'Held', rootDir: '/held', profileFile: null, createdAt: 1 }
+    window.electronAPI.workspaceAdd = vi.fn(async () => ({
+      ok: true as const,
+      created: false,
+      workspace: held,
+      workspaces: [held],
+      pins: [],
+      revision: 1,
+      instance: 'main'
+    }))
+    const adding = actions.addWorkspace('/held', null)
+    await tick()
+    await landAll({ revision: 2, instance: 'main' })
+    expect(await adding).toEqual({ ok: true, workspace: held })
+    expect(registry()).toEqual(['ws-held'])
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('ws-held')
+    // Claimed once: the fold of its own answer does not land it a second
+    // time (round 3 of the verifier, P5).
+    expect(switches.filter((id) => id === 'ws-held')).toHaveLength(1)
+    expect(useSessionStore.getState().fileTabs[0].workspaceId).toBe('ws-held')
+    useSessionStore.setState({ fileTabs: [] })
+  })
+
+  // Round 2 of the verifier: a window with no workspace that HEARS one
+  // added elsewhere (a `clave workspace add` on a fresh Mac) leaves
+  // no-workspace mode as its own add does.
+  it('lands on a workspace another writer added while it had none', async () => {
+    const { useSessionStore } = await import('../store/session-store')
+    loaded = boot(1, [])
+    await actions.bootWorkspaces()
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
+    useSessionStore.setState({
+      sessions: [],
+      groups: [],
+      fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
+    })
+    window.electronAPI.discoverClaveFiles = vi.fn(async () => [])
+    window.electronAPI.claveFileExists = vi.fn(async () => false)
+    const added = {
+      id: 'ws-cli',
+      name: 'Cli',
+      rootDir: '/cli',
+      profileFile: '/cli/default.clave',
+      createdAt: 1
+    }
+    fold!({ workspaces: [added], pins: [], revision: 2, instance: 'main' })
+    await tick()
+    expect(registry()).toEqual(['ws-cli'])
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('ws-cli')
+    // Its pins are read as a first add's are (round 3 of the verifier, P8).
+    await vi.waitFor(() =>
+      expect(window.electronAPI.claveFileExists).toHaveBeenCalledWith('/cli/default.clave')
+    )
+    expect(switches).toContain('ws-cli')
+    expect(useSessionStore.getState().fileTabs[0].workspaceId).toBe('ws-cli')
+    useSessionStore.setState({ fileTabs: [] })
+  })
+
+  // Round 3 of the verifier (P4): a window with no workspace OF THIS MAC
+  // that shows a server's stays on it when a Mac workspace is added.
+  it('stays on the server workspace it shows when a Mac workspace is added', async () => {
+    loaded = boot(1, [])
+    await actions.bootWorkspaces()
+    const onServer = resourceKey('workspace', 'vps', 'w')
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: onServer })
+    const added = { id: 'ws-cli', name: 'Cli', rootDir: '/cli', profileFile: null, createdAt: 1 }
+    fold!({ workspaces: [added], pins: [], revision: 2, instance: 'main' })
+    await tick()
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(onServer)
+    expect(switches).not.toContain('ws-cli')
+  })
+
+  it('stays on its workspace when it hears another one added', async () => {
+    loaded = boot(1, [])
+    await actions.bootWorkspaces()
+    const shown = useWorkspaceStore.getState().activeWorkspaceId
+    const added = { id: 'ws-cli', name: 'Cli', rootDir: '/cli', profileFile: null, createdAt: 1 }
+    fold!({ workspaces: [WS, added], pins: [], revision: 2, instance: 'main' })
+    await tick()
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(shown)
+    expect(switches).not.toContain('ws-cli')
+  })
+
+  it('changes nothing on a refused add, and answers the server’s sentence (PRDCT-5822)', async () => {
+    const { useSessionStore } = await import('../store/session-store')
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
+    useSessionStore.setState({
+      sessions: [],
+      groups: [],
+      fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
+    })
+    window.electronAPI.workspaceAdd = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'overlap' as const,
+      message: 'That folder overlaps a workspace already on this server.'
+    }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // The server's own sentence, for the caller to show (verifier F4).
+      expect(await actions.addWorkspace('/first/sub', null, undefined, 'acme')).toEqual({
+        ok: false,
+        message: 'That folder overlaps a workspace already on this server.'
+      })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(window.electronAPI.workspaceAdd).toHaveBeenCalledWith({
+      rootDir: '/first/sub',
+      profileFile: null,
+      key: 'acme'
+    })
+    expect(registry()).toEqual([])
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBeNull()
+    expect(useSessionStore.getState().fileTabs[0].workspaceId).toBeUndefined()
+    expect(writes).toHaveLength(0)
     useSessionStore.setState({ fileTabs: [] })
   })
   it.each([false, true])(

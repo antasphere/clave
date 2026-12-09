@@ -85,6 +85,10 @@ export const shellSettingsSource: SettingsSourceService = settingsSourceFromMana
   launchProfiles: launchProfileManager,
   preferences: preferencesManager,
   workspaces: workspaceManager,
+  // A workspace the server adds is trusted in this process's `.clave` trust
+  // store (PRDCT-5822), the one the in-process server is handed. Loaded on
+  // first use: the module reaches Electron's paths.
+  trustRoot: (root) => import('../workspace-files').then((m) => m.workspaceFiles().trustRoot(root)),
   ...(shellOwnsHelpers && { helpers: helperPreferences }),
   // The decisions (PRDCT-5179), like the helpers: main's only while it is
   // the server, the process that holds the Jev key.

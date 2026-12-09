@@ -53,7 +53,7 @@ import type {
   AntasphereHandoff,
   AntasphereSignInResult
 } from '../../shared/antasphere-account-types'
-import type { Workspace } from '../../shared/workspace-types'
+import { hasDuplicateKey, isWorkspaceKey, type Workspace } from '../../shared/workspace-types'
 import type { LaunchProfile } from '../../shared/agent-launch'
 import type {
   HelperAccount,
@@ -152,6 +152,10 @@ export interface SettingsManagers {
   launchProfiles: LaunchProfileManager
   preferences: PreferencesManager
   workspaces: WorkspaceManager
+  /** Trust a workspace root for its `.clave` files (the workspace files'
+   *  `trustRoot` of this process): a workspace the server adds is trusted
+   *  as one the person picked (PRDCT-5822). Absent, an add trusts nothing. */
+  trustRoot?: (root: string) => void | Promise<void>
   /** The helpers' preference on this host (PRDCT-4330); absent, refused. */
   helpers?: {
     list(): HelperPreferenceView[] | Promise<HelperPreferenceView[]>
@@ -261,7 +265,8 @@ export function isWorkspace(x: unknown): x is Workspace {
     typeof w.rootDir === 'string' &&
     w.rootDir.length > 0 &&
     (w.profileFile === null || typeof w.profileFile === 'string') &&
-    typeof w.createdAt === 'number'
+    typeof w.createdAt === 'number' &&
+    (w.key === undefined || isWorkspaceKey(w.key))
   )
 }
 
@@ -551,6 +556,11 @@ export function settingsSourceFromManagers(m: SettingsManagers): SettingsSourceS
           console.error('[workspace] refused: update-registry payload is not a list of workspaces')
           return { ok: false as const, reason: 'invalid' as const }
         }
+        // A key names one workspace of a registry (PRDCT-5822).
+        if (hasDuplicateKey(workspaces)) {
+          console.error('[workspace] refused: two workspaces of the registry carry one key')
+          return { ok: false as const, reason: 'invalid' as const }
+        }
         if (base) {
           const now = m.workspaces.stamp()
           if (now.instance !== base.instance || now.revision !== base.revision)
@@ -558,6 +568,44 @@ export function settingsSourceFromManagers(m: SettingsManagers): SettingsSourceS
         }
         m.workspaces.updateRegistry(mutable<Workspace[]>(workspaces))
         return { ok: true as const, ...workspaceChanged(origin) }
+      },
+      // The server adds a workspace itself (PRDCT-5822): the manager holds
+      // the rule, the root it adds is trusted as a picked one, and every
+      // window hears the change (an add from a script names no window).
+      add: async (input, origin) => {
+        // The IPC route hands whatever a renderer sent: a key that is there
+        // and not a string is refused as a key, never dropped.
+        const raw = (input ?? {}) as Partial<Record<keyof typeof input, unknown>>
+        const key = raw.key ?? undefined
+        const outcome = m.workspaces.add({
+          rootDir: typeof raw.rootDir === 'string' ? raw.rootDir : '',
+          ...(key !== undefined && { key: typeof key === 'string' ? key : '' }),
+          ...(typeof raw.name === 'string' && { name: raw.name }),
+          ...(typeof raw.profileFile === 'string' && { profileFile: raw.profileFile })
+        })
+        if (!outcome.ok) return outcome
+        // The registry is written: a trust store that fails is said, and the
+        // add still answers and is told (the person can trust the root by hand).
+        if (outcome.created && m.trustRoot)
+          await Promise.resolve()
+            .then(() => m.trustRoot?.(outcome.workspace.rootDir))
+            .catch((error: unknown) =>
+              console.error('[workspace] the added root could not be trusted:', error)
+            )
+        const state = outcome.changed
+          ? workspaceChanged(typeof origin === 'string' ? origin : undefined)
+          : (({ workspaces, pins, revision, instance }) => ({
+              workspaces,
+              pins,
+              revision,
+              instance
+            }))(m.workspaces.load())
+        return {
+          ok: true as const,
+          created: outcome.created,
+          workspace: outcome.workspace,
+          ...state
+        }
       },
       // Pins are per workspace and global to the app: any window writes the
       // partition it changed, and every other window folds the change in.

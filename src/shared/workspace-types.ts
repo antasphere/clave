@@ -21,6 +21,50 @@ export interface Workspace {
    *  workspace with no pins (sessions still scope to it). */
   profileFile: string | null
   createdAt: number
+  /** The registry hint that names the same tree on another machine
+   *  (PRDCT-5822): a laptop copy and a server copy carrying one key are
+   *  proposed as a pair. Optional, unique in a registry, `isWorkspaceKey`. */
+  key?: string
+}
+
+/** What a workspace key may be (PRDCT-5822): a letter or a digit, then up
+ *  to 127 letters, digits, dots, dashes and underscores. */
+export const WORKSPACE_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+export function isWorkspaceKey(value: unknown): value is string {
+  return typeof value === 'string' && WORKSPACE_KEY_PATTERN.test(value)
+}
+
+/** The sentences of a refused add (PRDCT-5822), one per reason, plain
+ *  English: the server answers them (`WorkspaceManager.add`) and a window
+ *  shows them as they are (`serverWorkspaceError` in
+ *  `renderer/src/lib/workspace-actions.ts`). */
+export const ADD_WORKSPACE_REFUSALS = {
+  notAbsolute: 'Choose an absolute folder.',
+  notAFolder: 'That path is not a folder.',
+  overlap: 'That folder overlaps a workspace already on this server.',
+  invalidKey:
+    'A workspace key starts with a letter or a digit and holds only letters, digits, dots, dashes and underscores, 128 at most.',
+  invalidProfile: 'That profile file cannot be read as a .clave file.',
+  tooBroad: 'Choose a project folder, not the root of the disk.',
+  keyTaken: (key: string, root: string): string =>
+    `The key ${key} already names the workspace at ${root}.`,
+  keyOnRoot: (held: string, given: string): string =>
+    `That folder is already a workspace with the key ${held}, not ${given}.`,
+  keyNotProfile: (inFile: string, given: string): string =>
+    `The profile file carries the key ${inFile}, not ${given}.`
+} as const
+
+/** Two workspaces of one list carrying the same key: a registry that may
+ *  not be written (PRDCT-5822). */
+export function hasDuplicateKey(workspaces: readonly { key?: string }[]): boolean {
+  const seen = new Set<string>()
+  for (const w of workspaces) {
+    if (w.key === undefined) continue
+    if (seen.has(w.key)) return true
+    seen.add(w.key)
+  }
+  return false
 }
 
 /** A workspace that lives on a connected Clave server (#241): its id is the

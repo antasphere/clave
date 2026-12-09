@@ -372,6 +372,45 @@ describe('writing', () => {
     const raw = JSON.parse(readFileSync(file, 'utf-8'))
     expect(raw.groups.map((g: { name: string }) => g.name)).toEqual(['G', 'H'])
   })
+
+  // PRDCT-5822: the workspace key is a registry hint the app never edits.
+  it('keeps the top-level key the file already carries, single or multi-group', () => {
+    const group = { name: 'G', cwd: root, color: null, sessions: [], terminals: [] }
+    const multi = join(root, 'keyed-multi.clave')
+    writeFileSync(multi, JSON.stringify({ $schema: 'clave/1.0', key: 'acme', groups: [] }))
+    files.write(multi, { groups: [group] })
+    const rawMulti = JSON.parse(readFileSync(multi, 'utf-8'))
+    expect(rawMulti).toMatchObject({ $schema: 'clave/1.0', key: 'acme' })
+    expect(rawMulti.groups.map((g: { name: string }) => g.name)).toEqual(['G'])
+    // Kept again at the next save.
+    files.write(multi, { groups: [group, { ...group, name: 'H' }] })
+    expect(JSON.parse(readFileSync(multi, 'utf-8')).key).toBe('acme')
+
+    const single = join(root, 'keyed-single.clave')
+    writeFileSync(single, JSON.stringify({ key: 'project-a', name: 'Old', sessions: [] }))
+    files.write(single, { name: 'New', cwd: root, color: null, sessions: [], terminals: [] })
+    expect(JSON.parse(readFileSync(single, 'utf-8'))).toMatchObject({
+      key: 'project-a',
+      name: 'New'
+    })
+  })
+
+  it('writes no key when the file had none, did not exist, did not parse, or held a non-string one', () => {
+    const group = { name: 'G', cwd: root, color: null, sessions: [], terminals: [] }
+    const cases: Array<[string, string | null]> = [
+      ['plain.clave', JSON.stringify({ groups: [] })],
+      ['fresh.clave', null],
+      ['broken.clave', '{ not json'],
+      ['numeric.clave', JSON.stringify({ key: 7, groups: [] })],
+      ['list.clave', JSON.stringify(['key'])]
+    ]
+    for (const [name, content] of cases) {
+      const file = join(root, name)
+      if (content !== null) writeFileSync(file, content)
+      files.write(file, { groups: [group] })
+      expect(JSON.parse(readFileSync(file, 'utf-8'))).not.toHaveProperty('key')
+    }
+  })
 })
 
 describe('watching', () => {

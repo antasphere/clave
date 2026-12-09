@@ -69,6 +69,7 @@ import {
   StartCodexApiKeyLogin,
   UpdateWorkspacePins,
   UpdateWorkspaceRegistry,
+  AddWorkspace,
   UpsertLaunchProfile,
   // ── Lane B (harness wave): provider connections ──
   AddProviderConnection,
@@ -297,6 +298,19 @@ export const settingsHandlers = [
   QueryHandler.make(LoadWorkspaceState, () => ask((s) => s.workspaces.load())),
   CommandHandler.make(UpdateWorkspaceRegistry, (p) =>
     must((s) => s.workspaces.updateRegistry(p.workspaces, p.origin, p.base))
+  ),
+  CommandHandler.make(AddWorkspace, (p) =>
+    must((s) =>
+      s.workspaces.add(
+        {
+          rootDir: p.rootDir,
+          ...(p.key !== undefined && { key: p.key }),
+          ...(p.name !== undefined && { name: p.name }),
+          ...(p.profileFile !== undefined && { profileFile: p.profileFile })
+        },
+        p.origin
+      )
+    )
   ),
   CommandHandler.make(UpdateWorkspacePins, (p) =>
     must((s) => s.workspaces.updatePins(p.scope, p.pins, p.origin))

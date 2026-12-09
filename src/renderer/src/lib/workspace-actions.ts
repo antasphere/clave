@@ -1,4 +1,5 @@
 import {
+  ADD_WORKSPACE_REFUSALS,
   isServerWorkspaceId,
   type WindowIdentity,
   type Workspace,
@@ -415,6 +416,20 @@ function applyExternalState(state: { workspaces: Workspace[]; pins: unknown[] })
   // sends it again.
   for (const key of resend) lastPersistedPins.delete(key)
   usePinnedStore.setState({ pinnedGroups: next })
+  // A window with no workspace that hears one added elsewhere (a `clave
+  // workspace add`, another window; PRDCT-5822, round 2 of the verifier)
+  // leaves no-workspace mode as its own first add does: the unscoped
+  // sidebar becomes that workspace's content. Invariant: active is null ⟺
+  // zero workspaces. Its own add already holds the workspace before this
+  // fold, so this never runs twice for one add.
+  const landing = state.workspaces[0]
+  if (shown === null && before.length === 0 && landing) {
+    useWorkspaceStore.setState({ activeWorkspaceId: landing.id })
+    stampUnowned(landing.id)
+    void claimWorkspace(landing.id)
+    void refreshWorkspacePins(landing)
+    return
+  }
   if (!hadShown) return
   // The workspace this window shows was removed from another window: land on
   // the first remaining one, else the unscoped state.
@@ -583,11 +598,16 @@ function landElsewhere(from: string): void {
 export async function addServerWorkspace(
   serverId: string,
   rootDir: string,
-  name?: string
+  name?: string,
+  key?: string
 ): Promise<Workspace> {
   const api = window.electronAPI
   if (!api?.fleetAddWorkspace) throw new Error('Clave servers are not available here.')
-  const added = await api.fleetAddWorkspace(serverId, { rootDir, name })
+  const added = await api.fleetAddWorkspace(serverId, {
+    rootDir,
+    name,
+    ...(key !== undefined && { key })
+  })
   // The server's list carrying it arrives as the change event on its live
   // socket; wait briefly for it so a caller can switch to it at once. It is
   // never inserted here: the server's list is the only truth (another Mac may
@@ -611,13 +631,25 @@ export async function addServerWorkspace(
 
 /** The sentences an add or a removal of a server workspace refuses with, as
  *  the preload and this file word them: shown as they are. */
-const SERVER_WORKSPACE_REFUSALS = new Set([
+const SERVER_WORKSPACE_REFUSALS = new Set<string>([
   'Clave servers are not available here.',
   'Choose an absolute folder on the server.',
   'That path on the server is not a folder.',
-  'That folder overlaps a workspace already on this server.',
-  'The server refused the workspace list.'
+  'The server refused the workspace list.',
+  // What the server answers an add with (PRDCT-5822).
+  ADD_WORKSPACE_REFUSALS.notAbsolute,
+  ADD_WORKSPACE_REFUSALS.notAFolder,
+  ADD_WORKSPACE_REFUSALS.overlap,
+  ADD_WORKSPACE_REFUSALS.invalidKey,
+  ADD_WORKSPACE_REFUSALS.invalidProfile,
+  ADD_WORKSPACE_REFUSALS.tooBroad
 ])
+/** The server's key sentences, which name the key and a root. */
+const SERVER_WORKSPACE_KEY_REFUSALS = [
+  /^The key \S+ already names the workspace at .+\.$/,
+  /^That folder is already a workspace with the key \S+, not \S+\.$/,
+  /^The profile file carries the key \S+, not \S+\.$/
+]
 
 /** What to tell the person when adding, removing or reordering a server
  *  workspace failed: a refusal as worded, anything else (the server went
@@ -627,7 +659,12 @@ export function serverWorkspaceError(
   serverName: string,
   action: 'add' | 'remove' | 'reorder'
 ): string {
-  if (err instanceof Error && SERVER_WORKSPACE_REFUSALS.has(err.message)) return err.message
+  if (
+    err instanceof Error &&
+    (SERVER_WORKSPACE_REFUSALS.has(err.message) ||
+      SERVER_WORKSPACE_KEY_REFUSALS.some((sentence) => sentence.test(err.message)))
+  )
+    return err.message
   return `${serverName} could not ${action} the workspace. Check that it is connected, then try again.`
 }
 
@@ -822,55 +859,72 @@ export function cycleWorkspace(dir: 1 | -1): void {
   void setActiveWorkspace(next.id)
 }
 
-function workspaceNameFromRoot(rootDir: string): string {
-  const base = rootDir.split(/[\\/]/).pop()?.replace(/^\.+/, '') ?? ''
-  return base ? base.charAt(0).toUpperCase() + base.slice(1) : rootDir
-}
+/** What a window's add came to: the workspace, or the server's sentence. */
+export type AddWorkspaceOutcome =
+  | { ok: true; workspace: Workspace }
+  | { ok: false; message: string }
 
-/** Register a root folder as a workspace. Returns null (with no state change)
- *  when the root nests inside — or swallows — an existing workspace root. */
+/** Said when this window has no road to a server's add at all. */
+const ADD_UNAVAILABLE = 'Workspaces cannot be added from this window.'
+
+/** Register a root folder as a workspace. The window's server adds it
+ *  (PRDCT-5822): it checks the folder, refuses a root that nests inside — or
+ *  swallows — an existing one, trusts it and mints the id; the window folds
+ *  the state the answer carries. The same root already registered is
+ *  answered as the workspace it is. A refusal changes nothing and answers
+ *  the server's own sentence, for the caller to show (verifier F4). */
 export async function addWorkspace(
   rootDir: string,
   profileFile: string | null,
-  name?: string
-): Promise<Workspace | null> {
-  const { workspaces } = useWorkspaceStore.getState()
-  const clean = rootDir.replace(/\/+$/, '')
-  for (const ws of workspaces) {
-    if (isUnderRoot(ws.rootDir, clean) || isUnderRoot(clean, ws.rootDir)) return null
-  }
-
-  await window.electronAPI?.trustWorkspaceRoot(clean)
-  const ws: Workspace = {
-    id: crypto.randomUUID(),
-    name: name?.trim() || workspaceNameFromRoot(clean),
-    rootDir: clean,
-    profileFile,
-    createdAt: Date.now()
-  }
-
+  name?: string,
+  key?: string
+): Promise<AddWorkspaceOutcome> {
+  const add = window.electronAPI?.workspaceAdd
+  if (!add) return { ok: false, message: ADD_UNAVAILABLE }
   // Leaving no-workspace mode only: a window already on a server workspace
   // (#241) stays there, and nothing is stamped behind its back.
-  const isFirst = workspaces.length === 0 && useWorkspaceStore.getState().activeWorkspaceId === null
-  useWorkspaceStore.setState((s) => ({ workspaces: [...s.workspaces, ws] }))
+  const before = useWorkspaceStore.getState()
+  const isFirst = before.workspaces.length === 0 && before.activeWorkspaceId === null
 
-  if (isFirst) {
-    // Leaving no-workspace mode. The current unscoped sidebar IS this
-    // workspace's content: make it active and stamp every unscoped
-    // session/group/pin into it, in-store, before main learns the registry
-    // change. Invariant: active is null ⟺ zero workspaces.
-    useWorkspaceStore.setState({ activeWorkspaceId: ws.id })
-    stampUnowned(ws.id)
+  writeStarted()
+  let ws: Workspace
+  try {
+    const res = await add({
+      rootDir,
+      profileFile,
+      ...(name !== undefined && { name }),
+      ...(key !== undefined && { key })
+    })
+    if (!res.ok) {
+      console.warn(`[workspace] add refused (${res.reason}): ${res.message}`)
+      return { ok: false, message: res.message }
+    }
+    ws = res.workspace
+    // Held in the store at once, whatever the fold below decides: an answer
+    // from another instance is merged, and the window's own registry is
+    // then the one kept when it wrote one this session.
+    if (!useWorkspaceStore.getState().workspaces.some((w) => w.id === ws.id))
+      useWorkspaceStore.setState((s) => ({ workspaces: [...s.workspaces, ws] }))
+    foldWritten(res, { registry: true })
+  } finally {
+    writeLanded()
   }
 
-  // Main learns the workspace (and, on the first, that this window shows it).
-  await persistWorkspaceRegistry()
-  if (isFirst) await claimWorkspace(ws.id)
+  if (isFirst) {
+    // Leaving no-workspace mode, whether the server made the workspace now
+    // or answered one it already held (verifier F7): the current unscoped
+    // sidebar IS this workspace's content: make it active and stamp every
+    // unscoped session/group/pin into it, then tell main this window shows
+    // it. Invariant: active is null ⟺ zero workspaces.
+    useWorkspaceStore.setState({ activeWorkspaceId: ws.id })
+    stampUnowned(ws.id)
+    await claimWorkspace(ws.id)
+  }
   // A new Mac workspace may be the same tree as a connected server's.
   void refreshPairingProposals()
 
   await refreshWorkspacePins(ws)
-  return ws
+  return { ok: true, workspace: ws }
 }
 
 /** Stamp every unowned session/group/pin of this Mac with the given

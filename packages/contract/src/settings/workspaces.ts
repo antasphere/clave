@@ -23,7 +23,10 @@ export const WorkspaceView = Schema.Struct({
   rootDir: Schema.String,
   /** The chosen profile .clave file, or null for a bare workspace. */
   profileFile: Schema.NullOr(Schema.String),
-  createdAt: Schema.Number
+  createdAt: Schema.Number,
+  /** The registry hint naming the same tree on another machine
+   *  (PRDCT-5822): unique in a registry, `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. */
+  key: Schema.optional(Schema.String)
 })
 
 /** Pins are stored opaquely: the client's pinned store owns their shape. */
@@ -86,6 +89,7 @@ export const LoadWorkspaceState = Query.define('LoadWorkspaceState', {
 })
 
 /** `workspace:update-registry` — the whole list replaces the registry, or nothing does.
+ *  A list where two workspaces carry the same key is refused as `invalid`.
  *  With `base`, only while the registry still stands at that stamp: a writer
  *  that read, edited and wrote back is refused as `stale` when another wrote
  *  in between, and reads again (#241, two Macs adding to one server). */
@@ -98,6 +102,53 @@ export const UpdateWorkspaceRegistry = Command.define('UpdateWorkspaceRegistry',
   success: Schema.Union(
     Written,
     Schema.Struct({ ok: Schema.Literal(false), reason: Schema.Literal('invalid', 'stale') })
+  ),
+  failure: SettingsRefused
+})
+
+/** Why an add was refused (PRDCT-5822); the answer's `message` says it in
+ *  one plain sentence. */
+export const AddWorkspaceRefusal = Schema.Literal(
+  'not-absolute',
+  'not-a-folder',
+  'overlap',
+  'key-taken',
+  'key-mismatch',
+  'invalid-key',
+  'invalid-profile',
+  'too-broad'
+)
+
+/** `workspace:add` — the server adds a workspace itself (PRDCT-5822): it
+ *  checks the folder (absolute, a folder on its disk, no overlap with a
+ *  registered root), grants its trust and mints the id. The same root
+ *  already registered is answered as it stands (`created: false`), its key
+ *  written when it had none and one is given. The key, when absent, is read
+ *  from the profile file's top-level `key`; a key that differs from the
+ *  file's, or that already names another root, is refused. */
+export const AddWorkspace = Command.define('AddWorkspace', {
+  payload: Schema.Struct({
+    rootDir: Schema.String,
+    key: Schema.optional(Schema.String),
+    name: Schema.optional(Schema.String),
+    /** Absolute, or relative to the root. */
+    profileFile: Schema.optional(Schema.NullOr(Schema.String)),
+    origin: Origin
+  }),
+  success: Schema.Union(
+    Schema.Struct({
+      ok: Schema.Literal(true),
+      created: Schema.Boolean,
+      workspace: WorkspaceView,
+      workspaces: Schema.Array(WorkspaceView),
+      pins: PinsView,
+      ...WorkspaceStampFields
+    }),
+    Schema.Struct({
+      ok: Schema.Literal(false),
+      reason: AddWorkspaceRefusal,
+      message: Schema.String
+    })
   ),
   failure: SettingsRefused
 })

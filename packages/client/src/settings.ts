@@ -115,6 +115,31 @@ export type Workspace = typeof S.WorkspaceView.Type
 export type WorkspaceState = typeof S.WorkspaceStateView.Type
 export type RegistryWriteResult = typeof S.UpdateWorkspaceRegistry.success.Type
 export type PinsWriteResult = typeof S.UpdateWorkspacePins.success.Type
+export type AddWorkspaceResult = typeof S.AddWorkspace.success.Type
+export interface AddWorkspaceInput {
+  readonly rootDir: string
+  readonly key?: string
+  readonly name?: string
+  /** Absolute, or relative to the root. */
+  readonly profileFile?: string | null
+}
+
+/** A server released before the add command (PRDCT-5822): its router answers
+ *  `/workspaces/add` with its own 404. The caller may add the older way. */
+export const WORKSPACE_ADD_NEEDS_UPDATE = 'This server needs an update to add a workspace itself.'
+export class WorkspaceAddMissing extends Error {
+  readonly _tag = 'WorkspaceAddMissing'
+  constructor() {
+    super(WORKSPACE_ADD_NEEDS_UPDATE)
+    this.name = 'WorkspaceAddMissing'
+  }
+}
+const workspaceAddMissing = <T>(run: Promise<T>): Promise<T> =>
+  run.catch((error: unknown) => {
+    throw error instanceof Error && Schema.is(NotFoundProblem)(error.cause)
+      ? new WorkspaceAddMissing()
+      : error
+  })
 export type AntasphereAccountStatus = typeof S.AntasphereAccountStatusView.Type
 export type AntasphereSignInResult = typeof S.SignInWithAntasphere.success.Type
 export type AntasphereHandoff = typeof S.AntasphereHandoffView.Type
@@ -268,6 +293,9 @@ export interface SettingsClient {
       origin?: string,
       base?: { revision: number; instance: string }
     ) => Promise<RegistryWriteResult>
+    /** The server adds the workspace itself (PRDCT-5822); a server without
+     *  the command throws `WorkspaceAddMissing`. */
+    readonly add: (input: AddWorkspaceInput, origin?: string) => Promise<AddWorkspaceResult>
     readonly updatePins: (
       scope: string | null,
       pins: ReadonlyArray<unknown>,
@@ -468,6 +496,20 @@ export function settingsClient(callApi: Call): SettingsClient {
           g.updateWorkspaceRegistry({
             payload: { workspaces, ...origin(from), ...(base ? { base } : {}) }
           })
+        ),
+      add: (input, from) =>
+        workspaceAddMissing(
+          call((g) =>
+            g.addWorkspace({
+              payload: {
+                rootDir: input.rootDir,
+                ...(input.key !== undefined && { key: input.key }),
+                ...(input.name !== undefined && { name: input.name }),
+                ...(input.profileFile !== undefined && { profileFile: input.profileFile }),
+                ...origin(from)
+              }
+            })
+          )
         ),
       updatePins: (scope, pins, from) =>
         call((g) => g.updateWorkspacePins({ payload: { scope, pins, ...origin(from) } })),

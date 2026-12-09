@@ -185,3 +185,53 @@ describe('the writing styles of an older server (PRDCT-5166)', () => {
     }
   })
 })
+
+describe('the add of a workspace (PRDCT-5822)', () => {
+  it('sends what is given and nothing else, the origin as given, and answers the server', async () => {
+    const added = await api.settings.workspaces.add(
+      { rootDir: '/srv/acme', key: 'acme', name: 'Acme', profileFile: null },
+      'w1'
+    )
+    expect(added).toMatchObject({
+      ok: true,
+      created: true,
+      workspace: { rootDir: '/srv/acme', key: 'acme', name: 'Acme', profileFile: null },
+      revision: 1,
+      instance: 'fake-settings'
+    })
+    expect(last('workspaces.add')).toEqual([
+      { rootDir: '/srv/acme', key: 'acme', name: 'Acme', profileFile: null },
+      'w1'
+    ])
+    await api.settings.workspaces.add({ rootDir: '/srv/other' })
+    expect(last('workspaces.add')).toEqual([{ rootDir: '/srv/other' }, undefined])
+    expect(await api.settings.workspaces.add({ rootDir: 'relative' })).toEqual({
+      ok: false,
+      reason: 'not-absolute',
+      message: 'Choose an absolute folder.'
+    })
+  })
+
+  it('a router 404 on the add route is WorkspaceAddMissing, for the caller to add the older way', async () => {
+    const { WorkspaceAddMissing } = await import('./settings')
+    const old = createServer((_request, response) => {
+      response
+        .writeHead(404, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ error: 'NotFound', message: 'route not found', correlationId: 'c' }))
+    })
+    await new Promise<void>((resolve) => old.listen(0, '127.0.0.1', resolve))
+    const { port } = old.address() as { port: number }
+    const older = createApiClient({ url: `http://127.0.0.1:${port}`, token: 't' })
+    try {
+      const error = await older.settings.workspaces
+        .add({ rootDir: '/srv/acme' })
+        .catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(WorkspaceAddMissing)
+      // The tag the preload reads it by, without loading the client.
+      expect((error as { _tag: string })._tag).toBe('WorkspaceAddMissing')
+    } finally {
+      await older.dispose()
+      await new Promise<void>((resolve) => old.close(() => resolve()))
+    }
+  })
+})

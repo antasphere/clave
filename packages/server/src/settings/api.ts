@@ -64,6 +64,7 @@ export const SettingsLive = HttpApiBuilder.group(ClaveApi, 'settings', (handlers
     .handle('dismissAntasphereFailure', HttpCqrs.command(S.DismissAntasphereFailure))
     .handle('loadWorkspaceState', HttpCqrs.query(S.LoadWorkspaceState))
     .handle('updateWorkspaceRegistry', HttpCqrs.command(S.UpdateWorkspaceRegistry))
+    .handle('addWorkspace', HttpCqrs.command(S.AddWorkspace))
     .handle('updateWorkspacePins', HttpCqrs.command(S.UpdateWorkspacePins))
     .handle('setLastActiveWorkspace', HttpCqrs.command(S.SetLastActiveWorkspace))
     // ── Lane B (harness wave): provider connections ──

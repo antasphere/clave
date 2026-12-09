@@ -499,7 +499,7 @@ A workspace `.clave` file can automatically discover and load `.clave` files fro
 When the workspace is activated, Clave recursively scans the root directory for `.clave` files in repos and merges them as additional pinned groups alongside the workspace's own groups.
 
 **How it works:**
-- Scans up to 4 levels deep (configurable)
+- Scans up to 6 levels deep (configurable with `maxDepth`)
 - Skips `node_modules`, `.git`, `references`, `build`, `dist`, `.next`, `.turbo` — **and every directory whose name starts with `.`**, so nested `.claude/worktrees/…` copies are never picked up
 - **At most one `.clave` per directory** is ever used. The candidates are tried in order and the first hit wins — a repo's files do not merge
 - Each discovered file is independently tracked and watched for changes
@@ -515,7 +515,7 @@ Anything deeper than `maxDepth` is simply invisible — no warning. Count from t
     "enabled": true,
     "patterns": ["workspace.clave", ".clave/workspace.clave"],
     "exclude": ["node_modules", ".git", "references"],
-    "maxDepth": 4
+    "maxDepth": 6
   }
 }
 ```
@@ -574,6 +574,25 @@ This allows personal customization (extra debug sessions, different colors, addi
 Two gotchas:
 - A workspace file literally named `default.clave` yields **no** workspace ID, so it always resolves to each repo's `default.clave`. To get per-user overrides, your umbrella file must be named after you.
 - Fully personal setups are often simpler as a **single multi-group umbrella file with `autoDiscover: false`**, defining every group and `category` inline. You lose automatic pickup of new repos and per-repo `logo` locality, but you gain complete control over the sections and touch nobody else's files.
+
+## Workspace key: the same tree on a laptop and a server
+
+A profile `.clave` (the file a workspace is registered with, e.g. `.clave/workspaces/default.clave`) may carry a top-level `key`, beside `$schema`:
+
+```json
+{
+  "$schema": "clave/1.0",
+  "key": "acme",
+  "autoDiscover": true,
+  "groups": [...]
+}
+```
+
+- **What it does:** when a workspace is added with this file as its profile and no key of its own, the Clave server takes the file's `key` as the workspace's key. A laptop's workspace and a server's workspace with the same key are then proposed as a pair (the server's tabs shown in the laptop's workspace), before any git remote is compared. The person still confirms the pairing.
+- **Format:** a letter or a digit, then up to 127 letters, digits, `.`, `-` or `_` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`). A key is unique on a server: one key names one workspace there. A second copy of the same tree on one machine (a second checkout, whose profile carries the same committed key) is therefore refused: add it without that profile, or remove the first copy before adding it.
+- **Top level only.** It is a hint for the registry, not a group field: a `key` inside a group means nothing. Clave keeps a top-level `key` when it saves the file, and never writes one itself.
+- **Refusals:** a file whose `key` is not a valid key is refused at the add; so is a different key given with the add (`--key` of `clave workspace add`, or the API's `key`). So is a profile file that cannot be read, whose top level is not an object, or whose `key` is not a string. A profile that is not strict JSON is read as carrying no key.
+- Put the same key in the profile on every machine that checks the tree out (commit it), and the copies find each other.
 
 ## Routines: agent sessions Clave runs on a schedule
 

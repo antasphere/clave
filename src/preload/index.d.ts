@@ -143,6 +143,21 @@ export type WorkspaceWritten = {
   workspaces: Workspace[]
   pins: unknown[]
 } & WorkspaceStamp
+/** Why the server refused an add (PRDCT-5822); `message` says it plainly. */
+export type WorkspaceAddRefusal =
+  | 'not-absolute'
+  | 'not-a-folder'
+  | 'overlap'
+  | 'key-taken'
+  | 'key-mismatch'
+  | 'invalid-key'
+  | 'invalid-profile'
+  | 'too-broad'
+/** An add: the workspace (created, or the one the root already was) with
+ *  the state the add left, or a refusal in one sentence. */
+export type WorkspaceAddResult =
+  | (WorkspaceWritten & { created: boolean; workspace: Workspace })
+  | { ok: false; reason: WorkspaceAddRefusal; message: string }
 /** A pins write: landed, or refused. */
 export type WriteResult = WorkspaceWritten | { ok: false; reason: 'invalid-key' | 'no-window' }
 
@@ -1610,6 +1625,14 @@ export interface ElectronAPI extends FleetDesktopAPI {
   workspaceUpdateRegistry: (
     workspaces: Workspace[]
   ) => Promise<WorkspaceWritten | { ok: false; reason: 'invalid' }>
+  /** The server adds the workspace (PRDCT-5822): checks the folder, trusts
+   *  it, mints the id; the answer carries the state it left, stamped. */
+  workspaceAdd: (input: {
+    rootDir: string
+    key?: string
+    name?: string
+    profileFile?: string | null
+  }) => Promise<WorkspaceAddResult>
   workspaceUpdatePins: (scope: string | null | 'all', pins: unknown[]) => Promise<WriteResult>
   workspaceSetLastActive: (workspaceId: string | null) => Promise<{ ok: true }>
   onWorkspaceStateChanged: (
