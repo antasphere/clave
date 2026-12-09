@@ -315,6 +315,40 @@ describe.each(eachTestPorts())('WorkspaceManager on %s', (_name, makePorts) => {
         fs.rmSync(probe, { recursive: true, force: true })
       }
     })()
+    // Round 2 of the verifier (R2-F1): the profile is stored under the root
+    // as the disk spells it, so discovery's paths and the stored profile
+    // compare equal (the pins and the routines skip the profile that way).
+    it('stores the profile under the root in the disk’s form, through a link', () => {
+      const manager = new WorkspaceManager(makePorts())
+      const root = folder()
+      fs.writeFileSync(path.join(root, 'workspace.clave'), '{}')
+      const linkDir = folder('clave-ws-link-')
+      const link = path.join(linkDir, 'to-root')
+      fs.symlinkSync(root, link, 'dir')
+      const added = manager.add({ rootDir: link, profileFile: path.join(link, 'workspace.clave') })
+      const real = fs.realpathSync.native(root)
+      expect(added).toMatchObject({
+        ok: true,
+        workspace: { rootDir: real, profileFile: path.join(real, 'workspace.clave') }
+      })
+    })
+
+    it.skipIf(!caseInsensitive)('stores a profile typed in another case in the disk’s case', () => {
+      const manager = new WorkspaceManager(makePorts())
+      const parent = folder()
+      fs.mkdirSync(path.join(parent, 'Other'))
+      fs.writeFileSync(path.join(parent, 'Other', 'workspace.clave'), '{}')
+      const added = manager.add({
+        rootDir: path.join(parent, 'other'),
+        profileFile: path.join(parent, 'other', 'workspace.clave')
+      })
+      const onDisk = fs.realpathSync.native(path.join(parent, 'Other'))
+      expect(added).toMatchObject({
+        ok: true,
+        workspace: { rootDir: onDisk, profileFile: path.join(onDisk, 'workspace.clave') }
+      })
+    })
+
     it.skipIf(!caseInsensitive)('treats a folder typed in another case as the same root', () => {
       const ports = makePorts()
       const manager = new WorkspaceManager(ports)

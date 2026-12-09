@@ -352,10 +352,16 @@ export class WorkspaceManager {
     }
     if (!isDir) return refuse('not-a-folder', ADD_WORKSPACE_REFUSALS.notAFolder)
 
-    const profileFile =
+    // The profile's folder in the disk's own form too (round 2 of the
+    // verifier, R2-F1): discovery answers paths under the stored root, and
+    // the pins and the routines skip the profile by comparing the strings.
+    const typedProfile =
       typeof input.profileFile === 'string' && input.profileFile.trim()
         ? path.resolve(root, input.profileFile.trim())
         : null
+    const profileFile = typedProfile
+      ? path.join(canonicalDir(path.dirname(typedProfile)), path.basename(typedProfile))
+      : null
     let key = given
     if (profileFile) {
       const inFile = profileKey(profileFile)
