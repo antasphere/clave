@@ -589,9 +589,9 @@ A profile `.clave` (the file a workspace is registered with, e.g. `.clave/worksp
 ```
 
 - **What it does:** when a workspace is added with this file as its profile and no key of its own, the Clave server takes the file's `key` as the workspace's key. A laptop's workspace and a server's workspace with the same key are then proposed as a pair (the server's tabs shown in the laptop's workspace), before any git remote is compared. The person still confirms the pairing.
-- **Format:** a letter or a digit, then up to 127 letters, digits, `.`, `-` or `_` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`). A key is unique on a server: one key names one workspace there.
+- **Format:** a letter or a digit, then up to 127 letters, digits, `.`, `-` or `_` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`). A key is unique on a server: one key names one workspace there. A second copy of the same tree on one machine (a second checkout, whose profile carries the same committed key) is therefore refused: add it without that profile, or remove the first copy before adding it.
 - **Top level only.** It is a hint for the registry, not a group field: a `key` inside a group means nothing. Clave keeps a top-level `key` when it saves the file, and never writes one itself.
-- **Refusals:** a file whose `key` is not a valid key is refused at the add; so is a different key given with the add (`--key` of `clave workspace add`, or the API's `key`). A file that is not valid JSON cannot be used as a profile.
+- **Refusals:** a file whose `key` is not a valid key is refused at the add; so is a different key given with the add (`--key` of `clave workspace add`, or the API's `key`). So is a profile file that cannot be read, whose top level is not an object, or whose `key` is not a string. A profile that is not strict JSON is read as carrying no key.
 - Put the same key in the profile on every machine that checks the tree out (commit it), and the copies find each other.
 
 ## Routines: agent sessions Clave runs on a schedule
