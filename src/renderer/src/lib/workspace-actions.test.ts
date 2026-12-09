@@ -821,7 +821,9 @@ describe('workspace changes keep file viewers reachable', () => {
     expect(await adding).toEqual({ ok: true, workspace: held })
     expect(registry()).toEqual(['ws-held'])
     expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('ws-held')
-    expect(switches).toContain('ws-held')
+    // Claimed once: the fold of its own answer does not land it a second
+    // time (round 3 of the verifier, P5).
+    expect(switches.filter((id) => id === 'ws-held')).toHaveLength(1)
     expect(useSessionStore.getState().fileTabs[0].workspaceId).toBe('ws-held')
     useSessionStore.setState({ fileTabs: [] })
   })
@@ -840,14 +842,39 @@ describe('workspace changes keep file viewers reachable', () => {
       fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
     })
     window.electronAPI.discoverClaveFiles = vi.fn(async () => [])
-    const added = { id: 'ws-cli', name: 'Cli', rootDir: '/cli', profileFile: null, createdAt: 1 }
+    window.electronAPI.claveFileExists = vi.fn(async () => false)
+    const added = {
+      id: 'ws-cli',
+      name: 'Cli',
+      rootDir: '/cli',
+      profileFile: '/cli/default.clave',
+      createdAt: 1
+    }
     fold!({ workspaces: [added], pins: [], revision: 2, instance: 'main' })
     await tick()
     expect(registry()).toEqual(['ws-cli'])
     expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('ws-cli')
+    // Its pins are read as a first add's are (round 3 of the verifier, P8).
+    await vi.waitFor(() =>
+      expect(window.electronAPI.claveFileExists).toHaveBeenCalledWith('/cli/default.clave')
+    )
     expect(switches).toContain('ws-cli')
     expect(useSessionStore.getState().fileTabs[0].workspaceId).toBe('ws-cli')
     useSessionStore.setState({ fileTabs: [] })
+  })
+
+  // Round 3 of the verifier (P4): a window with no workspace OF THIS MAC
+  // that shows a server's stays on it when a Mac workspace is added.
+  it('stays on the server workspace it shows when a Mac workspace is added', async () => {
+    loaded = boot(1, [])
+    await actions.bootWorkspaces()
+    const onServer = resourceKey('workspace', 'vps', 'w')
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: onServer })
+    const added = { id: 'ws-cli', name: 'Cli', rootDir: '/cli', profileFile: null, createdAt: 1 }
+    fold!({ workspaces: [added], pins: [], revision: 2, instance: 'main' })
+    await tick()
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(onServer)
+    expect(switches).not.toContain('ws-cli')
   })
 
   it('stays on its workspace when it hears another one added', async () => {
