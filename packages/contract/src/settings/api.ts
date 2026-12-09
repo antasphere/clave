@@ -70,6 +70,7 @@ import {
 } from './integrations'
 import { SetAppIcon } from './preferences'
 import {
+  AddWorkspace,
   LoadWorkspaceState,
   SetLastActiveWorkspace,
   UpdateWorkspacePins,
@@ -312,6 +313,7 @@ export const settingsGroup = ApiGroup.make('settings')
       UpdateWorkspaceRegistry
     )
   )
+  .add(HttpCqrs.commandEndpoint('addWorkspace', '/workspaces/add', AddWorkspace))
   .add(HttpCqrs.commandEndpoint('updateWorkspacePins', '/workspaces/pins', UpdateWorkspacePins))
   .add(
     HttpCqrs.commandEndpoint(
