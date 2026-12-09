@@ -41,10 +41,10 @@ export function WorkspacePairingNotice(): React.JSX.Element | null {
           {proposal.key
             ? `Both carry the workspace key ${proposal.key}.`
             : `Both are checkouts of ${proposal.remote}.`}{' '}
-          {serverName}&rsquo;s tabs will show here, badged
-          with its name, and new tabs still start on this Mac unless you pick {serverName} in the
-          launcher. {serverName}&rsquo;s own workspace keeps showing only its tabs. You can turn
-          this off for {serverName} in Settings, Servers.
+          {serverName}&rsquo;s tabs will show here, badged with its name, and new tabs still start
+          on this Mac unless you pick {serverName} in the launcher. {serverName}&rsquo;s own
+          workspace keeps showing only its tabs. You can turn this off for {serverName} in Settings,
+          Servers.
         </p>
         <div className="settings-callout-actions">
           <button

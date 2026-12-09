@@ -20,8 +20,7 @@ export type AddWorkspaceInput = {
   /** Absolute, or relative to the root. */
   profileFile?: string | null
 }
-export type AddWorkspaceResult =
-  typeof import('@clave/contract/settings').AddWorkspace.success.Type
+export type AddWorkspaceResult = typeof import('@clave/contract/settings').AddWorkspace.success.Type
 
 type Api = Backing['api']
 
