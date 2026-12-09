@@ -350,7 +350,8 @@ describe('the first Mac workspace beside server workspaces', () => {
     shownAtBoot = null
     await actions.bootWorkspaces()
     const sessions = await seed()
-    const added = await actions.addWorkspace('/w', null)
+    const outcome = await actions.addWorkspace('/w', null)
+    const added = outcome.ok ? outcome.workspace : null
     const state = sessions.useSessionStore.getState()
     expect(state.sessions.find((x) => x.id === 'local-tab')?.workspaceId).toBe(added!.id)
     expect(state.sessions.find((x) => x.id === remoteTab.id)?.workspaceId).toBeUndefined()
@@ -364,7 +365,8 @@ describe('the first Mac workspace beside server workspaces', () => {
     await actions.bootWorkspaces()
     heardWorkspaces!({ serverId: 'srv', workspaces: [serverWs('srv', 'repo')] })
     const sessions = await seed()
-    const added = await actions.addWorkspace('/w', null)
+    const outcome = await actions.addWorkspace('/w', null)
+    const added = outcome.ok ? outcome.workspace : null
     expect(store.useWorkspaceStore.getState().activeWorkspaceId).toBe(shownAtBoot)
     expect(store.useWorkspaceStore.getState().workspaces.map((w) => w.id)).toEqual([added!.id])
     const state = sessions.useSessionStore.getState()
@@ -391,6 +393,7 @@ describe('what a failed add or removal of a server workspace says', () => {
     for (const sentence of [
       'Choose an absolute folder.',
       'That path is not a folder.',
+      'Choose a project folder, not the root of the disk.',
       'The key acme already names the workspace at /srv/acme.',
       'That folder is already a workspace with the key acme, not project-a.',
       'The profile file carries the key acme, not project-a.'

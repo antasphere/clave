@@ -142,8 +142,8 @@ export function ToolbarWorkspacePopover(): React.JSX.Element {
 
   const register = async (rootDir: string, profileFile: string | null): Promise<void> => {
     const added = await addWorkspace(rootDir, profileFile)
-    if (!added) {
-      setError('That folder overlaps a workspace you already have.')
+    if (!added.ok) {
+      setError(added.message)
       setPendingAdd(null)
       return
     }

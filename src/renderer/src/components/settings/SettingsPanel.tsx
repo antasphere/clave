@@ -1004,7 +1004,7 @@ function WorkspacesSection(): React.JSX.Element {
     if (files.length <= 1) {
       // Zero candidates → bare workspace (sessions scope to it, no pins).
       const added = await addWorkspace(folder, files[0]?.path ?? null)
-      if (!added) flashError('This folder overlaps an already-registered workspace.')
+      if (!added.ok) flashError(added.message)
       refreshTrustedRoots()
       return
     }
@@ -1020,7 +1020,7 @@ function WorkspacesSection(): React.JSX.Element {
   const handleConfirmAdd = async (): Promise<void> => {
     if (!pendingAdd) return
     const added = await addWorkspace(pendingAdd.rootDir, pendingAdd.selected)
-    if (!added) flashError('This folder overlaps an already-registered workspace.')
+    if (!added.ok) flashError(added.message)
     setPendingAdd(null)
     refreshTrustedRoots()
   }

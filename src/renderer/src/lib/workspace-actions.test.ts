@@ -782,7 +782,7 @@ describe('workspace changes keep file viewers reachable', () => {
     const adding = actions.addWorkspace('/first', null)
     await tick()
     await landAll({ revision: 2, instance: 'main' })
-    expect(await adding).toEqual(first)
+    expect(await adding).toEqual({ ok: true, workspace: first })
     expect(window.electronAPI.workspaceAdd).toHaveBeenCalledWith({
       rootDir: '/first',
       profileFile: null
@@ -794,7 +794,39 @@ describe('workspace changes keep file viewers reachable', () => {
     useSessionStore.setState({ fileTabs: [] })
   })
 
-  it('changes nothing on a refused add, and answers null (PRDCT-5822)', async () => {
+  // Verifier F7 (M44): a window in no-workspace mode whose add the server
+  // answers with a workspace it already held still leaves that mode.
+  it('makes an existing workspace active and claims it when the add answers it', async () => {
+    const { useSessionStore } = await import('../store/session-store')
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
+    useSessionStore.setState({
+      sessions: [],
+      groups: [],
+      fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
+    })
+    window.electronAPI.discoverClaveFiles = vi.fn(async () => [])
+    const held = { id: 'ws-held', name: 'Held', rootDir: '/held', profileFile: null, createdAt: 1 }
+    window.electronAPI.workspaceAdd = vi.fn(async () => ({
+      ok: true as const,
+      created: false,
+      workspace: held,
+      workspaces: [held],
+      pins: [],
+      revision: 1,
+      instance: 'main'
+    }))
+    const adding = actions.addWorkspace('/held', null)
+    await tick()
+    await landAll({ revision: 2, instance: 'main' })
+    expect(await adding).toEqual({ ok: true, workspace: held })
+    expect(registry()).toEqual(['ws-held'])
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('ws-held')
+    expect(switches).toContain('ws-held')
+    expect(useSessionStore.getState().fileTabs[0].workspaceId).toBe('ws-held')
+    useSessionStore.setState({ fileTabs: [] })
+  })
+
+  it('changes nothing on a refused add, and answers the server’s sentence (PRDCT-5822)', async () => {
     const { useSessionStore } = await import('../store/session-store')
     useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
     useSessionStore.setState({
@@ -809,7 +841,11 @@ describe('workspace changes keep file viewers reachable', () => {
     }))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      expect(await actions.addWorkspace('/first/sub', null, undefined, 'acme')).toBeNull()
+      // The server's own sentence, for the caller to show (verifier F4).
+      expect(await actions.addWorkspace('/first/sub', null, undefined, 'acme')).toEqual({
+        ok: false,
+        message: 'That folder overlaps a workspace already on this server.'
+      })
     } finally {
       warn.mockRestore()
     }
