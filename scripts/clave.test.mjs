@@ -175,8 +175,9 @@ describe('parseArgs', () => {
 
   it.each([
     [[], 'Which command?'],
-    [['workspace'], 'Unknown command: workspace.'],
-    [['account', 'remove', 'x'], 'Unknown command: account remove.'],
+    [['workspace'], 'clave workspace takes add or list.'],
+    [['account', 'remove', 'x'], 'clave account takes add, list or rm.'],
+    [['bogus'], 'Unknown command: run clave --help for the list.'],
     [['workspace', 'add'], 'takes one argument, the folder'],
     [['workspace', 'list', 'extra'], 'takes no argument'],
     [['account', 'add'], 'takes one argument, the label'],
@@ -200,12 +201,39 @@ describe('parseArgs', () => {
     const plain = await cli(['workspace'])
     expect(plain.code).toBe(2)
     expect(plain.stdout).toBe('')
-    expect(plain.stderr).toContain('Unknown command: workspace.')
+    expect(plain.stderr).toContain('clave workspace takes add or list.')
     expect(plain.stderr).toContain('workspace add <dir>')
     const json = await cli(['workspace', '--json'])
     expect(json.code).toBe(2)
-    expect(json.json).toEqual({ ok: false, error: 'Unknown command: workspace.' })
-    expect(json.stderr).toBe('Unknown command: workspace.\n')
+    expect(json.json).toEqual({ ok: false, error: 'clave workspace takes add or list.' })
+    expect(json.stderr).toBe('clave workspace takes add or list.\n')
+  })
+})
+
+describe('a secret typed on the command line', () => {
+  it.each([
+    [['account', 'add', 'Team', `--token=${SECRET}`]],
+    [['account', 'add', 'Team', '--token', SECRET]],
+    [['account', 'add', 'Team', `-t=${SECRET}`]],
+    [[SECRET, 'add', 'Team']],
+    [['account', SECRET, 'Team']],
+    [['workspace', SECRET]]
+  ])('is never echoed: %#', async (argv) => {
+    for (const json of [false, true]) {
+      const result = await cli(json ? [...argv, '--json'] : argv)
+      expect(result.code).toBe(2)
+      expect(result.stderr).not.toBe('')
+      expect(result.stdout + result.stderr).not.toContain(SECRET)
+      expect(result.stdout + result.stderr).not.toContain('RECOGNIZABLE')
+    }
+    const real = await spawnCli([...argv, '--json'])
+    expect(real.code).toBe(2)
+    expect(real.stdout + real.stderr).not.toContain('RECOGNIZABLE')
+  })
+
+  it('says the option by its name alone', async () => {
+    const result = await cli(['account', 'add', 'Team', `--token=${SECRET}`, '--json'])
+    expect(result.json).toEqual({ ok: false, error: 'Unknown option --token.' })
   })
 })
 
@@ -444,6 +472,29 @@ describe('account add', () => {
       firstRead: { ok: false, error: 'Rate limited by the service' }
     })
     expect(result.stderr).toContain('its first usage read failed: Rate limited by the service.')
+  })
+
+  it('never prints the token a failed first read quotes, in JSON or in words', async () => {
+    for (const json of [true, false]) {
+      fake.answers['GET /accounts/claude'] = [200, [claudeAccount('a2', 'Team', true)]]
+      fake.answers['POST /accounts/claude/token'] = [
+        200,
+        { error: `The service refused the token ${SECRET} as expired`, reason: 'unauthorized' }
+      ]
+      const argv = ['account', 'add', 'Team', '--data-dir', dir, ...(json ? ['--json'] : [])]
+      const result = await cli(argv, { stdin: SECRET })
+      expect(result.code).toBe(0)
+      expect(result.stdout + result.stderr).not.toContain(SECRET)
+      expect(result.stdout + result.stderr).not.toContain('RECOGNIZABLE')
+      expect(result.stderr).toContain(
+        'its first usage read failed: The service refused the token [the token] as expired.'
+      )
+      if (json)
+        expect(result.json.firstRead).toEqual({
+          ok: false,
+          error: 'The service refused the token [the token] as expired'
+        })
+    }
   })
 
   it('removes the account it added when the token is refused, echoing nothing', async () => {
