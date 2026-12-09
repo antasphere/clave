@@ -77,7 +77,7 @@ For example:
 
 ```sh
 $ clave workspace add ~/work/acme --key acme --json
-{"ok":true,"server":{"kind":"daemon","dataDir":"/home/me/.local/share/clave-server","url":"http://127.0.0.1:43127"},"created":true,"workspace":{"id":"…","key":"acme","name":"acme","rootDir":"/home/me/work/acme","profileFile":null}}
+{"ok":true,"server":{"kind":"daemon","dataDir":"/home/me/.local/share/clave-server","url":"http://127.0.0.1:43127"},"created":true,"workspace":{"id":"…","key":"acme","name":"Acme","rootDir":"/home/me/work/acme","profileFile":null}}
 ```
 
 The script is `scripts/clave.mjs`: one Node file with no dependency, tested by `scripts/clave.test.mjs`.
