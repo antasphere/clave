@@ -109,6 +109,13 @@ node ~/.local/lib/clave-server/current/scripts/server-accounts.mjs codex add-key
 
 `claude set-token <account-id>` stores a new token on an existing account, `codex list` lists the Codex accounts, and `--data-dir` names a server installed elsewhere than the default. The Mac's pages follow the server as it changes.
 
+The install also writes `~/.local/bin/clave`, the [`clave` command](clave-command.md): the same accounts by label, and the server's workspaces, for scripts and agents (`--json`, the token on stdin):
+
+```sh
+claude setup-token | clave account add "Studio login"
+clave workspace add ~/work/acme --key acme
+```
+
 ## Update
 
 ### From your Mac
