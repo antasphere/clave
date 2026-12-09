@@ -345,7 +345,12 @@ async function main(): Promise<void> {
   // never touching a personal one); a login job or the app icon asked of
   // this server answers CapabilityUnavailable. The Antasphere account
   // (PRDCT-3259) is this server's own, restored from the data directory.
-  const standalone = standaloneSettingsSource(dataDir)
+  // ── Wave 3, lane A: the `.clave` files of this machine, their trust store under `--data-dir` ──
+  // Built before the settings: a workspace the server adds is trusted in it (PRDCT-5822).
+  const workspaceFilesInstance = new WorkspaceFiles(fileWorkspaceFilesStorage(dataDir))
+  const standalone = standaloneSettingsSource(dataDir, process.env, {
+    trustRoot: (root) => workspaceFilesInstance.trustRoot(root)
+  })
   // Installed FIRST: the session host's spawn reads the profiles and the
   // accounts through the same ports. The source is on the test hooks
   // namespace for the quota specs, as the shell's is.
@@ -468,8 +473,6 @@ async function main(): Promise<void> {
       }
     })
   }
-  // ── Wave 3, lane A: the `.clave` files of this machine, their trust store under `--data-dir` ──
-  const workspaceFilesInstance = new WorkspaceFiles(fileWorkspaceFilesStorage(dataDir))
   // ── Wave 7, lane A: the launch facts of this server for its agent tools (PRDCT-4485) ──
   // One set of facts for the routines and the agent tools: what a routine
   // resolves its launch with is what `clave_open_session` resolves a tab

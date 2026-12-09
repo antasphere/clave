@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -246,5 +247,117 @@ describe('the codes install-server.sh writes to its status file', () => {
     const without = install({ status: false })
     expect(without.status).toBeNull()
     expect({ ...without, status: null }).toEqual({ ...withFile, status: null })
+  })
+})
+
+// The `clave` command's launcher (PRDCT-5824): `write_clave_launcher` of the
+// script itself runs in bash under a home of its own, and the launcher it
+// writes is then run by /bin/sh, paths with spaces and quotes included.
+describe('the clave launcher install-server.sh writes', () => {
+  const source = readFileSync(SCRIPT, 'utf8')
+  const start = source.indexOf('sh_quote() {')
+  const end = source.indexOf('# end of write_clave_launcher')
+
+  function write({ home, name = 'clave-server', onPath = true }) {
+    const current = path.join(home, "lib/it's current")
+    mkdirSync(path.join(current, 'scripts'), { recursive: true })
+    writeFileSync(
+      path.join(current, 'scripts', 'clave.mjs'),
+      'console.log(JSON.stringify({ dataDir: process.env.CLAVE_DATA_DIR, args: process.argv.slice(2) }))\n'
+    )
+    const setup = [
+      'set -euo pipefail',
+      'warn() { echo "WARN $*" >&2; }',
+      `NAME=${JSON.stringify(name)}`,
+      `NODE=${JSON.stringify(process.execPath)}`,
+      `CURRENT_LINK=${JSON.stringify(current)}`
+    ].join('\n')
+    const bin = path.join(home, '.local', 'bin')
+    const result = spawnSync(
+      'bash',
+      ['-c', `${setup}\n${source.slice(start, end)}\nwrite_clave_launcher`],
+      {
+        encoding: 'utf8',
+        env: {
+          HOME: home,
+          PATH: onPath ? `${bin}:/usr/bin:/bin` : '/usr/bin:/bin',
+          // A variable of the script, set from outside to keep it literal.
+          CLAVE_DATA_DIR: path.join(home, "data with 'quotes' $x")
+        }
+      }
+    )
+    return { code: result.status, stderr: result.stderr, target: path.join(bin, 'clave') }
+  }
+  const runLauncher = (target, env = {}) =>
+    JSON.parse(
+      execFileSync('/bin/sh', [target, 'status', 'two words'], {
+        encoding: 'utf8',
+        env: { PATH: '/usr/bin:/bin', ...env }
+      })
+    )
+
+  it('finds the function in the script', () => {
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+  })
+
+  it('writes a launcher with the marker that runs the release script on the data folder', () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'clave-install-launcher-'))
+    try {
+      const { code, stderr, target } = write({ home })
+      expect(code).toBe(0)
+      expect(stderr).toBe('')
+      const text = readFileSync(target, 'utf8')
+      expect(text.split('\n').slice(0, 2)).toEqual([
+        '#!/bin/sh',
+        '# clave-launcher: written by install-server.sh (clave-server); it rewrites this file at each install.'
+      ])
+      expect(statSync(target).mode & 0o777).toBe(0o755)
+      expect(runLauncher(target)).toEqual({
+        dataDir: path.join(home, "data with 'quotes' $x"),
+        args: ['status', 'two words']
+      })
+      // CLAVE_DATA_DIR given to the command wins.
+      expect(runLauncher(target, { CLAVE_DATA_DIR: '/elsewhere' }).dataDir).toBe('/elsewhere')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("never writes over a file without the marker, and replaces Clave's own", () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'clave-install-launcher-'))
+    try {
+      const target = path.join(home, '.local', 'bin', 'clave')
+      mkdirSync(path.dirname(target), { recursive: true })
+      writeFileSync(target, '#!/bin/sh\necho mine\n')
+      const foreign = write({ home })
+      expect(foreign.code).toBe(0)
+      expect(foreign.stderr).toContain('is not a Clave launcher')
+      expect(readFileSync(target, 'utf8')).toBe('#!/bin/sh\necho mine\n')
+
+      // The app's launcher is Clave's: the default install replaces it,
+      // another install leaves it.
+      const app =
+        '#!/bin/sh\n# clave-launcher: written by the Clave app; it rewrites this file at each start.\nexit 3\n'
+      writeFileSync(target, app)
+      expect(write({ home, name: 'clave-e2e' }).code).toBe(0)
+      expect(readFileSync(target, 'utf8')).toBe(app)
+      expect(write({ home }).code).toBe(0)
+      expect(readFileSync(target, 'utf8')).toContain('written by install-server.sh (clave-server)')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('writes one for another --name only where none is, and warns when the folder is not on PATH', () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'clave-install-launcher-'))
+    try {
+      const { code, stderr, target } = write({ home, name: 'clave-e2e', onPath: false })
+      expect(code).toBe(0)
+      expect(readFileSync(target, 'utf8')).toContain('install-server.sh (clave-e2e)')
+      expect(stderr).toContain('is not on your PATH')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })

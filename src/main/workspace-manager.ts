@@ -1,11 +1,13 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
-import type {
-  Workspace,
-  WorkspaceStamp,
-  WorkspaceState,
-  WorkspaceStateFile
+import {
+  ADD_WORKSPACE_REFUSALS,
+  isWorkspaceKey,
+  type Workspace,
+  type WorkspaceStamp,
+  type WorkspaceState,
+  type WorkspaceStateFile
 } from '../shared/workspace-types'
 import { lazySettingsPorts, type SettingsPorts } from './ports/registry'
 import { readJson, writeJson, type StoragePort } from './ports/storage'
@@ -19,6 +21,19 @@ const TRUSTED_ROOTS_FILE = 'clave-trusted-roots.json'
 function normalizeDir(p: string): string {
   try {
     return fs.realpathSync(path.resolve(p))
+  } catch {
+    return path.resolve(p)
+  }
+}
+
+/** The folder as the disk spells it (PRDCT-5822, verifier F1): symlinks
+ *  resolved AND the case the disk stores, so `/x/Case`, `/x/case` and
+ *  `/x/CASE` are one root on a case-insensitive disk (`realpathSync` keeps
+ *  the case typed; `.native` asks the OS). An add compares and stores roots
+ *  in this form; `normalizeDir`'s other callers keep theirs. */
+function canonicalDir(p: string): string {
+  try {
+    return fs.realpathSync.native(path.resolve(p))
   } catch {
     return path.resolve(p)
   }
@@ -170,6 +185,59 @@ export function mergePinsPartition(
   return [...kept, ...incoming]
 }
 
+/** Why an add was refused (PRDCT-5822): the contract's `AddWorkspaceRefusal`. */
+export type AddWorkspaceRefusal =
+  | 'not-absolute'
+  | 'not-a-folder'
+  | 'overlap'
+  | 'key-taken'
+  | 'key-mismatch'
+  | 'invalid-key'
+  | 'invalid-profile'
+  | 'too-broad'
+
+export interface AddWorkspaceInput {
+  rootDir: string
+  key?: string
+  name?: string
+  /** Absolute, or relative to the root. */
+  profileFile?: string | null
+}
+
+export type AddWorkspaceOutcome =
+  | { ok: true; created: boolean; workspace: Workspace; changed: boolean }
+  | { ok: false; reason: AddWorkspaceRefusal; message: string }
+
+const refuse = (reason: AddWorkspaceRefusal, message: string): AddWorkspaceOutcome => ({
+  ok: false,
+  reason,
+  message
+})
+
+/** The top-level `key` of a profile `.clave` file: the string, null when the
+ *  file carries none, or 'unreadable' when it cannot be read, its top level
+ *  is not an object, or its `key` is not a string. A file that is not strict
+ *  JSON carries no key (verifier F4): such a profile was added before keys
+ *  existed, and still is. */
+function profileKey(file: string): string | null | 'unreadable' {
+  let text: string
+  try {
+    text = fs.readFileSync(file, 'utf-8')
+  } catch {
+    return 'unreadable'
+  }
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return 'unreadable'
+  const key = (data as { key?: unknown }).key
+  if (key === undefined) return null
+  return typeof key === 'string' ? key : 'unreadable'
+}
+
 /** Persisted workspace registry + pins. Same philosophy as the sidebar
  *  layouts: synchronous write-then-rename on every change (survives a hard
  *  kill), the renderer as source of truth during a run, and an in-memory
@@ -185,6 +253,8 @@ export class WorkspaceManager {
   private cache: WorkspaceStateFile | null = null
   /** realpath is a syscall per call; roots barely change, so cache them. */
   private normalizedRoots = new Map<string, string>()
+  /** The same, in the disk's own case, for the add's comparisons. */
+  private canonicalRoots = new Map<string, string>()
   /** The stamp (`WorkspaceStamp`, PRDCT-3405): this process's id, minted
    *  once, and the revision of the registry and the pins, bumped at every
    *  write of either and never persisted, so a fresh process starts at 0
@@ -255,6 +325,99 @@ export class WorkspaceManager {
     this.revision += 1
     this.persist()
     return this.stamp()
+  }
+
+  /** Add a workspace (PRDCT-5822), the one rule every client goes through:
+   *  the root realpath-normalised, absolute and a folder on this disk; the
+   *  same root already registered is answered (`created: false`), its key
+   *  written when it had none and one is given; a root inside or around
+   *  another is refused; the key is checked, read from the profile file
+   *  when not given, and unique in the registry. `changed` says whether the
+   *  registry was written (and the revision bumped). Trust is the caller's. */
+  add(input: AddWorkspaceInput): AddWorkspaceOutcome {
+    const typed = typeof input.rootDir === 'string' ? input.rootDir.trim() : ''
+    if (!typed || !path.isAbsolute(typed))
+      return refuse('not-absolute', ADD_WORKSPACE_REFUSALS.notAbsolute)
+    const given = input.key
+    if (given !== undefined && !isWorkspaceKey(given))
+      return refuse('invalid-key', ADD_WORKSPACE_REFUSALS.invalidKey)
+    const root = canonicalDir(typed)
+    // The root of the disk would trust every `.clave` file on it (verifier F2).
+    if (root === path.parse(root).root) return refuse('too-broad', ADD_WORKSPACE_REFUSALS.tooBroad)
+    let isDir = false
+    try {
+      isDir = fs.statSync(root).isDirectory()
+    } catch {
+      isDir = false
+    }
+    if (!isDir) return refuse('not-a-folder', ADD_WORKSPACE_REFUSALS.notAFolder)
+
+    // The profile's folder in the disk's own form too (round 2 of the
+    // verifier, R2-F1): discovery answers paths under the stored root, and
+    // the pins and the routines skip the profile by comparing the strings.
+    const typedProfile =
+      typeof input.profileFile === 'string' && input.profileFile.trim()
+        ? path.resolve(root, input.profileFile.trim())
+        : null
+    const profileFile = typedProfile
+      ? path.join(canonicalDir(path.dirname(typedProfile)), path.basename(typedProfile))
+      : null
+    let key = given
+    if (profileFile) {
+      const inFile = profileKey(profileFile)
+      if (inFile === 'unreadable')
+        return refuse('invalid-profile', ADD_WORKSPACE_REFUSALS.invalidProfile)
+      if (inFile !== null) {
+        if (given !== undefined && given !== inFile)
+          return refuse('key-mismatch', ADD_WORKSPACE_REFUSALS.keyNotProfile(inFile, given))
+        if (!isWorkspaceKey(inFile)) return refuse('invalid-key', ADD_WORKSPACE_REFUSALS.invalidKey)
+        key = inFile
+      }
+    }
+
+    const state = this.loadFile()
+    const rootOf = (w: Workspace): string => {
+      let norm = this.canonicalRoots.get(w.rootDir)
+      if (!norm) {
+        norm = canonicalDir(w.rootDir)
+        this.canonicalRoots.set(w.rootDir, norm)
+      }
+      return norm
+    }
+    const same = state.workspaces.find((w) => rootOf(w) === root)
+    if (same && same.key !== undefined && key !== undefined && same.key !== key)
+      return refuse('key-mismatch', ADD_WORKSPACE_REFUSALS.keyOnRoot(same.key, key))
+    if (key !== undefined) {
+      const holder = state.workspaces.find((w) => w.key === key && w !== same)
+      if (holder) return refuse('key-taken', ADD_WORKSPACE_REFUSALS.keyTaken(key, holder.rootDir))
+    }
+    if (same) {
+      if (same.key !== undefined || key === undefined)
+        return { ok: true, created: false, workspace: same, changed: false }
+      const keyed: Workspace = { ...same, key }
+      this.cache = {
+        ...state,
+        workspaces: state.workspaces.map((w) => (w === same ? keyed : w))
+      }
+      this.revision += 1
+      this.persist()
+      return { ok: true, created: false, workspace: keyed, changed: true }
+    }
+    if (state.workspaces.some((w) => isInside(rootOf(w), root) || isInside(root, rootOf(w))))
+      return refuse('overlap', ADD_WORKSPACE_REFUSALS.overlap)
+
+    const workspace: Workspace = {
+      id: randomUUID(),
+      name: (typeof input.name === 'string' && input.name.trim()) || workspaceNameFromRoot(root),
+      rootDir: root,
+      profileFile,
+      createdAt: Date.now(),
+      ...(key !== undefined && { key })
+    }
+    this.cache = { ...state, workspaces: [...state.workspaces, workspace] }
+    this.revision += 1
+    this.persist()
+    return { ok: true, created: true, workspace, changed: true }
   }
 
   /** Replace ONE partition of the pins — the blueprints stamped with

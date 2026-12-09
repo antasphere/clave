@@ -298,13 +298,15 @@ export function Onboarding(): React.JSX.Element | null {
         const folder =
           existing ?? (await window.electronAPI.onboardingCreateFolder(parent ?? state.home, name))
         const added = await addWorkspace(folder, null, name)
-        if (!added) {
-          setError(
-            'That folder is inside a workspace you already have, or holds one. Pick another.'
-          )
+        if (!added.ok) {
+          setError(added.message)
           return
         }
-        ws = { id: added.id, name: added.name, root: added.rootDir }
+        ws = {
+          id: added.workspace.id,
+          name: added.workspace.name,
+          root: added.workspace.rootDir
+        }
         setMade(ws)
       }
       if (useWorkspaceStore.getState().activeWorkspaceId !== ws.id) await setActiveWorkspace(ws.id)

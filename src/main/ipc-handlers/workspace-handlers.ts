@@ -27,6 +27,12 @@ export function registerWorkspaceHandlers(): void {
     settings.workspaces.updateRegistry(workspaces as never, originOf(event.sender))
   )
 
+  // The add itself (PRDCT-5822): the source checks the folder, trusts it and
+  // mints the id; the window folds the state the answer carries.
+  ipcMain.handle('workspace:add', (event, input: unknown) =>
+    settings.workspaces.add(input as never, originOf(event.sender))
+  )
+
   ipcMain.handle('workspace:update-pins', (event, scope: unknown, pins: unknown) =>
     settings.workspaces.updatePins(scope as never, pins as never, originOf(event.sender))
   )

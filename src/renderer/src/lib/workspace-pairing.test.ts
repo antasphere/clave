@@ -145,3 +145,115 @@ describe('proposePairings (PRDCT-4151)', () => {
     ).toEqual([])
   })
 })
+
+describe('proposePairings on a workspace key (PRDCT-5822)', () => {
+  const keyed = (w: Workspace, key: string): Workspace => ({ ...w, key })
+  const noRemote = (): null => null
+
+  it('pairs a server workspace and a Mac workspace of one key, with no git remote at all', () => {
+    expect(
+      proposePairings({
+        localWorkspaces: [ws('mac-x', '/Users/me/x'), keyed(ws('mac-a', '/Users/me/a'), 'acme')],
+        serverWorkspaces: {
+          studio: [keyed(serverWs('studio', 'ws-1', '/srv/somewhere-else'), 'acme')]
+        },
+        servers: {},
+        connected: () => true,
+        remoteOf: noRemote
+      })
+    ).toEqual([
+      {
+        serverId: 'studio',
+        serverWorkspaceId: resourceKey('workspace', 'studio', 'ws-1'),
+        localWorkspaceId: 'mac-a',
+        key: 'acme'
+      }
+    ])
+  })
+
+  it('never pairs on different keys, nor a key on one side only, without a remote', () => {
+    expect(
+      proposePairings({
+        localWorkspaces: [keyed(ws('mac-a', '/Users/me/a'), 'acme'), ws('mac-b', '/Users/me/b')],
+        serverWorkspaces: {
+          studio: [
+            keyed(serverWs('studio', 'ws-1', '/srv/one'), 'project-a'),
+            keyed(serverWs('studio', 'ws-2', '/srv/two'), 'project-b')
+          ]
+        },
+        servers: {},
+        connected: () => true,
+        remoteOf: noRemote
+      })
+    ).toEqual([])
+  })
+
+  it('a key beats a remote: the keyed Mac workspace is proposed though another shares the remote', () => {
+    // mac-a has the server root's remote; mac-k has its key, and no remote.
+    const proposals = proposePairings({
+      localWorkspaces: [
+        ws('mac-a', '/Users/me/.antasphere'),
+        keyed(ws('mac-k', '/Users/me/k'), 'acme')
+      ],
+      serverWorkspaces: {
+        studio: [keyed(serverWs('studio', 'ws-1', '/home/me/.antasphere'), 'acme')]
+      },
+      servers: {},
+      connected: () => true,
+      remoteOf: (key: string) => remotes[key]
+    })
+    expect(proposals).toEqual([
+      {
+        serverId: 'studio',
+        serverWorkspaceId: resourceKey('workspace', 'studio', 'ws-1'),
+        localWorkspaceId: 'mac-k',
+        key: 'acme'
+      }
+    ])
+  })
+
+  it('a Mac workspace taken by a key pair is not proposed again on a remote', () => {
+    const proposals = proposePairings({
+      localWorkspaces: [keyed(ws('mac-a', '/Users/me/.antasphere'), 'acme')],
+      serverWorkspaces: {
+        studio: [
+          // Listed first, same remote, no key: it would have taken mac-a.
+          serverWs('studio', 'ws-0', '/home/me/.antasphere'),
+          keyed(serverWs('studio', 'ws-1', '/srv/acme'), 'acme')
+        ]
+      },
+      servers: {},
+      connected: () => true,
+      remoteOf: (key: string) => remotes[key]
+    })
+    expect(proposals.map((p) => [p.serverWorkspaceId, p.localWorkspaceId])).toEqual([
+      [resourceKey('workspace', 'studio', 'ws-1'), 'mac-a']
+    ])
+  })
+
+  it('keeps the declined, the paired, the taken and the switched-off rules for a key pair', () => {
+    const local = keyed(ws('mac-a', '/Users/me/a'), 'acme')
+    const base = {
+      localWorkspaces: [local],
+      serverWorkspaces: { studio: [keyed(serverWs('studio', 'ws-1', '/srv/acme'), 'acme')] },
+      connected: () => true,
+      remoteOf: noRemote
+    }
+    const entry = { color: '#5e6ad2', pairs: {}, declined: [] as string[] }
+    expect(
+      proposePairings({ ...base, servers: { studio: { ...entry, declined: ['ws-1'] } } })
+    ).toEqual([])
+    expect(
+      proposePairings({ ...base, servers: { studio: { ...entry, pairs: { 'ws-1': 'mac-a' } } } })
+    ).toEqual([])
+    // The Mac workspace is already paired with another workspace of that server.
+    expect(
+      proposePairings({ ...base, servers: { studio: { ...entry, pairs: { 'ws-9': 'mac-a' } } } })
+    ).toEqual([])
+    expect(proposePairings({ ...base, servers: { studio: { ...entry, combine: false } } })).toEqual(
+      []
+    )
+    expect(proposePairings({ ...base, servers: {}, connected: () => false })).toEqual([])
+    expect(proposePairings({ ...base, servers: {} })).toHaveLength(1)
+  })
+})

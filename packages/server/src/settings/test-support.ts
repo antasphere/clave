@@ -572,6 +572,56 @@ export class FakeSettingsSource implements SettingsSourceService {
         instance: this.state.instance
       }
     },
+    add: (input, origin) => {
+      this.record('workspaces.add', input, origin)
+      if (!input.rootDir.startsWith('/'))
+        return {
+          ok: false as const,
+          reason: 'not-absolute' as const,
+          message: 'Choose an absolute folder.'
+        }
+      const existing = this.state.workspaces.find((w) => w.rootDir === input.rootDir)
+      if (existing)
+        return {
+          ok: true as const,
+          created: false,
+          workspace: existing,
+          workspaces: this.state.workspaces,
+          pins: this.state.pins,
+          revision: this.state.revision,
+          instance: this.state.instance
+        }
+      const workspace: Workspace = {
+        id: `ws-${this.state.workspaces.length + 1}`,
+        name: input.name ?? input.rootDir,
+        rootDir: input.rootDir,
+        profileFile: input.profileFile ?? null,
+        createdAt: 1,
+        ...(input.key !== undefined && { key: input.key })
+      }
+      this.state = {
+        ...this.state,
+        workspaces: [...this.state.workspaces, workspace],
+        revision: this.state.revision + 1
+      }
+      this.emit({
+        _tag: 'workspaces.state_changed',
+        workspaces: this.state.workspaces,
+        pins: this.state.pins,
+        origin: origin ?? null,
+        revision: this.state.revision,
+        instance: this.state.instance
+      })
+      return {
+        ok: true as const,
+        created: true,
+        workspace,
+        workspaces: this.state.workspaces,
+        pins: this.state.pins,
+        revision: this.state.revision,
+        instance: this.state.instance
+      }
+    },
     updatePins: (scope, pins, origin) => {
       this.record('workspaces.updatePins', scope, [...pins], origin)
       if (scope === 'bad') return { ok: false as const, reason: 'invalid-key' as const }

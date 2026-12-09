@@ -100,6 +100,7 @@ import { installRoutinesIpc, shellRoutines } from './routines/shell-routines'
 import { waitForMcpRuntime } from './mcp/mcp-runtime'
 // Lane C of the harness wave (PRDCT-4496): the stored connections reach the spawn
 import { wireProviderConnections } from './provider-injection-wiring'
+import { installCliLauncher, launcherSupported } from './cli-launcher'
 
 // The server to attach to, if any: ONE decision for the whole shell, taken
 // off the environment and the command line in `server-launch.ts` (the
@@ -677,6 +678,28 @@ function openPersistedWindows(): void {
   for (const entry of persisted) createWindow(entry)
 }
 
+/**
+ * The `clave` command on the PATH (PRDCT-5824, `cli-launcher.ts`): a packaged
+ * app writes `~/.local/bin/clave`, pointing at its own binary and bundled
+ * script, at each start. Never in dev (the binary is a checkout's Electron)
+ * nor under the test harness (its home is the person's). A failure only logs.
+ */
+function writeCliLauncher(): void {
+  if (!app.isPackaged || TEST_NO_ACTIVATE) return
+  if (!launcherSupported(process.platform, process.env)) return
+  try {
+    const { target, outcome } = installCliLauncher({
+      home: app.getPath('home'),
+      execPath: process.execPath,
+      resourcesPath: process.resourcesPath
+    })
+    if (outcome === 'foreign')
+      console.warn(`[cli-launcher] ${target} is not Clave's launcher: left as it is`)
+  } catch (err) {
+    console.error('[cli-launcher] could not write the clave launcher:', err)
+  }
+}
+
 app.whenReady().then(() => {
   // First, before any manager writes its file: whether this is a first
   // install is read from what the data directory holds (preferences-manager.ts),
@@ -742,6 +765,7 @@ app.whenReady().then(() => {
   serverBoot = bootServer().finally(() => markClaveServerBootSettled())
   sweepSessionMcpConfigs()
   cleanupDroppedFiles()
+  writeCliLauncher()
   initNotificationManager()
   applyPersistedIcon()
   openPersistedWindows()

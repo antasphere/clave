@@ -9,13 +9,15 @@ import { setCombinedWorkspaces } from './session-store'
 import { ownerOf } from '../lib/fleet-identity'
 
 /** A pairing Clave proposes and the person confirms once: a server workspace
- *  (its remote key) and the Mac workspace that is the same tree, both clones
- *  of `remote`. */
+ *  (its remote key) and the Mac workspace that is the same tree, matched on
+ *  an equal workspace `key` (PRDCT-5822) or an equal git `remote`; the one
+ *  that matched is the one present. */
 export interface PairingProposal {
   serverId: string
   serverWorkspaceId: string
   localWorkspaceId: string
-  remote: string
+  remote?: string
+  key?: string
 }
 
 interface PairingState {

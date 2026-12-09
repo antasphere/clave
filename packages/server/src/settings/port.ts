@@ -59,6 +59,14 @@ export type WorkspaceState = typeof Settings.WorkspaceStateView.Type
 export type WorkspaceStamp = typeof Settings.WorkspaceStamp.Type
 export type RegistryWriteResult = typeof Settings.UpdateWorkspaceRegistry.success.Type
 export type PinsWriteResult = typeof Settings.UpdateWorkspacePins.success.Type
+export type AddWorkspaceResult = typeof Settings.AddWorkspace.success.Type
+/** What an add asks for (PRDCT-5822): the payload without its origin. */
+export interface AddWorkspaceInput {
+  readonly rootDir: string
+  readonly key?: string
+  readonly name?: string
+  readonly profileFile?: string | null
+}
 export type AntasphereAccountStatus = typeof Settings.AntasphereAccountStatusView.Type
 export type AntasphereSignInResult = typeof Settings.SignInWithAntasphere.success.Type
 export type AntasphereHandoff = typeof Settings.AntasphereHandoffView.Type
@@ -210,6 +218,13 @@ export interface SettingsSourceService {
       origin: string | undefined,
       base?: WorkspaceStamp
     ) => Awaitable<RegistryWriteResult>
+    /** Add a workspace on this host's disk (PRDCT-5822): the source checks
+     *  the folder, grants its trust and mints the id; a refusal is an answer
+     *  with one plain sentence, never a throw. */
+    readonly add: (
+      input: AddWorkspaceInput,
+      origin: string | undefined
+    ) => Awaitable<AddWorkspaceResult>
     readonly updatePins: (
       scope: string | null,
       pins: ReadonlyArray<unknown>,
@@ -361,6 +376,7 @@ function noneSource(): SettingsSourceService {
     workspaces: {
       load: refuse('workspaces'),
       updateRegistry: refuse('workspaces'),
+      add: refuse('workspaces'),
       updatePins: refuse('workspaces'),
       setLastActive: refuse('workspaces')
     },

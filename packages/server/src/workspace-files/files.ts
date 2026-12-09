@@ -536,6 +536,19 @@ const DEFAULT_EXCLUDE = ['node_modules', '.git', 'references', 'build', 'dist', 
 // of crawling every source tree.
 const DEFAULT_MAX_DEPTH = 6
 
+/** The top-level string `key` of a `.clave` file on disk, or null when the
+ *  file is absent, unreadable, not JSON, or carries no string key. */
+function existingKey(file: string): string | null {
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf-8')) as unknown
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) return null
+    const key = (data as { key?: unknown }).key
+    return typeof key === 'string' ? key : null
+  } catch {
+    return null
+  }
+}
+
 export class WorkspaceFiles {
   private trustedHashes: Set<string> | null = null
   private trustedRoots: string[] | null = null
@@ -716,10 +729,14 @@ export class WorkspaceFiles {
    *  person is not asked to review their own file on the next open. */
   write(absolutePath: string, pinned: ClaveFileWriteData, rootDir?: string): void {
     const dir = rootDir || path.dirname(absolutePath)
+    // The workspace key the file carries (PRDCT-5822) is a registry hint the
+    // app never edits: kept as it is, read off the file before it is replaced.
+    const key = existingKey(absolutePath)
+    const head = { $schema: 'clave/1.0', ...(key !== null && { key }) }
     const output: object = pinned.groups
-      ? { $schema: 'clave/1.0', groups: pinned.groups.map((g) => serializeGroup(g, dir)) }
+      ? { ...head, groups: pinned.groups.map((g) => serializeGroup(g, dir)) }
       : {
-          $schema: 'clave/1.0',
+          ...head,
           ...serializeGroup(
             {
               name: pinned.name || '',

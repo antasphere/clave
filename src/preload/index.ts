@@ -62,6 +62,12 @@ import type {
 import { createMethodRouter, type Endpoint } from '@clave/client/router'
 import { dualListener, workspaceStatePick, type WorkspaceStateFold } from './dual-listener'
 import { createReviewRelay, createWatchLedger } from './workspace-files-relay'
+import {
+  addWorkspaceOnOlderServer,
+  isWorkspaceAddMissing,
+  type AddWorkspaceInput,
+  type AddWorkspaceResult
+} from './workspace-add'
 import { createViewRequestTracker } from './view-request-tracker'
 import {
   IPC_SERVER_ENDPOINT,
@@ -2605,6 +2611,20 @@ const electronAPI = {
         workspaces as Workspace[],
         (await windowKey()) ?? undefined
       )
+  }),
+  // The server adds the workspace itself (PRDCT-5822); a server released
+  // before the command is asked the older way (`addWorkspaceOnOlderServer`).
+  workspaceAdd: viaServer<[AddWorkspaceInput], AddWorkspaceResult>({
+    ipc: (input) => ipcRenderer.invoke('workspace:add', input),
+    server: async ({ api }, input) => {
+      const origin = (await windowKey()) ?? undefined
+      try {
+        return await api.settings.workspaces.add(input, origin)
+      } catch (error) {
+        if (!isWorkspaceAddMissing(error)) throw error
+        return addWorkspaceOnOlderServer(api, input, origin)
+      }
+    }
   }),
   workspaceUpdatePins: viaServer<[string | null | 'all', unknown[]], PinsWriteResult>({
     ipc: (scope, pins) => ipcRenderer.invoke('workspace:update-pins', scope, pins),

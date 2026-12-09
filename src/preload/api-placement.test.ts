@@ -76,7 +76,8 @@ const UNREADABLE_TAKES_PLACE = new Set([
   'windowMoveGroup',
   'pluginsInvokeAction',
   'pluginsPreviewAction',
-  'sidebarLayoutSave'
+  'sidebarLayoutSave',
+  'workspaceAdd'
 ])
 const UNREADABLE_NO_PLACE = new Set([
   'pluginsList',

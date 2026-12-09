@@ -69,6 +69,25 @@ beforeAll(() => {
       instance: 'main'
     }),
     workspaceUpdatePins: async () => ({ ok: true, workspaces: [LOCAL], pins: [] }),
+    // The server adds a Mac workspace itself (PRDCT-5822).
+    workspaceAdd: async (input: { rootDir: string }) => {
+      const workspace: Workspace = {
+        id: 'added-local',
+        name: 'Added',
+        rootDir: input.rootDir,
+        profileFile: null,
+        createdAt: 5
+      }
+      return {
+        ok: true,
+        created: true,
+        workspace,
+        workspaces: [...localAtBoot, workspace],
+        pins: [],
+        revision: 1,
+        instance: 'main'
+      }
+    },
     workspaceUpdateRegistry: async (list: unknown) => {
       registryWrites.push(list)
       return { ok: true, workspaces: list, pins: [] }
@@ -331,7 +350,8 @@ describe('the first Mac workspace beside server workspaces', () => {
     shownAtBoot = null
     await actions.bootWorkspaces()
     const sessions = await seed()
-    const added = await actions.addWorkspace('/w', null)
+    const outcome = await actions.addWorkspace('/w', null)
+    const added = outcome.ok ? outcome.workspace : null
     const state = sessions.useSessionStore.getState()
     expect(state.sessions.find((x) => x.id === 'local-tab')?.workspaceId).toBe(added!.id)
     expect(state.sessions.find((x) => x.id === remoteTab.id)?.workspaceId).toBeUndefined()
@@ -345,7 +365,8 @@ describe('the first Mac workspace beside server workspaces', () => {
     await actions.bootWorkspaces()
     heardWorkspaces!({ serverId: 'srv', workspaces: [serverWs('srv', 'repo')] })
     const sessions = await seed()
-    const added = await actions.addWorkspace('/w', null)
+    const outcome = await actions.addWorkspace('/w', null)
+    const added = outcome.ok ? outcome.workspace : null
     expect(store.useWorkspaceStore.getState().activeWorkspaceId).toBe(shownAtBoot)
     expect(store.useWorkspaceStore.getState().workspaces.map((w) => w.id)).toEqual([added!.id])
     const state = sessions.useSessionStore.getState()
@@ -365,6 +386,22 @@ describe('what a failed add or removal of a server workspace says', () => {
     )
     expect(actions.serverWorkspaceError('gone', 'VPS', 'remove')).toBe(
       'VPS could not remove the workspace. Check that it is connected, then try again.'
+    )
+  })
+
+  it('passes the server’s own add sentences through, the key ones included (PRDCT-5822)', () => {
+    for (const sentence of [
+      'Choose an absolute folder.',
+      'That path is not a folder.',
+      'Choose a project folder, not the root of the disk.',
+      'The key acme already names the workspace at /srv/acme.',
+      'That folder is already a workspace with the key acme, not project-a.',
+      'The profile file carries the key acme, not project-a.'
+    ])
+      expect(actions.serverWorkspaceError(new Error(sentence), 'VPS', 'add')).toBe(sentence)
+    // A sentence that only looks like one is worded plainly.
+    expect(actions.serverWorkspaceError(new Error('The key is wrong'), 'VPS', 'add')).toBe(
+      'VPS could not add the workspace. Check that it is connected, then try again.'
     )
   })
 })

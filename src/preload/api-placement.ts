@@ -393,6 +393,9 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   onServerPairingsChanged: local,
   workspaceLoad: local,
   workspaceUpdateRegistry: local,
+  workspaceAdd: localBecause(
+    "a folder of this window's own registry; a server's goes through fleetAddWorkspace"
+  ),
   workspaceUpdatePins: local,
   workspaceSetLastActive: local,
   onWorkspaceStateChanged: local,
