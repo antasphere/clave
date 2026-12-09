@@ -15,7 +15,7 @@ Every command takes `--json` (one JSON object on stdout, below) and `--data-dir 
 
 ## Where it lives
 
-- **On a Mac**, the app writes `~/.local/bin/clave` at each start (a packaged app only, never a development build). The file is a two-line launcher that runs the script bundled in the app on the app's own runtime, so the Mac needs no Node of its own; it follows the app when the app moves or updates. When `~/.local/bin` is not on your PATH, add it (`export PATH="$HOME/.local/bin:$PATH"` in `~/.zprofile`), or run the bundled script by its absolute path:
+- **On a Mac**, the app writes `~/.local/bin/clave` at each start (a packaged app only, never a development build). The file is a short shell launcher that runs the script bundled in the app on the app's own runtime, so the Mac needs no Node of its own; it follows the app when the app moves or updates. When `~/.local/bin` is not on your PATH, add it (`export PATH="$HOME/.local/bin:$PATH"` in `~/.zprofile`), or run the bundled script by its absolute path:
 
   ```sh
   ELECTRON_RUN_AS_NODE=1 /Applications/Clave.app/Contents/MacOS/Clave /Applications/Clave.app/Contents/Resources/cli/clave.mjs status
@@ -73,11 +73,18 @@ One object on one line of stdout; stderr may still carry the sentences above. `s
 - `status`: `{ "ok": true, "server", "version": string | null, "name": string | null }`
 - any refusal or usage error: `{ "ok": false, "error": "<the sentence>" }` on stdout, the same sentence on stderr, exit 1 or 2.
 
-For example:
+For example, on a Mac where the command found the daemon by searching:
 
 ```sh
 $ clave workspace add ~/work/acme --key acme --json
 {"ok":true,"server":{"kind":"daemon","dataDir":"/home/me/.local/share/clave-server","url":"http://127.0.0.1:43127"},"created":true,"workspace":{"id":"…","key":"acme","name":"Acme","rootDir":"/home/me/work/acme","profileFile":null}}
+```
+
+On a server installed by `install-server.sh`, its launcher sets `CLAVE_DATA_DIR`, so the command does not search and `kind` reads `"given"`:
+
+```sh
+$ clave workspace add ~/work/acme --key acme --json
+{"ok":true,"server":{"kind":"given","dataDir":"/home/me/.local/share/clave-server","url":"http://127.0.0.1:43127"},"created":true,"workspace":{"id":"…","key":"acme","name":"Acme","rootDir":"/home/me/work/acme","profileFile":null}}
 ```
 
 The script is `scripts/clave.mjs`: one Node file with no dependency, tested by `scripts/clave.test.mjs`.
