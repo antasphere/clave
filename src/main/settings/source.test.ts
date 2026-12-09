@@ -436,6 +436,118 @@ describe('the settings source over the real managers', () => {
     expect((await source.workspaces.load()).lastActiveWorkspaceId).toBeNull()
   })
 
+  // PRDCT-5822: the server adds a workspace itself.
+  it('adds a workspace, trusts its root and tells every window; an answer with no change tells nobody', async () => {
+    const trusted: string[] = []
+    const source = settingsSourceFromManagers({
+      ...managers,
+      trustRoot: (root) => void trusted.push(root)
+    })
+    const events: SettingsEvent[] = []
+    source.subscribe((event) => events.push(event))
+    const root = fs.realpathSync(tempDataDir('clave-source-add-'))
+    try {
+      const added = await source.workspaces.add({ rootDir: root, key: 'acme' }, undefined)
+      expect(added).toMatchObject({
+        ok: true,
+        created: true,
+        workspace: { rootDir: root, key: 'acme' },
+        pins: [],
+        revision: 1
+      })
+      const ws = (added as { workspace: Workspace }).workspace
+      expect((added as unknown as { workspaces: Workspace[] }).workspaces).toEqual([ws])
+      expect(trusted).toEqual([root])
+      // An add from a script names no window: every window hears it.
+      expect(events).toEqual([
+        {
+          _tag: 'workspaces.state_changed',
+          workspaces: [ws],
+          pins: [],
+          origin: null,
+          revision: 1,
+          instance: expect.any(String)
+        }
+      ])
+
+      // The same root again: answered, nothing written, nothing told, nothing trusted again.
+      expect(await source.workspaces.add({ rootDir: root }, 'w1')).toMatchObject({
+        ok: true,
+        created: false,
+        workspace: ws,
+        workspaces: [ws],
+        revision: 1
+      })
+      expect(events).toHaveLength(1)
+      expect(trusted).toEqual([root])
+
+      // A refusal is an answer, never a throw, and changes nothing.
+      expect(await source.workspaces.add({ rootDir: 'relative' }, 'w1')).toEqual({
+        ok: false,
+        reason: 'not-absolute',
+        message: 'Choose an absolute folder.'
+      })
+      // What a renderer sends over IPC is checked: a key that is not a string is a bad key.
+      expect(
+        await source.workspaces.add({ rootDir: root, key: 7 as unknown as string }, 'w1')
+      ).toMatchObject({ ok: false, reason: 'invalid-key' })
+      expect(events).toHaveLength(1)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('names the window that added, and adds with no trust store at all', async () => {
+    const source = settingsSourceFromManagers(managers)
+    const events: SettingsEvent[] = []
+    source.subscribe((event) => events.push(event))
+    const root = fs.realpathSync(tempDataDir('clave-source-add-'))
+    try {
+      expect(await source.workspaces.add({ rootDir: root }, 'w1')).toMatchObject({
+        ok: true,
+        created: true
+      })
+      expect(events[0]).toMatchObject({ _tag: 'workspaces.state_changed', origin: 'w1' })
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a registry where two workspaces carry one key, and keeps the key it writes (PRDCT-5822)', async () => {
+    const source = settingsSourceFromManagers(managers)
+    const ws = (id: string, key?: string): Workspace => ({
+      id,
+      name: id,
+      rootDir: `/srv/${id}`,
+      profileFile: null,
+      createdAt: 1,
+      ...(key !== undefined && { key })
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(
+      await source.workspaces.updateRegistry([ws('one', 'acme'), ws('two', 'acme')], undefined)
+    ).toEqual({ ok: false, reason: 'invalid' })
+    expect(await source.workspaces.updateRegistry([ws('one', 'bad key')], undefined)).toEqual({
+      ok: false,
+      reason: 'invalid'
+    })
+    error.mockRestore()
+    expect((await source.workspaces.load()).workspaces).toEqual([])
+    const written = await source.workspaces.updateRegistry(
+      [ws('one', 'acme'), ws('two', 'project-a'), ws('three')],
+      undefined
+    )
+    expect(written).toMatchObject({ ok: true })
+    expect((await source.workspaces.load()).workspaces.map((w) => w.key)).toEqual([
+      'acme',
+      'project-a',
+      undefined
+    ])
+    // Written to the state file, read back by a fresh manager.
+    const fresh = new WorkspaceManager(electronTestPorts(dir))
+    expect(fresh.getWorkspaces().map((w) => w.key)).toEqual(['acme', 'project-a', undefined])
+  })
+
   it('refuses a registry write made against a stamp that has moved on (#241)', async () => {
     const source = settingsSourceFromManagers(managers)
     const ws = (id: string): Workspace => ({

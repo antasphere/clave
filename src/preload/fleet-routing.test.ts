@@ -43,7 +43,10 @@ const mocks = vi.hoisted(() => ({
   /** The push status listeners each owner's backing holds, so a test can reopen. */
   pushStatusListeners: new Map<string, Set<(state: string, detail: unknown) => void>>(),
   /** A third owner, listed only when a test asks for it. */
-  withC: false
+  withC: false,
+  /** The servers released before the add command (PRDCT-5822): their router
+   *  answers `/workspaces/add` with its 404, the client's tagged error. */
+  addMissing: new Set<string>()
 }))
 vi.mock('electron', () => ({
   contextBridge: {
@@ -171,6 +174,62 @@ vi.mock('@clave/client/node', () => ({
                 instance: owner
               }
             },
+            // The server's add (PRDCT-5822), its rule in small: the folder
+            // checked, the same root answered, an overlap or a taken key refused.
+            add: async (input: { rootDir: string; key?: string; name?: string }) => {
+              mocks.calls.push({ owner, method: 'add', args: [input] })
+              if (mocks.addMissing.has(owner))
+                throw Object.assign(new Error('needs an update'), { _tag: 'WorkspaceAddMissing' })
+              const list = mocks.registries.get(owner) ?? []
+              const revision = mocks.revisions.get(owner) ?? 0
+              const answer = (
+                created: boolean,
+                workspace: Record<string, unknown>
+              ): Record<string, unknown> => ({
+                ok: true,
+                created,
+                workspace,
+                workspaces: mocks.registries.get(owner) ?? [],
+                pins: [],
+                revision: mocks.revisions.get(owner) ?? 0,
+                instance: owner
+              })
+              const refused = (reason: string, message: string): Record<string, unknown> => ({
+                ok: false,
+                reason,
+                message
+              })
+              const root = input.rootDir
+              if (root.endsWith('.txt'))
+                return refused('not-a-folder', 'That path is not a folder.')
+              const same = list.find((w) => w.rootDir === root)
+              if (same) return answer(false, same)
+              const holder = input.key && list.find((w) => w.key === input.key)
+              if (holder)
+                return refused(
+                  'key-taken',
+                  `The key ${input.key} already names the workspace at ${String(holder.rootDir)}.`
+                )
+              const inside = (a: string, b: string): boolean => b === a || b.startsWith(`${a}/`)
+              if (
+                list.some((w) => inside(String(w.rootDir), root) || inside(root, String(w.rootDir)))
+              )
+                return refused(
+                  'overlap',
+                  'That folder overlaps a workspace already on this server.'
+                )
+              const workspace = {
+                id: `added-${list.length}`,
+                name: input.name ?? 'Added',
+                rootDir: root,
+                profileFile: null,
+                createdAt: 4,
+                ...(input.key !== undefined && { key: input.key })
+              }
+              mocks.registries.set(owner, [...list, workspace])
+              mocks.revisions.set(owner, revision + 1)
+              return answer(true, workspace)
+            },
             updateRegistry: async (
               workspaces: Array<Record<string, unknown>>,
               _origin?: string,
@@ -187,6 +246,11 @@ vi.mock('@clave/client/node', () => ({
               mocks.revisions.set(owner, revision + 1)
               return { ok: true, workspaces, pins: [], revision: revision + 1, instance: owner }
             }
+          }
+        },
+        workspaceFiles: {
+          trustRoot: async (root: string) => {
+            mocks.calls.push({ owner, method: 'trustRoot', args: [root] })
           }
         },
         files: {
@@ -342,6 +406,7 @@ beforeEach(async () => {
   mocks.pushListeners.clear()
   mocks.pushStatusListeners.clear()
   mocks.withC = false
+  mocks.addMissing.clear()
   mocks.holdBatch = null
   mocks.holdWatchA = null
   mocks.holdWatchB = null
@@ -734,53 +799,131 @@ describe('server workspaces', () => {
     expect(heard).toEqual([])
   })
 
-  it('adds a folder checked on its own server and writes only that registry', async () => {
+  it('asks its own server to add a folder, and writes no registry itself (PRDCT-5822)', async () => {
     const heard: Array<{ serverId: string; workspaces: Array<{ id: string }> }> = []
     api.onFleetWorkspaces((update) => heard.push(update))
     const added = await api.fleetAddWorkspace('a', { rootDir: '/srv/other/' })
-    expect(added).toMatchObject({ name: 'Other', rootDir: '/srv/other', profileFile: null })
-    expect(added.id.startsWith(resourceKey('workspace', 'a', 'x').slice(0, -1))).toBe(true)
-    expect(mocks.calls.filter((c) => c.method === 'stat')).toEqual([
-      { owner: 'a', method: 'stat', args: [{ root: '/', path: '/srv/other' }] }
+    expect(added).toMatchObject({ name: 'Added', rootDir: '/srv/other', profileFile: null })
+    expect(added.id).toBe(resourceKey('workspace', 'a', 'added-1'))
+    expect(mocks.calls.filter((c) => c.method === 'add')).toEqual([
+      { owner: 'a', method: 'add', args: [{ rootDir: '/srv/other' }] }
     ])
-    const writes = mocks.calls.filter((c) => c.method === 'update-registry')
-    expect(writes.map((w) => w.owner)).toEqual(['a'])
-    const written = writes[0].args[0] as Array<{ id: string; rootDir: string }>
-    expect(written.map((w) => w.rootDir)).toEqual(['/srv/repo', '/srv/other'])
-    expect(written.every((w) => !w.id.startsWith('clave-owner:'))).toBe(true)
-    // The write's answer is not published; the change it made comes as a push.
+    expect(mocks.calls.filter((c) => c.method === 'update-registry')).toEqual([])
+    expect(mocks.registries.get('b')).toHaveLength(1)
+    // The answer is not published; the change it made comes as a push.
     expect(heard).toEqual([])
   })
 
-  it('refuses a file, a relative path and a folder overlapping a server workspace', async () => {
+  it('carries a key to the server and back on the workspace (PRDCT-5822)', async () => {
+    const added = await api.fleetAddWorkspace('a', { rootDir: '/srv/acme', key: 'acme' })
+    expect(added).toMatchObject({ rootDir: '/srv/acme', key: 'acme' })
+    expect(mocks.calls.filter((c) => c.method === 'add').at(-1)?.args).toEqual([
+      { rootDir: '/srv/acme', key: 'acme' }
+    ])
+    // The key names one workspace: another root asked with it is refused, in the server's words.
+    await expect(
+      api.fleetAddWorkspace('a', { rootDir: '/srv/project-a', key: 'acme' })
+    ).rejects.toThrow('The key acme already names the workspace at /srv/acme.')
+    // And the server's list keeps the key on the workspace it relays.
+    const heard: Array<{ workspaces: Array<{ key?: string }> }> = []
+    api.onFleetWorkspaces((update) => heard.push(update))
+    mocks.events.get('a')!({
+      event: {
+        _tag: 'workspaces.state_changed',
+        workspaces: [
+          { id: 'k', name: 'K', rootDir: '/k', profileFile: null, createdAt: 3, key: 'acme' }
+        ],
+        pins: [],
+        origin: null,
+        revision: 9,
+        instance: 'a'
+      }
+    })
+    expect(heard.at(-1)?.workspaces[0].key).toBe('acme')
+  })
+
+  it('answers the same root as the workspace it already is', async () => {
+    const added = await api.fleetAddWorkspace('a', { rootDir: '/srv/repo' })
+    expect(added.id).toBe(resourceKey('workspace', 'a', 'ws-a'))
+    expect(mocks.registries.get('a')).toHaveLength(1)
+  })
+
+  it('throws the server’s refusal of a file and an overlap, and refuses a relative path itself', async () => {
     await expect(api.fleetAddWorkspace('a', { rootDir: '/srv/notes.txt' })).rejects.toThrow(
-      'not a folder'
+      'That path is not a folder.'
     )
-    await expect(api.fleetAddWorkspace('a', { rootDir: 'srv/x' })).rejects.toThrow('absolute')
+    await expect(api.fleetAddWorkspace('a', { rootDir: 'srv/x' })).rejects.toThrow(
+      'Choose an absolute folder on the server.'
+    )
     await expect(api.fleetAddWorkspace('a', { rootDir: '/srv/repo/sub' })).rejects.toThrow(
-      'overlaps'
+      'That folder overlaps a workspace already on this server.'
     )
     await expect(api.fleetAddWorkspace('a', { rootDir: '/srv' })).rejects.toThrow('overlaps')
-    // Round 7 (B7-F2): another spelling of the same folder overlaps it.
-    await expect(api.fleetAddWorkspace('a', { rootDir: '/srv/./repo' })).rejects.toThrow('overlaps')
-    await expect(api.fleetAddWorkspace('a', { rootDir: '/srv//x/../repo/' })).rejects.toThrow(
-      'overlaps'
+    // Round 7 (B7-F2): another spelling of the same folder is that folder.
+    expect((await api.fleetAddWorkspace('a', { rootDir: '/srv//x/../repo/' })).id).toBe(
+      resourceKey('workspace', 'a', 'ws-a')
     )
+    expect(mocks.calls.filter((c) => c.method === 'add').map((c) => c.owner)).not.toContain('b')
     expect(mocks.calls.filter((c) => c.method === 'update-registry')).toEqual([])
   })
 
-  it('stores and checks a folder in one spelling', async () => {
-    mocks.registries.set('a', [
-      { id: 'odd', name: 'Odd', rootDir: '/srv/./old/', profileFile: null, createdAt: 1 }
-    ])
-    await expect(api.fleetAddWorkspace('a', { rootDir: '/srv/old/sub' })).rejects.toThrow(
-      'overlaps'
-    )
+  it('sends a folder in one spelling', async () => {
     const added = await api.fleetAddWorkspace('a', { rootDir: '/srv//x/./y/../z/' })
     expect(added.rootDir).toBe('/srv/x/z')
-    expect(mocks.calls.filter((c) => c.method === 'stat').at(-1)?.args).toEqual([
-      { root: '/', path: '/srv/x/z' }
+    expect(mocks.calls.filter((c) => c.method === 'add').at(-1)?.args).toEqual([
+      { rootDir: '/srv/x/z' }
     ])
+  })
+
+  describe('a server released before the add command', () => {
+    beforeEach(() => {
+      mocks.addMissing.add('a')
+    })
+
+    it('is asked the older way: checked on its disk, written against its stamp, trusted', async () => {
+      const added = await api.fleetAddWorkspace('a', { rootDir: '/srv/other/' })
+      expect(added).toMatchObject({ name: 'Other', rootDir: '/srv/other', profileFile: null })
+      expect(mocks.calls.filter((c) => c.method === 'stat')).toEqual([
+        { owner: 'a', method: 'stat', args: [{ root: '/', path: '/srv/other' }] }
+      ])
+      const writes = mocks.calls.filter((c) => c.method === 'update-registry')
+      expect(writes.map((w) => w.owner)).toEqual(['a'])
+      const written = writes[0].args[0] as Array<{ id: string; rootDir: string }>
+      expect(written.map((w) => w.rootDir)).toEqual(['/srv/repo', '/srv/other'])
+      expect(written.every((w) => !w.id.startsWith('clave-owner:'))).toBe(true)
+      expect(mocks.calls.filter((c) => c.method === 'trustRoot')).toEqual([
+        { owner: 'a', method: 'trustRoot', args: ['/srv/other'] }
+      ])
+    })
+
+    it('refuses a file and an overlap there too, writing nothing', async () => {
+      await expect(api.fleetAddWorkspace('a', { rootDir: '/srv/notes.txt' })).rejects.toThrow(
+        'That path is not a folder.'
+      )
+      await expect(api.fleetAddWorkspace('a', { rootDir: '/srv/repo/sub' })).rejects.toThrow(
+        'overlaps'
+      )
+      expect(mocks.calls.filter((c) => c.method === 'update-registry')).toEqual([])
+      expect(mocks.calls.filter((c) => c.method === 'trustRoot')).toEqual([])
+    })
+
+    it('keeps an addition another Mac made between this read and this write', async () => {
+      mocks.interleave = (owner) => {
+        // Mac B adds its own workspace on the same server meanwhile.
+        mocks.registries.set(owner, [
+          ...(mocks.registries.get(owner) ?? []),
+          { id: 'from-b', name: 'B', rootDir: '/srv/b', profileFile: null, createdAt: 9 }
+        ])
+        mocks.revisions.set(owner, (mocks.revisions.get(owner) ?? 0) + 1)
+      }
+      await api.fleetAddWorkspace('a', { rootDir: '/srv/mine' })
+      expect(mocks.registries.get('a')!.map((w) => w.rootDir)).toEqual([
+        '/srv/repo',
+        '/srv/b',
+        '/srv/mine'
+      ])
+      expect(mocks.calls.filter((c) => c.method === 'update-registry')).toHaveLength(2)
+    })
   })
 
   it('removes a workspace from its owner only', async () => {
@@ -817,24 +960,6 @@ describe('server workspaces', () => {
     await expect(
       api.fleetReorderWorkspaces('a', [resourceKey('workspace', 'b', 'ws-a')])
     ).rejects.toThrow('Not a workspace of this server')
-  })
-
-  it('keeps an addition another Mac made between this read and this write', async () => {
-    mocks.interleave = (owner) => {
-      // Mac B adds its own workspace on the same server meanwhile.
-      mocks.registries.set(owner, [
-        ...(mocks.registries.get(owner) ?? []),
-        { id: 'from-b', name: 'B', rootDir: '/srv/b', profileFile: null, createdAt: 9 }
-      ])
-      mocks.revisions.set(owner, (mocks.revisions.get(owner) ?? 0) + 1)
-    }
-    await api.fleetAddWorkspace('a', { rootDir: '/srv/mine' })
-    expect(mocks.registries.get('a')!.map((w) => w.rootDir)).toEqual([
-      '/srv/repo',
-      '/srv/b',
-      '/srv/mine'
-    ])
-    expect(mocks.calls.filter((c) => c.method === 'update-registry')).toHaveLength(2)
   })
 
   const push = (owner: string, rootDir: string, revision: number, instance: string): void =>

@@ -69,6 +69,25 @@ beforeAll(() => {
       instance: 'main'
     }),
     workspaceUpdatePins: async () => ({ ok: true, workspaces: [LOCAL], pins: [] }),
+    // The server adds a Mac workspace itself (PRDCT-5822).
+    workspaceAdd: async (input: { rootDir: string }) => {
+      const workspace: Workspace = {
+        id: 'added-local',
+        name: 'Added',
+        rootDir: input.rootDir,
+        profileFile: null,
+        createdAt: 5
+      }
+      return {
+        ok: true,
+        created: true,
+        workspace,
+        workspaces: [...localAtBoot, workspace],
+        pins: [],
+        revision: 1,
+        instance: 'main'
+      }
+    },
     workspaceUpdateRegistry: async (list: unknown) => {
       registryWrites.push(list)
       return { ok: true, workspaces: list, pins: [] }
@@ -365,6 +384,21 @@ describe('what a failed add or removal of a server workspace says', () => {
     )
     expect(actions.serverWorkspaceError('gone', 'VPS', 'remove')).toBe(
       'VPS could not remove the workspace. Check that it is connected, then try again.'
+    )
+  })
+
+  it('passes the server’s own add sentences through, the key ones included (PRDCT-5822)', () => {
+    for (const sentence of [
+      'Choose an absolute folder.',
+      'That path is not a folder.',
+      'The key acme already names the workspace at /srv/acme.',
+      'That folder is already a workspace with the key acme, not project-a.',
+      'The profile file carries the key acme, not project-a.'
+    ])
+      expect(actions.serverWorkspaceError(new Error(sentence), 'VPS', 'add')).toBe(sentence)
+    // A sentence that only looks like one is worded plainly.
+    expect(actions.serverWorkspaceError(new Error('The key is wrong'), 'VPS', 'add')).toBe(
+      'VPS could not add the workspace. Check that it is connected, then try again.'
     )
   })
 })

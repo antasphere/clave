@@ -463,6 +463,61 @@ describe('the settings events on the push channel', () => {
     expect(await first.silence()).toBe(true)
   })
 
+  it('adds a workspace over POST /workspaces/add, the key carried both ways, the change told (PRDCT-5822)', async () => {
+    const peer = await welcomed()
+    const added = await post('/workspaces/add', {
+      rootDir: '/srv/acme',
+      key: 'acme',
+      profileFile: null,
+      origin: 'w1'
+    })
+    expect(added.status).toBe(200)
+    const workspace = {
+      id: 'ws-1',
+      name: '/srv/acme',
+      rootDir: '/srv/acme',
+      profileFile: null,
+      createdAt: 1,
+      key: 'acme'
+    }
+    expect(await added.json()).toEqual({
+      ok: true,
+      created: true,
+      workspace,
+      workspaces: [workspace],
+      pins: [],
+      revision: 1,
+      instance: 'fake-settings'
+    })
+    expect(fake.calls.at(-1)).toEqual({
+      method: 'workspaces.add',
+      args: [{ rootDir: '/srv/acme', key: 'acme', profileFile: null }, 'w1']
+    })
+    expect(await peer.next()).toMatchObject({
+      _tag: 'event',
+      event: { _tag: 'workspaces.state_changed', origin: 'w1', workspaces: [workspace] }
+    })
+    // The registry the welcome tells carries the key.
+    expect(
+      ((await (await get('/workspaces')).json()) as { workspaces: unknown[] }).workspaces
+    ).toEqual([workspace])
+
+    const refused = await post('/workspaces/add', { rootDir: 'srv/acme' })
+    expect(refused.status).toBe(200)
+    expect(await refused.json()).toEqual({
+      ok: false,
+      reason: 'not-absolute',
+      message: 'Choose an absolute folder.'
+    })
+    expect(fake.calls.at(-1)).toEqual({
+      method: 'workspaces.add',
+      args: [{ rootDir: 'srv/acme' }, undefined]
+    })
+    expect(await peer.silence()).toBe(true)
+    // A payload without a root is the contract's to refuse.
+    expect((await post('/workspaces/add', { key: 'acme' })).status).toBe(400)
+  })
+
   it('republishes every source event, and nothing for a write that changed nothing', async () => {
     const peer = await welcomed()
     fake.emit({ _tag: 'accounts.claude_changed', accounts: [] })

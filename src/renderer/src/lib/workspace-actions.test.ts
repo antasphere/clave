@@ -761,16 +761,67 @@ describe('workspace changes keep file viewers reachable', () => {
       groups: [],
       fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
     })
-    window.electronAPI.trustWorkspaceRoot = vi.fn(async () => {})
     window.electronAPI.discoverClaveFiles = vi.fn(async () => [])
+    // The server adds it (PRDCT-5822) and answers the state it left.
+    const first = {
+      id: 'ws-first',
+      name: 'First',
+      rootDir: '/first',
+      profileFile: null,
+      createdAt: 1
+    }
+    window.electronAPI.workspaceAdd = vi.fn(async () => ({
+      ok: true as const,
+      created: true,
+      workspace: first,
+      workspaces: [first],
+      pins: [],
+      revision: 1,
+      instance: 'main'
+    }))
     const adding = actions.addWorkspace('/first', null)
     await tick()
-    const id = useWorkspaceStore.getState().activeWorkspaceId
-    expect(id).toBeTruthy()
-    const stamp = useSessionStore.getState().fileTabs[0].workspaceId
-    await landAll({ revision: 1, instance: 'main' })
-    await adding
-    expect(stamp).toBe(id)
+    await landAll({ revision: 2, instance: 'main' })
+    expect(await adding).toEqual(first)
+    expect(window.electronAPI.workspaceAdd).toHaveBeenCalledWith({
+      rootDir: '/first',
+      profileFile: null
+    })
+    expect(registry()).toEqual(['ws-first'])
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('ws-first')
+    expect(useSessionStore.getState().fileTabs[0].workspaceId).toBe('ws-first')
+    expect(switches).toContain('ws-first')
+    useSessionStore.setState({ fileTabs: [] })
+  })
+
+  it('changes nothing on a refused add, and answers null (PRDCT-5822)', async () => {
+    const { useSessionStore } = await import('../store/session-store')
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
+    useSessionStore.setState({
+      sessions: [],
+      groups: [],
+      fileTabs: [{ id: 'file-legacy', filePath: '/note.md', name: 'Note' }]
+    })
+    window.electronAPI.workspaceAdd = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'overlap' as const,
+      message: 'That folder overlaps a workspace already on this server.'
+    }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await actions.addWorkspace('/first/sub', null, undefined, 'acme')).toBeNull()
+    } finally {
+      warn.mockRestore()
+    }
+    expect(window.electronAPI.workspaceAdd).toHaveBeenCalledWith({
+      rootDir: '/first/sub',
+      profileFile: null,
+      key: 'acme'
+    })
+    expect(registry()).toEqual([])
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBeNull()
+    expect(useSessionStore.getState().fileTabs[0].workspaceId).toBeUndefined()
+    expect(writes).toHaveLength(0)
     useSessionStore.setState({ fileTabs: [] })
   })
   it.each([false, true])(
