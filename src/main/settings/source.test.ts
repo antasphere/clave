@@ -497,6 +497,28 @@ describe('the settings source over the real managers', () => {
     }
   })
 
+  it('answers and tells an add whose root the trust store failed to take', async () => {
+    const source = settingsSourceFromManagers({
+      ...managers,
+      trustRoot: () => Promise.reject(new Error('trust store unavailable'))
+    })
+    const events: SettingsEvent[] = []
+    source.subscribe((event) => events.push(event))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const root = fs.realpathSync(tempDataDir('clave-source-add-'))
+    try {
+      expect(await source.workspaces.add({ rootDir: root }, undefined)).toMatchObject({
+        ok: true,
+        created: true
+      })
+      expect(events).toHaveLength(1)
+      expect(error).toHaveBeenCalledOnce()
+    } finally {
+      error.mockRestore()
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('names the window that added, and adds with no trust store at all', async () => {
     const source = settingsSourceFromManagers(managers)
     const events: SettingsEvent[] = []

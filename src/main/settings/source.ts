@@ -584,7 +584,14 @@ export function settingsSourceFromManagers(m: SettingsManagers): SettingsSourceS
           ...(typeof raw.profileFile === 'string' && { profileFile: raw.profileFile })
         })
         if (!outcome.ok) return outcome
-        if (outcome.created && m.trustRoot) await m.trustRoot(outcome.workspace.rootDir)
+        // The registry is written: a trust store that fails is said, and the
+        // add still answers and is told (the person can trust the root by hand).
+        if (outcome.created && m.trustRoot)
+          await Promise.resolve()
+            .then(() => m.trustRoot?.(outcome.workspace.rootDir))
+            .catch((error: unknown) =>
+              console.error('[workspace] the added root could not be trusted:', error)
+            )
         const state = outcome.changed
           ? workspaceChanged(typeof origin === 'string' ? origin : undefined)
           : (({ workspaces, pins, revision, instance }) => ({
