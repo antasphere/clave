@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -734,5 +734,12 @@ describe('help', () => {
     expect(result.code).toBe(0)
     expect(result.stdout).toContain('account add <label>')
     expect(result.stdout).toContain('CLAVE_DATA_DIR')
+  })
+})
+
+describe('shipping', () => {
+  it('ships in the app as cli/clave.mjs, where the launcher looks for it', () => {
+    const yml = readFileSync(path.join(path.dirname(SCRIPT), '..', 'electron-builder.yml'), 'utf8')
+    expect(yml).toMatch(/^ {2}- from: scripts\/clave\.mjs\n {4}to: cli\/clave\.mjs$/m)
   })
 })
