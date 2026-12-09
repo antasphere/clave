@@ -7,10 +7,12 @@ import { setPairingProposals, usePairingStore, type PairingProposal } from '../s
 
 /**
  * Which server workspace is the same tree as which Mac workspace (PRDCT-4151),
- * from the git remote of each root: a server workspace whose root's `origin`
- * reads the same as a local root's, on a server that is connected and whose
- * switch was not turned off, with no pairing recorded and no decline on it.
- * Pure: the remotes are handed in, read before by `refreshPairingProposals`.
+ * on a server that is connected and whose switch was not turned off, with no
+ * pairing recorded and no decline on it: first a server workspace carrying
+ * the same key as a Mac workspace (PRDCT-5822, no remote needed), then one
+ * whose root's git `origin` reads the same as a local root's. Each Mac
+ * workspace pairs with one workspace per server. Pure: the remotes are
+ * handed in, read before by `refreshPairingProposals`.
  */
 export function proposePairings(input: {
   serverWorkspaces: Readonly<Record<string, readonly Workspace[]>>
@@ -29,9 +31,27 @@ export function proposePairings(input: {
     const pairing = input.servers[serverId]
     if (pairing?.combine === false || !input.connected(serverId)) continue
     const takenLocals = new Set(Object.values(pairing?.pairs ?? {}))
-    for (const ws of list) {
+    const open = list.filter((ws) => {
       const raw = parseResourceKey('workspace', ws.id).id
-      if (pairing && (raw in pairing.pairs || pairing.declined.includes(raw))) continue
+      return !(pairing && (raw in pairing.pairs || pairing.declined.includes(raw)))
+    })
+    // The keys first: a key names one tree wherever it is checked out.
+    const keyed = new Set<string>()
+    for (const ws of open) {
+      if (!ws.key) continue
+      const local = input.localWorkspaces.find((l) => l.key === ws.key && !takenLocals.has(l.id))
+      if (!local) continue
+      takenLocals.add(local.id)
+      keyed.add(ws.id)
+      proposals.push({
+        serverId,
+        serverWorkspaceId: ws.id,
+        localWorkspaceId: local.id,
+        key: ws.key
+      })
+    }
+    for (const ws of open) {
+      if (keyed.has(ws.id)) continue
       const remote = input.remoteOf(resourceKey('file', serverId, ws.rootDir))
       if (!remote) continue
       const local = locals.find((l) => l.remote === remote && !takenLocals.has(l.id))
@@ -81,11 +101,10 @@ export function refreshPairingProposals(): Promise<void> {
     return running
   }
   running = (async () => {
-    const api = window.electronAPI
-    if (!api?.gitRemoteUrl) return
     const { workspaces, serverWorkspaces } = useWorkspaceStore.getState()
     const statuses = useFleetStore.getState().statuses
     const connected = (id: string): boolean => statuses[id]?.state === 'connected'
+    // A root whose remote cannot be read has none; an equal key pairs without one.
     const keys: string[] = workspaces.map((w) => w.rootDir)
     for (const [serverId, list] of Object.entries(serverWorkspaces))
       if (connected(serverId))

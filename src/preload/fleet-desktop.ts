@@ -1,4 +1,10 @@
 import { createReviewRelay, type ReviewAnswer } from './workspace-files-relay'
+import {
+  REGISTRY_REFUSED,
+  addWorkspaceOnOlderServer,
+  isWorkspaceAddMissing,
+  normalFolder
+} from './workspace-add'
 import { createFleetClient } from '@clave/client/fleet'
 import type { Backing, Endpoint } from '@clave/client/router'
 import {
@@ -372,7 +378,9 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     name: ws.name,
     rootDir: ws.rootDir,
     profileFile: ws.profileFile,
-    createdAt: ws.createdAt
+    createdAt: ws.createdAt,
+    // The key pairs it with a Mac workspace of the same key (PRDCT-5822).
+    ...(typeof ws.key === 'string' && { key: ws.key })
   })
   const publishWorkspaces = (serverId: string, list: readonly Workspace[], stamp: Stamp): void => {
     const last = stamps.get(serverId)
@@ -392,11 +400,17 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
   // to the caller; the list it made reaches the renderer as the change.
   const registryChains = new Map<string, Promise<unknown>>()
   const STALE_RETRIES = 5
+  /** One registry change of this window at a time, per server. */
+  const onRegistryChain = <T>(serverId: string, change: () => Promise<T>): Promise<T> => {
+    const run = (registryChains.get(serverId) ?? Promise.resolve()).catch(noop).then(change)
+    registryChains.set(serverId, run)
+    return run
+  }
   const editRegistry = <T>(
     serverId: string,
     edit: (current: Workspace[]) => { next: Workspace[]; result: T }
-  ): Promise<T> => {
-    const run = (registryChains.get(serverId) ?? Promise.resolve()).catch(noop).then(async () => {
+  ): Promise<T> =>
+    onRegistryChain(serverId, async () => {
       const b = await backing(serverId)
       for (let attempt = 0; ; attempt++) {
         const state = await b.api.settings.workspaces.load()
@@ -407,25 +421,9 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         })
         if (written.ok) return result
         if (written.reason !== 'stale' || attempt >= STALE_RETRIES)
-          throw new Error('The server refused the workspace list.')
+          throw new Error(REGISTRY_REFUSED)
       }
     })
-    registryChains.set(serverId, run)
-    return run
-  }
-  // One folder, one spelling: `.` and `..` resolved, `//` collapsed, no
-  // trailing slash, so two spellings of a folder overlap as they should.
-  const normalFolder = (path: string): string => {
-    const parts: string[] = []
-    for (const part of path.split('/')) {
-      if (part === '' || part === '.') continue
-      if (part === '..') parts.pop()
-      else parts.push(part)
-    }
-    return `/${parts.join('/')}`
-  }
-  const insideRoot = (root: string, p: string): boolean =>
-    p === root || p.startsWith(root === '/' ? root : `${root}/`)
   // ── Issue #266: main reads a server's version again when this window hears
   // its upgrade change or its (re)welcome, the way an upgraded server returns ──
   const versionChanged = (serverId: string): void => {
@@ -1411,32 +1409,30 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       return ownedLayout(serverId, result)
     },
     fleetWorkspaces: loadWorkspaces,
+    // The server adds it (PRDCT-5822): it checks the folder on its disk,
+    // the overlap and the key, trusts the root and mints the id; this window
+    // only refuses a relative path, which the server's folder picker never
+    // gives. The list carrying it arrives as the change, as ever.
     fleetAddWorkspace: async (serverId, input) => {
       const typed = input.rootDir.trim()
       if (!typed.startsWith('/')) throw new Error('Choose an absolute folder on the server.')
-      const rootDir = normalFolder(typed)
-      const b = await backing(serverId)
-      const info = await b.api.files.stat({ root: '/', path: rootDir })
-      if (info.type !== 'directory') throw new Error('That path on the server is not a folder.')
-      return editRegistry(serverId, (current) => {
-        if (
-          current.some((ws) => {
-            const root = normalFolder(ws.rootDir)
-            return insideRoot(root, rootDir) || insideRoot(rootDir, root)
-          })
-        )
-          throw new Error('That folder overlaps a workspace already on this server.')
-        const base = rootDir.split('/').pop()?.replace(/^\.+/, '') ?? ''
-        const ws: Workspace = {
-          id: crypto.randomUUID(),
-          name:
-            input.name?.trim() || (base ? base.charAt(0).toUpperCase() + base.slice(1) : rootDir),
-          rootDir,
-          profileFile: input.profileFile ?? null,
-          createdAt: Date.now()
+      const request = {
+        rootDir: normalFolder(typed),
+        ...(input.key !== undefined && { key: input.key }),
+        ...(input.name !== undefined && { name: input.name }),
+        ...(input.profileFile !== undefined && { profileFile: input.profileFile })
+      }
+      const answer = await onRegistryChain(serverId, async () => {
+        const b = await backing(serverId)
+        try {
+          return await b.api.settings.workspaces.add(request)
+        } catch (error) {
+          if (!isWorkspaceAddMissing(error)) throw error
+          return addWorkspaceOnOlderServer(b.api, request)
         }
-        return { next: [...current, ws], result: scopeWorkspace(serverId, ws) }
       })
+      if (!answer.ok) throw new Error(answer.message)
+      return scopeWorkspace(serverId, answer.workspace as Workspace)
     },
     fleetRemoveWorkspace: async (workspaceId) => {
       const ref = parseResourceKey('workspace', workspaceId)

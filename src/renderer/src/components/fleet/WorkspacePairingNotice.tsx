@@ -38,7 +38,10 @@ export function WorkspacePairingNotice(): React.JSX.Element | null {
           Combine {serverName}&rsquo;s &ldquo;{serverWorkspace.name}&rdquo; with this workspace?
         </p>
         <p className="settings-callout-text">
-          Both are checkouts of {proposal.remote}. {serverName}&rsquo;s tabs will show here, badged
+          {proposal.key
+            ? `Both carry the workspace key ${proposal.key}.`
+            : `Both are checkouts of ${proposal.remote}.`}{' '}
+          {serverName}&rsquo;s tabs will show here, badged
           with its name, and new tabs still start on this Mac unless you pick {serverName} in the
           launcher. {serverName}&rsquo;s own workspace keeps showing only its tabs. You can turn
           this off for {serverName} in Settings, Servers.
