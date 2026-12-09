@@ -314,6 +314,52 @@ save_options() {
   mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
 }
 
+# ── The clave command (PRDCT-5824, docs/clave-command.md) ──────────
+# ~/.local/bin/clave runs this release's scripts/clave.mjs on the service's
+# Node, aimed at this install's data folder (CLAVE_DATA_DIR given to the
+# command wins). A file there without a `# clave-launcher:` line is a
+# person's own and stays as it is; a launcher of Clave's is replaced only by
+# the default install (another --name writes one only where none is). Never
+# stops the install: what goes wrong is a warning.
+sh_quote() { local q="'"; local s="${1//$q/$q\\$q$q}"; printf "'%s'" "$s"; }
+write_clave_launcher() {
+  local bin="$HOME/.local/bin"
+  local target="$bin/clave"
+  local tmp="$target.tmp.$$"
+  [[ -f "$CURRENT_LINK/scripts/clave.mjs" ]] || return 0
+  if [[ -e "$target" || -L "$target" ]]; then
+    [[ "$NAME" == clave-server ]] || return 0
+    if ! grep -q '^# clave-launcher:' "$target" 2>/dev/null; then
+      warn "$target is not a Clave launcher, so it is left as it is: run the clave command as $NODE $CURRENT_LINK/scripts/clave.mjs"
+      return 0
+    fi
+  fi
+  mkdir -p "$bin" || { warn "Could not create $bin: no clave command on the PATH"; return 0; }
+  if ! {
+    printf '#!/bin/sh\n'
+    printf '# clave-launcher: written by install-server.sh (%s); it rewrites this file at each install.\n' "$NAME"
+    printf '[ -n "${CLAVE_DATA_DIR:-}" ] || CLAVE_DATA_DIR=%s\n' "$(sh_quote "$CLAVE_DATA_DIR")"
+    printf 'export CLAVE_DATA_DIR\n'
+    printf 'exec %s %s "$@"\n' "$(sh_quote "$NODE")" "$(sh_quote "$CURRENT_LINK/scripts/clave.mjs")"
+  } > "$tmp"; then
+    rm -f "$tmp"
+    warn "Could not write $target: no clave command on the PATH"
+    return 0
+  fi
+  if cmp -s "$tmp" "$target"; then
+    rm -f "$tmp"
+  elif ! { chmod 755 "$tmp" && mv -f "$tmp" "$target"; }; then
+    rm -f "$tmp"
+    warn "Could not write $target: no clave command on the PATH"
+    return 0
+  fi
+  case ":$PATH:" in
+    *":$bin:"*) ;;
+    *) warn "$bin is not on your PATH: add it to run clave by name, or run $target" ;;
+  esac
+}
+# end of write_clave_launcher
+
 install -d -m 700 "$CLAVE_DATA_DIR"
 
 # The service always starts from 'current', so a release switch is a link swap.
@@ -534,6 +580,7 @@ RUNNING=0
 service_active && RUNNING=1
 if [[ $UPDATED -eq 0 && $RUNNING -eq 1 && "$SERVICE_TEXT" == "$OLD_SERVICE_TEXT" ]] && wait_healthy 2; then
   save_options
+  write_clave_launcher
   info "Clave server $REF is up to date and running on $SERVER_URL"
   warn_missing_agents
   exit 0
@@ -579,6 +626,7 @@ if ! wait_healthy; then
 fi
 prune_releases
 save_options
+write_clave_launcher
 
 IDENTITY="$CLAVE_DATA_DIR/daemon/identity.json"
 info "Clave server $REF is running on $SERVER_URL"

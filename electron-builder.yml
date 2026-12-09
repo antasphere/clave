@@ -22,6 +22,9 @@ extraResources:
     to: plugins
   - from: scripts/install-server.sh
     to: scripts/install-server.sh
+  # The clave command (PRDCT-5824): run by ~/.local/bin/clave on the app's own runtime.
+  - from: scripts/clave.mjs
+    to: cli/clave.mjs
 beforePack: scripts/prepare-resvg.cjs
 asarUnpack:
   - resources/**
