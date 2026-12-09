@@ -26,6 +26,19 @@ function normalizeDir(p: string): string {
   }
 }
 
+/** The folder as the disk spells it (PRDCT-5822, verifier F1): symlinks
+ *  resolved AND the case the disk stores, so `/x/Case`, `/x/case` and
+ *  `/x/CASE` are one root on a case-insensitive disk (`realpathSync` keeps
+ *  the case typed; `.native` asks the OS). An add compares and stores roots
+ *  in this form; `normalizeDir`'s other callers keep theirs. */
+function canonicalDir(p: string): string {
+  try {
+    return fs.realpathSync.native(path.resolve(p))
+  } catch {
+    return path.resolve(p)
+  }
+}
+
 /** "/Users/x/.antasphere" → "Antasphere" — strip leading dots, capitalize. */
 function workspaceNameFromRoot(rootDir: string): string {
   const base = path.basename(rootDir).replace(/^\.+/, '')
@@ -181,6 +194,7 @@ export type AddWorkspaceRefusal =
   | 'key-mismatch'
   | 'invalid-key'
   | 'invalid-profile'
+  | 'too-broad'
 
 export interface AddWorkspaceInput {
   rootDir: string
@@ -201,18 +215,27 @@ const refuse = (reason: AddWorkspaceRefusal, message: string): AddWorkspaceOutco
 })
 
 /** The top-level `key` of a profile `.clave` file: the string, null when the
- *  file carries none, or 'unreadable' when it cannot be read or parsed (or
- *  its `key` is not a string). */
+ *  file carries none, or 'unreadable' when it cannot be read, its top level
+ *  is not an object, or its `key` is not a string. A file that is not strict
+ *  JSON carries no key (verifier F4): such a profile was added before keys
+ *  existed, and still is. */
 function profileKey(file: string): string | null | 'unreadable' {
+  let text: string
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf-8')) as unknown
-    if (typeof data !== 'object' || data === null || Array.isArray(data)) return 'unreadable'
-    const key = (data as { key?: unknown }).key
-    if (key === undefined) return null
-    return typeof key === 'string' ? key : 'unreadable'
+    text = fs.readFileSync(file, 'utf-8')
   } catch {
     return 'unreadable'
   }
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return 'unreadable'
+  const key = (data as { key?: unknown }).key
+  if (key === undefined) return null
+  return typeof key === 'string' ? key : 'unreadable'
 }
 
 /** Persisted workspace registry + pins. Same philosophy as the sidebar
@@ -230,6 +253,8 @@ export class WorkspaceManager {
   private cache: WorkspaceStateFile | null = null
   /** realpath is a syscall per call; roots barely change, so cache them. */
   private normalizedRoots = new Map<string, string>()
+  /** The same, in the disk's own case, for the add's comparisons. */
+  private canonicalRoots = new Map<string, string>()
   /** The stamp (`WorkspaceStamp`, PRDCT-3405): this process's id, minted
    *  once, and the revision of the registry and the pins, bumped at every
    *  write of either and never persisted, so a fresh process starts at 0
@@ -316,7 +341,9 @@ export class WorkspaceManager {
     const given = input.key
     if (given !== undefined && !isWorkspaceKey(given))
       return refuse('invalid-key', ADD_WORKSPACE_REFUSALS.invalidKey)
-    const root = normalizeDir(typed)
+    const root = canonicalDir(typed)
+    // The root of the disk would trust every `.clave` file on it (verifier F2).
+    if (root === path.parse(root).root) return refuse('too-broad', ADD_WORKSPACE_REFUSALS.tooBroad)
     let isDir = false
     try {
       isDir = fs.statSync(root).isDirectory()
@@ -344,10 +371,10 @@ export class WorkspaceManager {
 
     const state = this.loadFile()
     const rootOf = (w: Workspace): string => {
-      let norm = this.normalizedRoots.get(w.rootDir)
+      let norm = this.canonicalRoots.get(w.rootDir)
       if (!norm) {
-        norm = normalizeDir(w.rootDir)
-        this.normalizedRoots.set(w.rootDir, norm)
+        norm = canonicalDir(w.rootDir)
+        this.canonicalRoots.set(w.rootDir, norm)
       }
       return norm
     }

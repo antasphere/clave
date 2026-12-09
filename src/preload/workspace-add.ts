@@ -64,6 +64,8 @@ export async function addWorkspaceOnOlderServer(
   if (!typed.startsWith('/'))
     return { ok: false, reason: 'not-absolute', message: ADD_WORKSPACE_REFUSALS.notAbsolute }
   const rootDir = normalFolder(typed)
+  if (rootDir === '/')
+    return { ok: false, reason: 'too-broad', message: ADD_WORKSPACE_REFUSALS.tooBroad }
   const info = await api.files.stat({ root: '/', path: rootDir }).catch(() => null)
   if (info?.type !== 'directory')
     return { ok: false, reason: 'not-a-folder', message: ADD_WORKSPACE_REFUSALS.notAFolder }

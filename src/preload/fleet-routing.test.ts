@@ -896,6 +896,14 @@ describe('server workspaces', () => {
       ])
     })
 
+    it('refuses the root of the disk there too (verifier F2)', async () => {
+      await expect(api.fleetAddWorkspace('a', { rootDir: '/' })).rejects.toThrow(
+        'Choose a project folder, not the root of the disk.'
+      )
+      expect(mocks.calls.filter((c) => c.method === 'update-registry')).toEqual([])
+      expect(mocks.calls.filter((c) => c.method === 'trustRoot')).toEqual([])
+    })
+
     it('refuses a file and an overlap there too, writing nothing', async () => {
       await expect(api.fleetAddWorkspace('a', { rootDir: '/srv/notes.txt' })).rejects.toThrow(
         'That path is not a folder.'

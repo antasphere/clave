@@ -152,6 +152,7 @@ export type WorkspaceAddRefusal =
   | 'key-mismatch'
   | 'invalid-key'
   | 'invalid-profile'
+  | 'too-broad'
 /** An add: the workspace (created, or the one the root already was) with
  *  the state the add left, or a refusal in one sentence. */
 export type WorkspaceAddResult =

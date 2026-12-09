@@ -115,7 +115,8 @@ export const AddWorkspaceRefusal = Schema.Literal(
   'key-taken',
   'key-mismatch',
   'invalid-key',
-  'invalid-profile'
+  'invalid-profile',
+  'too-broad'
 )
 
 /** `workspace:add` — the server adds a workspace itself (PRDCT-5822): it

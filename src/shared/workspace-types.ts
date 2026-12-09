@@ -46,6 +46,7 @@ export const ADD_WORKSPACE_REFUSALS = {
   invalidKey:
     'A workspace key starts with a letter or a digit and holds only letters, digits, dots, dashes and underscores, 128 at most.',
   invalidProfile: 'That profile file cannot be read as a .clave file.',
+  tooBroad: 'Choose a project folder, not the root of the disk.',
   keyTaken: (key: string, root: string): string =>
     `The key ${key} already names the workspace at ${root}.`,
   keyOnRoot: (held: string, given: string): string =>

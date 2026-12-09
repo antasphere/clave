@@ -254,6 +254,102 @@ describe.each(eachTestPorts())('WorkspaceManager on %s', (_name, makePorts) => {
       expect(manager.getWorkspaces()).toHaveLength(1)
     })
 
+    // Verifier F4: a profile that is not strict JSON was added before keys
+    // existed (the app reads such files leniently), and still is, with no key.
+    it('adds a profile that is not strict JSON as carrying no key', () => {
+      const manager = new WorkspaceManager(makePorts())
+      const root = folder()
+      const loose = path.join(root, 'loose.clave')
+      fs.writeFileSync(loose, '{ "groups": [], // a comment\n }')
+      const added = manager.add({ rootDir: root, profileFile: loose })
+      expect(added).toMatchObject({ ok: true, created: true, workspace: { profileFile: loose } })
+      expect(added.ok && added.workspace).not.toHaveProperty('key')
+      // A key given with it is taken as given.
+      const other = folder()
+      const broken = path.join(other, 'broken.clave')
+      fs.writeFileSync(broken, '{ not json')
+      expect(manager.add({ rootDir: other, key: 'acme', profileFile: broken })).toMatchObject({
+        ok: true,
+        workspace: { key: 'acme' }
+      })
+    })
+
+    // Verifier F2: trust is by prefix, so the root of the disk would trust everything.
+    it('refuses the root of the disk', () => {
+      const manager = new WorkspaceManager(makePorts())
+      for (const rootDir of ['/', '/.', '//', '/tmp/..'])
+        expect(refusal(manager.add({ rootDir }))).toEqual({
+          reason: 'too-broad',
+          message: 'Choose a project folder, not the root of the disk.'
+        })
+      expect(manager.getWorkspaces()).toEqual([])
+    })
+
+    // Verifier F7 (M10): a link to a registered root is that root.
+    it('answers a symlink to a registered root as that workspace', () => {
+      const manager = new WorkspaceManager(makePorts())
+      const root = folder()
+      const linkDir = folder('clave-ws-link-')
+      const link = path.join(linkDir, 'to-root')
+      fs.symlinkSync(root, link, 'dir')
+      const first = manager.add({ rootDir: root }) as { workspace: Workspace }
+      expect(manager.add({ rootDir: link })).toEqual({
+        ok: true,
+        created: false,
+        changed: false,
+        workspace: first.workspace
+      })
+      // And a folder reached through the link is inside it.
+      fs.mkdirSync(path.join(root, 'sub'))
+      expect(refusal(manager.add({ rootDir: path.join(link, 'sub') }))?.reason).toBe('overlap')
+      expect(manager.getWorkspaces()).toHaveLength(1)
+    })
+
+    // Verifier F1: on a case-insensitive disk (the Mac's default) one folder
+    // typed in three cases is one root, stored in the case the disk keeps.
+    const caseInsensitive = (() => {
+      const probe = tempDataDir('clave-ws-CaseProbe-')
+      try {
+        return fs.existsSync(probe.replace('CaseProbe', 'caseprobe'))
+      } finally {
+        fs.rmSync(probe, { recursive: true, force: true })
+      }
+    })()
+    it.skipIf(!caseInsensitive)('treats a folder typed in another case as the same root', () => {
+      const ports = makePorts()
+      const manager = new WorkspaceManager(ports)
+      const parent = folder()
+      fs.mkdirSync(path.join(parent, 'Case'))
+      const onDisk = path.join(parent, 'Case')
+      const first = manager.add({ rootDir: path.join(parent, 'case') })
+      expect(first).toMatchObject({ ok: true, created: true, workspace: { rootDir: onDisk } })
+      const ws = (first as { workspace: Workspace }).workspace
+      expect(manager.add({ rootDir: path.join(parent, 'CASE') })).toMatchObject({
+        ok: true,
+        created: false,
+        workspace: { id: ws.id }
+      })
+      // A key given in another case lands on the one workspace.
+      expect(manager.add({ rootDir: onDisk, key: 'upper' })).toMatchObject({
+        ok: true,
+        created: false,
+        workspace: { id: ws.id, key: 'upper' }
+      })
+      fs.mkdirSync(path.join(onDisk, 'Inner'))
+      expect(refusal(manager.add({ rootDir: path.join(parent, 'CASE', 'inner') }))?.reason).toBe(
+        'overlap'
+      )
+      expect(manager.getWorkspaces()).toHaveLength(1)
+      // A root registered before this rule, in another case, is still the same root.
+      const legacy = new WorkspaceManager(ports)
+      legacy.updateRegistry([{ ...ws, rootDir: path.join(parent, 'cASE') }])
+      expect(legacy.add({ rootDir: onDisk })).toMatchObject({
+        ok: true,
+        created: false,
+        workspace: { id: ws.id }
+      })
+    })
+
     it('refuses a folder inside a workspace, and one holding a workspace', () => {
       const manager = new WorkspaceManager(makePorts())
       const root = folder()
@@ -353,15 +449,23 @@ describe.each(eachTestPorts())('WorkspaceManager on %s', (_name, makePorts) => {
       })
     })
 
-    it('refuses a profile that does not parse, and a malformed key in it', () => {
+    it('refuses a profile that cannot be read, is not an object, or carries a malformed key', () => {
       const manager = new WorkspaceManager(makePorts())
       const root = folder()
-      const broken = path.join(root, 'broken.clave')
-      fs.writeFileSync(broken, '{ not json')
-      expect(refusal(manager.add({ rootDir: root, profileFile: broken }))).toEqual({
+      expect(refusal(manager.add({ rootDir: root, profileFile: 'missing.clave' }))).toEqual({
         reason: 'invalid-profile',
         message: 'That profile file cannot be read as a .clave file.'
       })
+      for (const [name, content] of [
+        ['list.clave', '["key"]'],
+        ['string.clave', '"acme"'],
+        ['null.clave', 'null']
+      ]) {
+        fs.writeFileSync(path.join(root, name), content)
+        expect(refusal(manager.add({ rootDir: root, profileFile: name }))?.reason).toBe(
+          'invalid-profile'
+        )
+      }
       const numeric = path.join(root, 'numeric.clave')
       fs.writeFileSync(numeric, JSON.stringify({ key: 42 }))
       expect(refusal(manager.add({ rootDir: root, profileFile: numeric }))?.reason).toBe(
