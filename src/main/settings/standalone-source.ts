@@ -54,7 +54,12 @@ export interface StandaloneSettings {
 
 export function standaloneSettingsSource(
   dataDir: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options: {
+    /** The `.clave` trust store of this server (its workspace files): a
+     *  workspace the server adds is trusted there (PRDCT-5822). */
+    trustRoot?: (root: string) => void
+  } = {}
 ): StandaloneSettings {
   installSettingsPorts(standalonePorts({ dataDir, keychainFile: keychainFileFromEnv(env) }))
   // Every account diagnostic goes to STDERR: the server's stdout is the
@@ -89,6 +94,7 @@ export function standaloneSettingsSource(
     launchProfiles: launchProfileManager,
     preferences: preferencesManager,
     workspaces: workspaceManager,
+    ...(options.trustRoot && { trustRoot: options.trustRoot }),
     helpers: helperPreferences,
     decisions: decisionPreferences,
     writingStyles: writingStylesStore,

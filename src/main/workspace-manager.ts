@@ -1,11 +1,13 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
-import type {
-  Workspace,
-  WorkspaceStamp,
-  WorkspaceState,
-  WorkspaceStateFile
+import {
+  ADD_WORKSPACE_REFUSALS,
+  isWorkspaceKey,
+  type Workspace,
+  type WorkspaceStamp,
+  type WorkspaceState,
+  type WorkspaceStateFile
 } from '../shared/workspace-types'
 import { lazySettingsPorts, type SettingsPorts } from './ports/registry'
 import { readJson, writeJson, type StoragePort } from './ports/storage'
@@ -170,6 +172,49 @@ export function mergePinsPartition(
   return [...kept, ...incoming]
 }
 
+/** Why an add was refused (PRDCT-5822): the contract's `AddWorkspaceRefusal`. */
+export type AddWorkspaceRefusal =
+  | 'not-absolute'
+  | 'not-a-folder'
+  | 'overlap'
+  | 'key-taken'
+  | 'key-mismatch'
+  | 'invalid-key'
+  | 'invalid-profile'
+
+export interface AddWorkspaceInput {
+  rootDir: string
+  key?: string
+  name?: string
+  /** Absolute, or relative to the root. */
+  profileFile?: string | null
+}
+
+export type AddWorkspaceOutcome =
+  | { ok: true; created: boolean; workspace: Workspace; changed: boolean }
+  | { ok: false; reason: AddWorkspaceRefusal; message: string }
+
+const refuse = (reason: AddWorkspaceRefusal, message: string): AddWorkspaceOutcome => ({
+  ok: false,
+  reason,
+  message
+})
+
+/** The top-level `key` of a profile `.clave` file: the string, null when the
+ *  file carries none, or 'unreadable' when it cannot be read or parsed (or
+ *  its `key` is not a string). */
+function profileKey(file: string): string | null | 'unreadable' {
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf-8')) as unknown
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) return 'unreadable'
+    const key = (data as { key?: unknown }).key
+    if (key === undefined) return null
+    return typeof key === 'string' ? key : 'unreadable'
+  } catch {
+    return 'unreadable'
+  }
+}
+
 /** Persisted workspace registry + pins. Same philosophy as the sidebar
  *  layouts: synchronous write-then-rename on every change (survives a hard
  *  kill), the renderer as source of truth during a run, and an in-memory
@@ -255,6 +300,91 @@ export class WorkspaceManager {
     this.revision += 1
     this.persist()
     return this.stamp()
+  }
+
+  /** Add a workspace (PRDCT-5822), the one rule every client goes through:
+   *  the root realpath-normalised, absolute and a folder on this disk; the
+   *  same root already registered is answered (`created: false`), its key
+   *  written when it had none and one is given; a root inside or around
+   *  another is refused; the key is checked, read from the profile file
+   *  when not given, and unique in the registry. `changed` says whether the
+   *  registry was written (and the revision bumped). Trust is the caller's. */
+  add(input: AddWorkspaceInput): AddWorkspaceOutcome {
+    const typed = typeof input.rootDir === 'string' ? input.rootDir.trim() : ''
+    if (!typed || !path.isAbsolute(typed))
+      return refuse('not-absolute', ADD_WORKSPACE_REFUSALS.notAbsolute)
+    const given = input.key
+    if (given !== undefined && !isWorkspaceKey(given))
+      return refuse('invalid-key', ADD_WORKSPACE_REFUSALS.invalidKey)
+    const root = normalizeDir(typed)
+    let isDir = false
+    try {
+      isDir = fs.statSync(root).isDirectory()
+    } catch {
+      isDir = false
+    }
+    if (!isDir) return refuse('not-a-folder', ADD_WORKSPACE_REFUSALS.notAFolder)
+
+    const profileFile =
+      typeof input.profileFile === 'string' && input.profileFile.trim()
+        ? path.resolve(root, input.profileFile.trim())
+        : null
+    let key = given
+    if (profileFile) {
+      const inFile = profileKey(profileFile)
+      if (inFile === 'unreadable')
+        return refuse('invalid-profile', ADD_WORKSPACE_REFUSALS.invalidProfile)
+      if (inFile !== null) {
+        if (given !== undefined && given !== inFile)
+          return refuse('key-mismatch', ADD_WORKSPACE_REFUSALS.keyNotProfile(inFile, given))
+        if (!isWorkspaceKey(inFile)) return refuse('invalid-key', ADD_WORKSPACE_REFUSALS.invalidKey)
+        key = inFile
+      }
+    }
+
+    const state = this.loadFile()
+    const rootOf = (w: Workspace): string => {
+      let norm = this.normalizedRoots.get(w.rootDir)
+      if (!norm) {
+        norm = normalizeDir(w.rootDir)
+        this.normalizedRoots.set(w.rootDir, norm)
+      }
+      return norm
+    }
+    const same = state.workspaces.find((w) => rootOf(w) === root)
+    if (same && same.key !== undefined && key !== undefined && same.key !== key)
+      return refuse('key-mismatch', ADD_WORKSPACE_REFUSALS.keyOnRoot(same.key, key))
+    if (key !== undefined) {
+      const holder = state.workspaces.find((w) => w.key === key && w !== same)
+      if (holder) return refuse('key-taken', ADD_WORKSPACE_REFUSALS.keyTaken(key, holder.rootDir))
+    }
+    if (same) {
+      if (same.key !== undefined || key === undefined)
+        return { ok: true, created: false, workspace: same, changed: false }
+      const keyed: Workspace = { ...same, key }
+      this.cache = {
+        ...state,
+        workspaces: state.workspaces.map((w) => (w === same ? keyed : w))
+      }
+      this.revision += 1
+      this.persist()
+      return { ok: true, created: false, workspace: keyed, changed: true }
+    }
+    if (state.workspaces.some((w) => isInside(rootOf(w), root) || isInside(root, rootOf(w))))
+      return refuse('overlap', ADD_WORKSPACE_REFUSALS.overlap)
+
+    const workspace: Workspace = {
+      id: randomUUID(),
+      name: (typeof input.name === 'string' && input.name.trim()) || workspaceNameFromRoot(root),
+      rootDir: root,
+      profileFile,
+      createdAt: Date.now(),
+      ...(key !== undefined && { key })
+    }
+    this.cache = { ...state, workspaces: [...state.workspaces, workspace] }
+    this.revision += 1
+    this.persist()
+    return { ok: true, created: true, workspace, changed: true }
   }
 
   /** Replace ONE partition of the pins — the blueprints stamped with
