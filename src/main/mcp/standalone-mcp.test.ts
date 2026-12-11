@@ -2242,6 +2242,44 @@ describe('standalone MCP: the launcher’s choices (PRDCT-4485)', () => {
     ])
   }, 15_000)
 
+  it('resumes a stopped holder in place with "any" on its workspace\'s Claude account, and on the pool\'s pick in one naming none (PRDCT-6183)', async () => {
+    const restarted: unknown[][] = []
+    const launchState: LaunchState = {
+      interactionMode: 'chat',
+      switchMode: 'automatic',
+      detectFails: null
+    }
+    // On Opus the Default connection has headroom: the pool's pick is it.
+    const old = (id: string, workspaceId: string): SessionRecord => ({
+      ...caller,
+      id,
+      model: 'claude-opus-5-5',
+      claudeSessionId: `conv-${id}`,
+      running: false,
+      workspaceId
+    })
+    const { client } = await sessionFixture({
+      records: [old('held', 'ws-build'), old('bare', 'ws-bare')],
+      options: {
+        launch: launchFake(launchState, { 'ws-build': { name: 'Build', claudeAccount: 'Work' } })
+      },
+      host: {
+        restart: async (...args) => {
+          restarted.push(args)
+          return { id: String(args[0]), alive: true, resumed: true } as never
+        }
+      }
+    })
+    payload(await call(client, 'clave_open_session', { resume: 'conv-held', account: 'any' }))
+    payload(await call(client, 'clave_open_session', { resume: 'conv-bare', account: 'any' }))
+    expect(
+      restarted.map((r) => [r[0], (r[1] as { claudeProfileId?: string }).claudeProfileId])
+    ).toEqual([
+      ['held', 'work'],
+      ['bare', 'default']
+    ])
+  }, 15_000)
+
   it('names every field a held tab does not apply: all of them on a live tab, all but the connection on a stopped one resumed in place', async () => {
     const restarted: unknown[][] = []
     const { client, started } = await sessionFixture({

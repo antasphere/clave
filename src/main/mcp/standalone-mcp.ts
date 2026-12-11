@@ -849,7 +849,18 @@ function buildServer(
           : `The account argument applies to harnesses with a connection pool (${POOLED_HARNESSES}).`
       )
     }
-    return spawnFieldsOf(pool, resolveAccountRef(facts, pool, ref, record.model ?? undefined))
+    // The record's workspace (PRDCT-6183), as `clave_switch_account` reads
+    // it: in one naming a Claude account, `any` is that account.
+    return spawnFieldsOf(
+      pool,
+      resolveAccountRef(
+        facts,
+        pool,
+        ref,
+        record.model ?? undefined,
+        record.workspaceId || undefined
+      )
+    )
   }
   server.registerTool(
     'clave_open_session',
