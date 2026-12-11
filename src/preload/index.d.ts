@@ -153,10 +153,14 @@ export type WorkspaceAddRefusal =
   | 'invalid-key'
   | 'invalid-profile'
   | 'too-broad'
+  | 'invalid-account'
+  | 'default-account'
+  | 'unknown-account'
+  | 'ambiguous-account'
 /** An add: the workspace (created, or the one the root already was) with
  *  the state the add left, or a refusal in one sentence. */
 export type WorkspaceAddResult =
-  | (WorkspaceWritten & { created: boolean; workspace: Workspace })
+  | (WorkspaceWritten & { created: boolean; accountChanged?: boolean; workspace: Workspace })
   | { ok: false; reason: WorkspaceAddRefusal; message: string }
 /** A pins write: landed, or refused. */
 export type WriteResult = WorkspaceWritten | { ok: false; reason: 'invalid-key' | 'no-window' }
@@ -1630,6 +1634,8 @@ export interface ElectronAPI extends FleetDesktopAPI {
   workspaceAdd: (input: {
     rootDir: string
     key?: string
+    /** The Claude account's label (PRDCT-6183). */
+    claudeAccount?: string
     name?: string
     profileFile?: string | null
   }) => Promise<WorkspaceAddResult>

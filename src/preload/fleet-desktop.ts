@@ -380,7 +380,9 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     profileFile: ws.profileFile,
     createdAt: ws.createdAt,
     // The key pairs it with a Mac workspace of the same key (PRDCT-5822).
-    ...(typeof ws.key === 'string' && { key: ws.key })
+    ...(typeof ws.key === 'string' && { key: ws.key }),
+    // The Claude account its sessions run on when none is picked (PRDCT-6183).
+    ...(typeof ws.claudeAccount === 'string' && { claudeAccount: ws.claudeAccount })
   })
   const publishWorkspaces = (serverId: string, list: readonly Workspace[], stamp: Stamp): void => {
     const last = stamps.get(serverId)
@@ -1419,6 +1421,7 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       const request = {
         rootDir: normalFolder(typed),
         ...(input.key !== undefined && { key: input.key }),
+        ...(input.claudeAccount !== undefined && { claudeAccount: input.claudeAccount }),
         ...(input.name !== undefined && { name: input.name }),
         ...(input.profileFile !== undefined && { profileFile: input.profileFile })
       }

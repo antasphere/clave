@@ -3,7 +3,10 @@ import * as path from 'path'
 import { randomUUID } from 'crypto'
 import {
   ADD_WORKSPACE_REFUSALS,
+  isClaudeAccountLabel,
+  isDefaultAccountLabel,
   isWorkspaceKey,
+  matchWorkspaceAccount,
   type Workspace,
   type WorkspaceStamp,
   type WorkspaceState,
@@ -195,17 +198,30 @@ export type AddWorkspaceRefusal =
   | 'invalid-key'
   | 'invalid-profile'
   | 'too-broad'
+  | 'invalid-account'
+  | 'default-account'
+  | 'unknown-account'
+  | 'ambiguous-account'
 
 export interface AddWorkspaceInput {
   rootDir: string
   key?: string
+  /** The Claude account's label (PRDCT-6183), matched against `accounts`. */
+  claudeAccount?: string
   name?: string
   /** Absolute, or relative to the root. */
   profileFile?: string | null
 }
 
 export type AddWorkspaceOutcome =
-  | { ok: true; created: boolean; workspace: Workspace; changed: boolean }
+  | {
+      ok: true
+      created: boolean
+      workspace: Workspace
+      changed: boolean
+      /** The add replaced the Claude account of a root already registered. */
+      accountChanged: boolean
+    }
   | { ok: false; reason: AddWorkspaceRefusal; message: string }
 
 const refuse = (reason: AddWorkspaceRefusal, message: string): AddWorkspaceOutcome => ({
@@ -333,14 +349,27 @@ export class WorkspaceManager {
    *  written when it had none and one is given; a root inside or around
    *  another is refused; the key is checked, read from the profile file
    *  when not given, and unique in the registry. `changed` says whether the
-   *  registry was written (and the revision bumped). Trust is the caller's. */
-  add(input: AddWorkspaceInput): AddWorkspaceOutcome {
+   *  registry was written (and the revision bumped). Trust is the caller's.
+   *  A `claudeAccount` (PRDCT-6183) must name exactly one of `accounts` (this
+   *  server's Claude accounts) by its exact label, never the machine's own
+   *  login; on a root already registered it replaces the one stored. */
+  add(
+    input: AddWorkspaceInput,
+    accounts: readonly { id: string; label: string }[] = []
+  ): AddWorkspaceOutcome {
     const typed = typeof input.rootDir === 'string' ? input.rootDir.trim() : ''
     if (!typed || !path.isAbsolute(typed))
       return refuse('not-absolute', ADD_WORKSPACE_REFUSALS.notAbsolute)
     const given = input.key
     if (given !== undefined && !isWorkspaceKey(given))
       return refuse('invalid-key', ADD_WORKSPACE_REFUSALS.invalidKey)
+    const account = input.claudeAccount
+    if (account !== undefined) {
+      if (!isClaudeAccountLabel(account))
+        return refuse('invalid-account', ADD_WORKSPACE_REFUSALS.invalidAccount)
+      if (isDefaultAccountLabel(account))
+        return refuse('default-account', ADD_WORKSPACE_REFUSALS.defaultAccount)
+    }
     const root = canonicalDir(typed)
     // The root of the disk would trust every `.clave` file on it (verifier F2).
     if (root === path.parse(root).root) return refuse('too-broad', ADD_WORKSPACE_REFUSALS.tooBroad)
@@ -374,6 +403,16 @@ export class WorkspaceManager {
         key = inFile
       }
     }
+    if (account !== undefined) {
+      const match = matchWorkspaceAccount(accounts, account)
+      if (!match.ok)
+        return match.why === 'none'
+          ? refuse('unknown-account', ADD_WORKSPACE_REFUSALS.accountUnknown(account))
+          : refuse(
+              'ambiguous-account',
+              ADD_WORKSPACE_REFUSALS.accountAmbiguous(match.count, account)
+            )
+    }
 
     const state = this.loadFile()
     const rootOf = (w: Workspace): string => {
@@ -392,16 +431,25 @@ export class WorkspaceManager {
       if (holder) return refuse('key-taken', ADD_WORKSPACE_REFUSALS.keyTaken(key, holder.rootDir))
     }
     if (same) {
-      if (same.key !== undefined || key === undefined)
-        return { ok: true, created: false, workspace: same, changed: false }
-      const keyed: Workspace = { ...same, key }
+      // The key is written when the root had none; the account replaces the
+      // one stored when it differs (PRDCT-6183). Nothing else of the
+      // registered workspace changes.
+      const addsKey = same.key === undefined && key !== undefined
+      const accountChanged = account !== undefined && account !== same.claudeAccount
+      if (!addsKey && !accountChanged)
+        return { ok: true, created: false, workspace: same, changed: false, accountChanged: false }
+      const updated: Workspace = {
+        ...same,
+        ...(addsKey && { key }),
+        ...(accountChanged && { claudeAccount: account })
+      }
       this.cache = {
         ...state,
-        workspaces: state.workspaces.map((w) => (w === same ? keyed : w))
+        workspaces: state.workspaces.map((w) => (w === same ? updated : w))
       }
       this.revision += 1
       this.persist()
-      return { ok: true, created: false, workspace: keyed, changed: true }
+      return { ok: true, created: false, workspace: updated, changed: true, accountChanged }
     }
     if (state.workspaces.some((w) => isInside(rootOf(w), root) || isInside(root, rootOf(w))))
       return refuse('overlap', ADD_WORKSPACE_REFUSALS.overlap)
@@ -412,12 +460,13 @@ export class WorkspaceManager {
       rootDir: root,
       profileFile,
       createdAt: Date.now(),
-      ...(key !== undefined && { key })
+      ...(key !== undefined && { key }),
+      ...(account !== undefined && { claudeAccount: account })
     }
     this.cache = { ...state, workspaces: [...state.workspaces, workspace] }
     this.revision += 1
     this.persist()
-    return { ok: true, created: true, workspace, changed: true }
+    return { ok: true, created: true, workspace, changed: true, accountChanged: false }
   }
 
   /** Replace ONE partition of the pins — the blueprints stamped with
@@ -457,6 +506,14 @@ export class WorkspaceManager {
 
   getWorkspaces(): Workspace[] {
     return this.load().workspaces
+  }
+
+  /** The label of the Claude account a workspace names (PRDCT-6183), or
+   *  undefined: none named, an unknown workspace, a malformed label. */
+  claudeAccountOf(workspaceId: string | null | undefined): string | undefined {
+    if (!workspaceId) return undefined
+    const label = this.load().workspaces.find((w) => w.id === workspaceId)?.claudeAccount
+    return isClaudeAccountLabel(label) ? label : undefined
   }
 
   isRegistered(workspaceId: string): boolean {

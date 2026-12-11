@@ -25,6 +25,12 @@ export interface Workspace {
    *  (PRDCT-5822): a laptop copy and a server copy carrying one key are
    *  proposed as a pair. Optional, unique in a registry, `isWorkspaceKey`. */
   key?: string
+  /** The Claude account the workspace's sessions run on when none is picked
+   *  (PRDCT-6183): the account's LABEL, which travels between machines where
+   *  an id does not. Optional, `isClaudeAccountLabel`; a label that no
+   *  longer names exactly one account is skipped at launch, never a failed
+   *  one. Registry only, never a `.clave` field. */
+  claudeAccount?: string
 }
 
 /** What a workspace key may be (PRDCT-5822): a letter or a digit, then up
@@ -33,6 +39,42 @@ export const WORKSPACE_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 export function isWorkspaceKey(value: unknown): value is string {
   return typeof value === 'string' && WORKSPACE_KEY_PATTERN.test(value)
+}
+
+/** What a workspace's Claude account label may be (PRDCT-6183): not blank,
+ *  120 characters at most, no control character. */
+export function isClaudeAccountLabel(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    value.length <= 120 &&
+    // eslint-disable-next-line no-control-regex
+    !/[\u0000-\u001f\u007f]/.test(value)
+  )
+}
+
+/** The label of the machine's own login, in any case: never a workspace's
+ *  account (PRDCT-6183), as `clave account` refuses it too. */
+export const isDefaultAccountLabel = (label: string): boolean =>
+  label.trim().toLowerCase() === 'default'
+
+/** The account a workspace's label names among a pool's (PRDCT-6183): the
+ *  one account whose label is exactly that one (case-sensitive, as `clave
+ *  account` matches), never the machine's own login (`default`), which is
+ *  what a workspace naming no account runs on. `none` and `many` say why a
+ *  label does not resolve. */
+export function matchWorkspaceAccount<A extends { id: string; label: string }>(
+  accounts: readonly A[],
+  label: string
+):
+  | { ok: true; account: A }
+  | { ok: false; why: 'none' }
+  | { ok: false; why: 'many'; count: number } {
+  const named = accounts.filter((a) => a.id !== 'default' && a.label === label)
+  if (named.length === 1) return { ok: true, account: named[0] }
+  return named.length === 0
+    ? { ok: false, why: 'none' }
+    : { ok: false, why: 'many', count: named.length }
 }
 
 /** The sentences of a refused add (PRDCT-5822), one per reason, plain
@@ -52,7 +94,16 @@ export const ADD_WORKSPACE_REFUSALS = {
   keyOnRoot: (held: string, given: string): string =>
     `That folder is already a workspace with the key ${held}, not ${given}.`,
   keyNotProfile: (inFile: string, given: string): string =>
-    `The profile file carries the key ${inFile}, not ${given}.`
+    `The profile file carries the key ${inFile}, not ${given}.`,
+  // PRDCT-6183: the workspace's Claude account.
+  invalidAccount:
+    'A Claude account label is not blank, holds no control character and is 120 characters at most.',
+  defaultAccount:
+    "Default is the machine's own login, what a workspace naming no account already runs on: name another account.",
+  accountUnknown: (label: string): string =>
+    `No Claude account is labelled "${label}" on this server: add it first (clave account add).`,
+  accountAmbiguous: (count: number, label: string): string =>
+    `${count} Claude accounts are labelled "${label}": rename one in Clave, then run this again.`
 } as const
 
 /** Two workspaces of one list carrying the same key: a registry that may
