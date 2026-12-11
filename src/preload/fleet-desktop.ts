@@ -502,7 +502,13 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       const previous = connections
       connections = Array.isArray(next) ? next : []
       for (const old of previous) {
-        if (!connections.some((c) => c.id === old.id && c.enabled)) {
+        // Kept only while it is still enabled at the same address with the
+        // same credential: a stamp that moved (a token or an address replaced
+        // by another window or by `clave server add`) connects again.
+        const kept = connections.some(
+          (c) => c.id === old.id && c.enabled && c.url === old.url && c.stamp === old.stamp
+        )
+        if (!kept) {
           invalidate(old.id)
           if (!connections.some((c) => c.id === old.id)) lastSnapshots.delete(old.id)
           watched.get(old.id)?.off()

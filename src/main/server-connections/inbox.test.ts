@@ -100,7 +100,13 @@ describe('the inbox of saved servers', () => {
       ok: true,
       op: 'add',
       created: true,
-      server: { id: 'server-1', name: 'Build box', url: 'http://203.0.113.10:43127', enabled: true }
+      server: {
+        id: 'server-1',
+        name: 'Build box',
+        url: 'http://203.0.113.10:43127',
+        enabled: true,
+        stamp: expect.any(String)
+      }
     })
     expect(fs.statSync(path.join(dir, `${id}.result.json`)).mode & 0o777).toBe(0o600)
     expect(registry.list()).toHaveLength(1)
@@ -128,7 +134,13 @@ describe('the inbox of saved servers', () => {
     drop(add('Order box', 'http://198.51.100.1:1'), '2026-01-01T00:00:01.000Z')
     await start().settled()
     expect(registry.list()).toEqual([
-      { id: 'server-1', name: 'Order box', url: 'http://198.51.100.2:1', enabled: true }
+      {
+        id: 'server-1',
+        name: 'Order box',
+        url: 'http://198.51.100.2:1',
+        enabled: true,
+        stamp: expect.any(String)
+      }
     ])
   })
 
@@ -144,7 +156,13 @@ describe('the inbox of saved servers', () => {
       ok: true,
       op: 'add',
       created: false,
-      server: { id: first.id, name: 'Box', url: 'https://box.example.test', enabled: true }
+      server: {
+        id: first.id,
+        name: 'Box',
+        url: 'https://box.example.test',
+        enabled: true,
+        stamp: expect.any(String)
+      }
     })
     expect(registry.list()).toHaveLength(1)
     expect(await registry.endpoint(first.id)).toEqual({
