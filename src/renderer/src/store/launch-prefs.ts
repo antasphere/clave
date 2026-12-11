@@ -169,11 +169,11 @@ export function getLastAgentSetup(workspaceId: string | null): AgentSetup {
     return rest
   }
   // In a workspace that names a Claude account (PRDCT-6183), this Mac's or a
-  // server's, the
-  // remembered Claude account is not replayed either: onboarding remembers
-  // the first account with a token as if it were picked, and a remembered
-  // pick may predate the workspace's account. Only a person's pick for THIS
-  // launch moves a session off the workspace's account. The rest replays.
+  // server's, the remembered Claude account is not replayed either:
+  // onboarding remembers the first account with a token as if it were picked,
+  // and a remembered pick may predate the workspace's account. Only a
+  // person's pick for THIS launch moves a session off the workspace's
+  // account. The rest replays.
   if (setup.claudeProfileId !== undefined && workspaceNamesClaudeAccountAnywhere(workspaceId)) {
     const rest = { ...setup }
     delete rest.claudeProfileId
