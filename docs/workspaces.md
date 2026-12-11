@@ -91,8 +91,12 @@ is a session's own field).
   are unchanged.
 - **What wins over it:** any explicit pick: the window's account picker, a remembered
   pick, a tool's `account` argument, a routine's `account`, a `.clave` session's
-  `account`. `account: "any"` asks for the pool's pick and gets it. A Resume, or a tab
-  restored from its record, keeps the account it had.
+  `account`. An account named explicitly (a label or an id) wins, whoever names it: that
+  is how sessions are spread over accounts on a shared machine. A remembered pick whose
+  account no longer exists counts as nothing picked. `account: "any"` is not a pick: in
+  such a workspace it gets the workspace's account (a routine's, an agent's open, and
+  `clave_switch_account`, where a tab already on it stays and the answer's `reason` says
+  why). A Resume, or a tab restored from its record, keeps the account it had.
 - **Strict:** it is the account of every session and routine started in that
   workspace with nothing picked, and no other. One project's work never runs on
   another project's sign-in. So:
@@ -100,6 +104,17 @@ is a session's own field).
     limit message: no rotation to another account, and "Use the recommended account"
     does not replace it. An account holding no sign-in is used too, and shows its own
     sign-in message.
+  - **Automatic switching never moves such a session.** At a limit, the account policy
+    (automatic or propose) offers it no other account, only its model rungs; only a
+    person's pick from the tab's menu, or an account named explicitly to
+    `clave_switch_account`, moves it.
+  - **A pinned group follows the workspace's account.** A session pinned while on the
+    workspace's account is saved with no `account`, so it starts on whatever account
+    the workspace names when the group opens, even after `clave workspace add
+--account` changed it. A saved `account` label that no longer resolves counts as
+    nothing named: the session starts on the workspace's account, and when that label
+    no longer resolves either, it is refused with the sentence below, never started on
+    `Default`.
   - **A label that no longer resolves** (the account renamed or removed, or its label
     now on two accounts) refuses the start, never falling back to `Default` or to
     another account, in one sentence naming the workspace and the label: "The
