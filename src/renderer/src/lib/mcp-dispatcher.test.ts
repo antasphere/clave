@@ -1434,16 +1434,45 @@ describe('the account of a window-road Pi or OpenCode open', () => {
 })
 
 describe('the account of a window-road open', () => {
+  // PRDCT-6183: the open's workspace goes to the pick, which takes the
+  // Claude account that workspace names when the open names none.
+  it("is asked in the open's workspace", async () => {
+    useWorkspaceStore.setState({
+      activeWorkspaceId: 'acme',
+      workspaces: [
+        { id: 'acme', name: 'Client A', rootDir: '/acme', profileFile: null, createdAt: 1 }
+      ]
+    })
+    try {
+      switchAccount.resolveAccountRef.mockClear()
+      await openSessionProgrammatically({ cwd: '/acme/repo', mode: 'claude', workspace: 'acme' })
+      expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
+        'claude',
+        undefined,
+        undefined,
+        'acme'
+      )
+    } finally {
+      useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
+    }
+  })
   it('is judged for the model the tab will run (PRDCT-4253)', async () => {
     switchAccount.resolveAccountRef.mockClear()
     await openSessionProgrammatically({ cwd: '/repo', mode: 'claude', model: 'claude-fable-5-1' })
+    // The fourth is the open's workspace (PRDCT-6183): none here.
     expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
       'claude',
       undefined,
-      'claude-fable-5-1'
+      'claude-fable-5-1',
+      undefined
     )
     await openSessionProgrammatically({ cwd: '/repo', mode: 'claude', account: 'Work' })
-    expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith('claude', 'Work', undefined)
+    expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
+      'claude',
+      'Work',
+      undefined,
+      undefined
+    )
     await openSessionProgrammatically({ cwd: '/repo', mode: 'codex', model: 'gpt-5.3-codex-spark' })
     expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
       'codex',
@@ -1482,7 +1511,8 @@ describe('the account of a window-road open', () => {
     expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
       'claude',
       undefined,
-      'claude-fable-5-1'
+      'claude-fable-5-1',
+      undefined
     )
     expect(spawned().model).toBeUndefined()
     await openSessionProgrammatically({ cwd: '/repo', mode: 'codex', chat: true })
@@ -1497,7 +1527,8 @@ describe('the account of a window-road open', () => {
     expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
       'claude',
       undefined,
-      'claude-opus-5-5'
+      'claude-opus-5-5',
+      undefined
     )
     await openSessionProgrammatically({
       cwd: '/repo',
@@ -1505,7 +1536,12 @@ describe('the account of a window-road open', () => {
       chat: true,
       resumeSessionId: '11111111-1111-4111-8111-111111111111'
     })
-    expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith('claude', undefined, undefined)
+    expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
+      'claude',
+      undefined,
+      undefined,
+      undefined
+    )
   })
 })
 

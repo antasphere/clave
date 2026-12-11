@@ -354,6 +354,56 @@ it("judges a pinned session's account for the model its chat will run (PRDCT-430
   expect(mocks.launch).not.toHaveBeenCalled()
 })
 
+// PRDCT-6183: a pinned session naming no account, in a workspace whose
+// Claude account label no longer resolves, is refused in the group's
+// notification and never starts on the Default.
+it('refuses a pinned session naming no account when its workspace label no longer resolves, never the Default', async () => {
+  const localWorkspace = 'local-ws'
+  workspace.useWorkspaceStore.setState({
+    activeWorkspaceId: localWorkspace,
+    workspaces: [
+      { id: localWorkspace, name: 'Local', rootDir: '/repo', profileFile: null, createdAt: 1 }
+    ],
+    serverWorkspaces: {}
+  })
+  mocks.launchModel.mockImplementation(async () => undefined)
+  const refusal =
+    'The workspace "Local" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+  mocks.resolveAccount.mockImplementation(() => {
+    throw new Error(refusal)
+  })
+  const notify = vi.fn(async () => {})
+  window.electronAPI.showNotification = notify as never
+  const spawn = window.electronAPI.spawnSession as ReturnType<typeof vi.fn>
+  spawn.mockImplementation(async (cwd: string) => ({
+    id: `s-${spawn.mock.calls.length}`,
+    cwd,
+    folderName: 'project',
+    alive: true
+  }))
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const p: PinnedGroup = {
+    ...pin(),
+    workspaceId: localWorkspace,
+    filePath: '/repo/default.clave',
+    rootDir: '/repo',
+    sessions: [
+      { ...pin().sessions[0], codexMode: false, claudeMode: true, account: undefined },
+      pin().sessions[1]
+    ]
+  }
+  pinned.usePinnedStore.setState({ pinnedGroups: [p] })
+  await pinned.togglePinnedGroup('pin')
+  expect(mocks.resolveAccount).toHaveBeenCalledWith('claude', undefined, undefined, localWorkspace)
+  expect(notify).toHaveBeenCalledWith({ title: 'Server group', body: refusal, sessionId: '' })
+  // The Agent never started; the terminal beside it did.
+  expect(spawn).toHaveBeenCalledTimes(1)
+  expect(spawn.mock.calls[0][1]).toMatchObject({ claudeMode: false })
+  expect(spawn.mock.calls[0][1]).not.toHaveProperty('claudeProfileId')
+  error.mockRestore()
+  mocks.resolveAccount.mockReset()
+})
+
 // ── Pinning a live group (PRDCT-4830) ──
 
 const tab = (id: string, fields: Partial<Session>): Session => ({

@@ -501,11 +501,16 @@ function alignSessionToGroupWorkspace(sessionId: string, group: SessionGroup): v
 }
 
 /** The Claude account an agent's spawn runs on: the one it named (an id or a
- *  label), else the pool's pick from the one selected in settings. An
- *  unknown name errors with the names that exist, never a silent
- *  fall-through to the wrong subscription. */
-export function resolveAccountForSpawn(ref: string | undefined, model?: string): ClaudeProfile {
-  return resolveAccountRef('claude', ref, model) as ClaudeProfile
+ *  label), else the account its workspace names (PRDCT-6183, strict), else
+ *  the pool's pick from the one selected in settings. An unknown name errors
+ *  with the names that exist, and a workspace label that no longer resolves
+ *  with its refusal: never a silent fall-through to the wrong subscription. */
+export function resolveAccountForSpawn(
+  ref: string | undefined,
+  model?: string,
+  workspaceId?: string | null
+): ClaudeProfile {
+  return resolveAccountRef('claude', ref, model, workspaceId) as ClaudeProfile
 }
 
 // Legacy window-owned opens keep the live messaging link independently of
@@ -705,7 +710,9 @@ export async function openSessionProgrammatically(
     (pooled && !payload.resumeSessionId
       ? await rememberedLaunchModel(pooled, launchProfileId, workspaceId ?? null)
       : undefined)
-  const claudeProfile = claudeMode ? resolveAccountForSpawn(payload.account, judgedModel) : null
+  const claudeProfile = claudeMode
+    ? resolveAccountForSpawn(payload.account, judgedModel, workspaceId)
+    : null
   const codexAccount = codexMode
     ? (resolveAccountRef('codex', payload.account, judgedModel) as CodexAccount)
     : null

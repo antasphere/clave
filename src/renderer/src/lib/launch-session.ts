@@ -2,7 +2,7 @@ import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
 import { ownerOf } from './fleet-identity'
 import { useSessionStore } from '../store/session-store'
 import { useFleetStore } from '../store/fleet-store'
-import { claudeProfileSpawnFields } from '../store/claude-profile-store'
+import { claudeProfileSpawnFields, type ClaudeProfile } from '../store/claude-profile-store'
 import { codexAccountSpawnFields } from '../store/codex-account-store'
 import { accountForLaunch } from './switch-account'
 import { rememberedLaunchModel } from './launch-model'
@@ -32,6 +32,8 @@ import {
   type AgentSetup
 } from '../store/launch-prefs'
 import { antigravitySettingField } from './antigravity-setting-field'
+import { startRefusalText } from './start-refusal'
+import { isWorkspaceAccountRefusal } from '../../../shared/workspace-types'
 
 /** Where a new session starts.
  *
@@ -354,7 +356,15 @@ async function launchOnServer(serverId: string, req: LaunchRequest): Promise<str
     id = info.id
   } catch (err) {
     console.error('Failed to start a session on the server:', err)
-    return refuse(`${serverName} could not start the session in ${cwd}.`, err)
+    // The server refusing a workspace's Claude account that no longer
+    // resolves (PRDCT-6183) is said in its own sentence: it names what to fix.
+    const said = startRefusalText(err)
+    return refuse(
+      isWorkspaceAccountRefusal(said)
+        ? said
+        : `${serverName} could not start the session in ${cwd}.`,
+      err
+    )
   }
   req.onCreated?.(id)
   try {
@@ -437,9 +447,19 @@ async function launchSessionNow(input: LaunchRequest): Promise<string | null> {
       ? (pickedModel ?? rememberedLaunchModel('codex', launchProfileId, launchWorkspaceId))
       : undefined
   ])
-  const profile = isClaudeSession
-    ? accountForLaunch('claude', req.setup?.claudeProfileId, claudeModel, launchWorkspaceId)
-    : null
+  // Nothing picked in a workspace naming a Claude account whose label no
+  // longer resolves (PRDCT-6183) refuses the launch: said in the launch
+  // notice, as a server's refused launch is, never started on another account.
+  let profile: ClaudeProfile | null
+  try {
+    profile = isClaudeSession
+      ? accountForLaunch('claude', req.setup?.claudeProfileId, claudeModel, launchWorkspaceId)
+      : null
+  } catch (err) {
+    showLaunchNotice(err instanceof Error ? err.message : String(err))
+    if (req.throwOnError) throw err
+    return null
+  }
   const codexAccount = modes.codexMode
     ? accountForLaunch('codex', req.setup?.codexAccountId, codexModel)
     : null

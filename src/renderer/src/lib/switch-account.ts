@@ -2,7 +2,11 @@ import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
 import { ownerOf } from './fleet-identity'
 import { serverSettingsReady } from '../store/server-settings-state'
 import { getWorkspaceById, workspaceServer } from '../store/workspace-store'
-import { isClaudeAccountLabel, matchWorkspaceAccount } from '../../../shared/workspace-types'
+import {
+  isClaudeAccountLabel,
+  matchWorkspaceAccount,
+  workspaceAccountRefusal
+} from '../../../shared/workspace-types'
 import { useAccountPolicyStore } from '../store/account-policy-store'
 import { useSessionStore, type Session } from '../store/session-store'
 import {
@@ -65,21 +69,26 @@ function poolAccounts(provider: AccountProvider): PoolAccount[] {
 
 /** The id of the Claude account a workspace of this Mac names for its
  *  sessions (PRDCT-6183), by the exact label, one account; undefined when it
- *  names none or its label no longer resolves (the launch then goes on as
- *  before: never a failed one). */
+ *  names none (or is a server's: that server's spawn applies its own).
+ *  Strict: a label that no longer resolves throws the refusal sentence, so
+ *  the launch fails as any failed launch does, never on another account. */
 export function workspaceClaudeAccountId(
   workspaceId: string | null | undefined
 ): string | undefined {
   if (!workspaceId || workspaceServer(workspaceId) !== null) return undefined
-  const label = getWorkspaceById(workspaceId)?.claudeAccount
+  const workspace = getWorkspaceById(workspaceId)
+  const label = workspace?.claudeAccount
   if (!isClaudeAccountLabel(label)) return undefined
   const match = matchWorkspaceAccount(useClaudeProfileStore.getState().profiles, label)
-  return match.ok ? match.account.id : undefined
+  if (match.ok) return match.account.id
+  throw new Error(workspaceAccountRefusal(workspace?.name ?? workspaceId, label, match))
 }
 
 /** The pool's pick for a new session. A named account is honored; when no
- *  account is named, the account the launch's workspace names (PRDCT-6183),
- *  else the selected account, is used while it has headroom, else
+ *  account is named, the account the launch's workspace names (PRDCT-6183)
+ *  and no other (no rotation at its limit, no recommendation over it; a
+ *  label that no longer resolves throws), else the selected account, is
+ *  used while it has headroom, else
  *  the next one along. The launch setting can opt into the menu recommendation.
  *  `model` is the model the launch will run (the `.clave` file's, the agent
  *  call's): a Claude account is judged for THAT model's caps, so a Fable
@@ -106,8 +115,7 @@ export function accountForLaunch(
   const selected =
     provider === 'codex'
       ? useCodexAccountStore.getState().selectedAccountId
-      : (workspaceClaudeAccountId(workspaceId) ??
-        useClaudeProfileStore.getState().selectedProfileId)
+      : useClaudeProfileStore.getState().selectedProfileId
   // A named account is an instruction, not a preference. The launcher menu
   // passes the account the user clicked, so usage from another account must not
   // silently replace it. The automatic policy uses `nextAccountFor` below and
@@ -116,6 +124,13 @@ export function accountForLaunch(
     if (explicitAccountId(poolAccounts(provider), preferredId)) {
       return provider === 'codex' ? getCodexAccount(preferredId) : getClaudeProfile(preferredId)
     }
+  }
+  // Nothing picked, in a workspace naming a Claude account (PRDCT-6183):
+  // that account as it is, before the pool's pick, so one project's work
+  // never runs on another project's sign-in. Claude only.
+  if (provider === 'claude' && preferredId === undefined) {
+    const named = workspaceClaudeAccountId(workspaceId)
+    if (named !== undefined) return getClaudeProfile(named)
   }
   const id = pickAccount({
     accounts: poolAccounts(provider),

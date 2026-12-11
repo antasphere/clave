@@ -54,7 +54,10 @@ function pinnedAccountField(s: {
 }
 
 /** The spawn and record fields for a pinned session's account (ADR 0002),
- *  the account judged for the model the session will run (PRDCT-4302). */
+ *  the account judged for the model the session will run (PRDCT-4302).
+ *  Nothing named in a workspace naming a Claude account takes that one
+ *  (PRDCT-6183), strictly: a label that no longer resolves refuses this
+ *  session, said in the group's notification, never the Default. */
 function resolvePinnedAccount(
   session: PinnedGroupSession,
   groupName: string,
@@ -80,6 +83,21 @@ function resolvePinnedAccount(
   // account instead of the one with the headroom.
   const ref = useAccountPolicyStore.getState().useRecommendedAccount ? undefined : session.account
   let account: { id: string; label: string }
+  if (!ref) {
+    try {
+      account = resolveAccountRef(provider, ref, model, workspaceId)
+    } catch (err) {
+      void window.electronAPI?.showNotification?.({
+        title: groupName,
+        body: err instanceof Error ? err.message : String(err),
+        sessionId: ''
+      })
+      throw err
+    }
+    return provider === 'codex'
+      ? { codexAccountId: account.id, codexAccountLabel: account.label }
+      : { claudeProfileId: account.id, claudeProfileLabel: account.label }
+  }
   try {
     account = resolveAccountRef(provider, ref, model, workspaceId)
   } catch {
