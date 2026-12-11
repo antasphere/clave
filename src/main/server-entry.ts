@@ -489,7 +489,8 @@ async function main(): Promise<void> {
     // An account on Pi or OpenCode names a stored connection (PRDCT-4496).
     providerConnections: providerConnectionsManager,
     // The Claude account a workspace names for its sessions (PRDCT-6183).
-    workspaceClaudeAccount: (id) => workspaceManager.claudeAccountOf(id)
+    workspaceClaudeAccount: (id) => workspaceManager.claudeAccountOf(id),
+    workspaceName: (id) => workspaceManager.nameOf(id)
   })
   // Lane C of the harness wave (PRDCT-4496): the stored connections reach the spawn
   wireProviderConnections(providerConnectionsManager)

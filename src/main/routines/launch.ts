@@ -297,7 +297,8 @@ export function resolveLaunch(routine: LaunchRequest, facts: LaunchFacts): Resol
       const model =
         modes.model ?? facts.launchModel?.(pool, launchProfileId, routine.workspaceId ?? undefined)
       // Nothing named in a workspace naming a Claude account: that account
-      // (PRDCT-6183), in the selected one's place.
+      // and no other (PRDCT-6183); a label that no longer resolves throws its
+      // refusal, which fails the run below in that sentence.
       const resolved = resolveAccountRef(
         facts,
         pool,

@@ -140,6 +140,19 @@ describe('resolveLaunch', () => {
     const elsewhere = resolveLaunch({ ...routine({}), workspaceId: 'other' }, named)
     expect(elsewhere.ok && elsewhere.spawn.claudeProfileId).toBe('default')
   })
+  it('fails a routine naming no account when its workspace names a label that no longer resolves, in the sentence', () => {
+    const gone = facts({
+      workspaceClaudeAccount: (id) => (id === 'ws' ? 'Gone login' : undefined),
+      workspaceName: (id) => (id === 'ws' ? 'Client A' : undefined)
+    })
+    const r = resolveLaunch(routine({}), gone)
+    expect(r.ok ? '' : r.reason).toBe(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+    // An explicit account still runs.
+    const explicit = resolveLaunch(routine({ account: 'Antasphere' }), gone)
+    expect(explicit.ok && explicit.spawn.claudeProfileId).toBe('acc-2')
+  })
 
   it('starts exactly as declared: model, effort, profile by name, account by label, permissions off', () => {
     const r = resolveLaunch(

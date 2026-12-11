@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   accountForLaunch,
   resolveAccountRef,
@@ -78,7 +78,8 @@ describe("a workspace's Claude account, where nothing is picked", () => {
   const named = (label: string | undefined, accounts = pool): AccountFacts => ({
     accounts: () => accounts,
     selectedAccountId: () => 'default',
-    workspaceClaudeAccount: (id) => (id === 'ws-acme' ? label : undefined)
+    workspaceClaudeAccount: (id) => (id === 'ws-acme' ? label : undefined),
+    workspaceName: (id) => (id === 'ws-acme' ? 'Client A' : undefined)
   })
 
   it('nothing named in such a workspace starts on its account, the routine road included', () => {
@@ -108,36 +109,68 @@ describe("a workspace's Claude account, where nothing is picked", () => {
       resolveAccountRef(named('Build login'), 'codex', undefined, undefined, 'ws-acme').id
     ).toBe('default')
   })
-  it('a label that no longer resolves launches as before, and says why once', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    expect(
-      resolveAccountRef(named('Gone login'), 'claude', undefined, undefined, 'ws-acme').id
-    ).toBe('default')
+  it('a label that no longer resolves refuses the start in one sentence, never another account', () => {
+    // Renamed or removed.
+    expect(() =>
+      resolveAccountRef(named('Gone login'), 'claude', undefined, undefined, 'ws-acme')
+    ).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+    // Now on two accounts.
     const twins = [...pool, { ...pool[1], id: 'build-2' }]
-    expect(
-      resolveAccountRef(named('Build login', twins), 'claude', undefined, undefined, 'ws-acme').id
-    ).toBe('default')
+    expect(() =>
+      accountForLaunch(named('Build login', twins), 'claude', undefined, 'ws-acme')
+    ).toThrow(
+      'The workspace "Client A" names the Claude account "Build login", which 2 accounts carry: rename one in Clave, then start again.'
+    )
     // Exact labels only.
-    expect(
-      resolveAccountRef(named('build login'), 'claude', undefined, undefined, 'ws-acme').id
-    ).toBe('default')
-    expect(warn).toHaveBeenCalledTimes(3)
-    expect(warn.mock.calls[0][0]).toContain('ws-acme')
-    expect(warn.mock.calls[0][0]).toContain('"Gone login"')
-    warn.mockRestore()
+    expect(() =>
+      resolveAccountRef(named('build login'), 'claude', undefined, undefined, 'ws-acme')
+    ).toThrow('"build login", which is no account of this machine')
+    // A process with no workspace names names the workspace by its id.
+    const nameless: AccountFacts = {
+      accounts: () => pool,
+      selectedAccountId: () => 'default',
+      workspaceClaudeAccount: () => 'Gone login'
+    }
+    expect(() => accountForLaunch(nameless, 'claude', undefined, 'ws-acme')).toThrow(
+      'The workspace "ws-acme" names'
+    )
   })
-  it("takes the selection's place under the same rotation: at its limit, the pool moves on", () => {
+  it('is strict at its limit: the account is kept, with the recommendation on as well', () => {
     const spent = pool.map((a) =>
-      a.id === 'build' ? { ...a, usage: { tightest: full, windows: [full] } } : a
+      a.id === 'build' ? { ...a, usable: false, usage: { tightest: full, windows: [full] } } : a
     )
     expect(
       resolveAccountRef(named('Build login', spent), 'claude', undefined, undefined, 'ws-acme').id
+    ).toBe('build')
+    const recommending: AccountFacts = {
+      ...named('Build login', spent),
+      useRecommendedAccount: () => true
+    }
+    expect(accountForLaunch(recommending, 'claude', undefined, 'ws-acme').id).toBe('build')
+    expect(accountForLaunch(recommending, 'claude', 'claude-fable-5-1', 'ws-acme').id).toBe('build')
+    // Out of the workspace, the same pool still rotates off the spent account.
+    expect(
+      accountForLaunch({ ...recommending, selectedAccountId: () => 'build' }, 'claude').id
     ).not.toBe('build')
+    // `any` asks for the pool's pick, and gets it, even in that workspace.
+    expect(resolveAccountRef(recommending, 'claude', 'any', undefined, 'ws-acme').id).not.toBe(
+      'build'
+    )
+    // An explicit ref still wins.
+    expect(resolveAccountRef(recommending, 'claude', 'Spare', undefined, 'ws-acme').id).toBe(
+      'spare'
+    )
   })
-  it('workspaceAccountId answers the id, or nothing', () => {
+  it('workspaceAccountId answers the id, nothing, or the refusal', () => {
     expect(workspaceAccountId(named('Build login'), 'claude', 'ws-acme')).toBe('build')
     expect(workspaceAccountId(named(undefined), 'claude', 'ws-acme')).toBeUndefined()
     expect(workspaceAccountId(named('Build login'), 'claude', null)).toBeUndefined()
+    expect(workspaceAccountId(named('Build login'), 'codex', 'ws-acme')).toBeUndefined()
+    expect(() => workspaceAccountId(named('Gone login'), 'claude', 'ws-acme')).toThrow(
+      'names the Claude account "Gone login"'
+    )
     expect(
       workspaceAccountId(
         { accounts: () => pool, selectedAccountId: () => undefined },

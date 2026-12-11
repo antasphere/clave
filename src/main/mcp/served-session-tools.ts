@@ -806,7 +806,10 @@ function resolvePin(ctx: Ctx, p: Payload): PinnedBlueprint {
 
 /** The spawn fields for a pinned session's account (ADR 0002): what the
  *  file names by label, `any` or nothing for the pool's pick. A name this
- *  Mac does not know falls back to the Default, and says so. */
+ *  Mac does not know falls back to the Default, and says so. Nothing named
+ *  in a workspace naming a Claude account takes that one (PRDCT-6183),
+ *  strictly: a label that no longer resolves refuses this session, said in
+ *  the notice, and never falls back to the Default. */
 function pinnedAccountFields(
   ctx: Ctx,
   session: PinnedBlueprintSession,
@@ -828,6 +831,15 @@ function pinnedAccountFields(
     ? undefined
     : ctx.shell.launchModel?.(provider, undefined, workspaceId)
   let account: { id: string; label: string }
+  if (!session.account) {
+    try {
+      account = resolveAccountRef(ctx, provider, undefined, model, workspaceId)
+    } catch (error) {
+      ctx.shell.notify(groupName, error instanceof Error ? error.message : String(error))
+      throw error
+    }
+    return spawnFieldsOf(provider, account)
+  }
   try {
     account = resolveAccountRef(ctx, provider, session.account, model, workspaceId)
   } catch {

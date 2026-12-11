@@ -214,7 +214,7 @@ export const OWNERSHIP_FIXTURE_SOURCES = Object.freeze({
   'src/main/sessions/session-manager.ts':
     'f8aef0f5f714569ae330280c716df7d7dda1396054fa2592983e576ae2b5a7fc',
   'src/main/server-child.ts': 'a52bcbe2fbac42a3a145b6eb7481eade568346dd71b8bbf3f4628f7de1f5a246',
-  'src/main/server-entry.ts': '74d7aa98e8d9bc2df4ee84df2fdaf08f73954c98414bb671a05410dff9874b62',
+  'src/main/server-entry.ts': 'eaef5e76dbb3e9187452da6357e9612b5cea1544ff185d56f30a986372606c95',
   'src/main/terminal-process/supervisor.ts':
     '91638099f61e11cee25ffcc4da233574cb96f4af85b3ce1d21b30fe7c0880ed7',
   'src/main/terminal-process/announcing.ts':

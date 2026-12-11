@@ -5,8 +5,10 @@
  * nothing follows the launch setting (the recommendation, or the selected
  * account while it has headroom, else the next one along); an unknown name
  * errors with the names that exist. Nothing named in a workspace that names
- * a Claude account (PRDCT-6183) starts on that account in the selection's
- * place. Over the facts a process can state
+ * a Claude account (PRDCT-6183) starts on that account, strictly: never
+ * rotated away at its limit, never swapped for the recommendation, and a
+ * label that no longer resolves refuses the start. Over the facts a process
+ * can state
  * (`AccountFacts`): the shell's MCP facts object in Electron main, the
  * standalone entry's settings source otherwise.
  */
@@ -14,7 +16,7 @@ import type { AccountOverride } from '@clave/contract/sessions'
 import type { PoolAccount } from '../../shared/account-pool'
 import { suggestedConnection } from '../../shared/launch-options'
 import { usageSummaryForModel } from '../../shared/usage-summary'
-import { matchWorkspaceAccount } from '../../shared/workspace-types'
+import { matchWorkspaceAccount, workspaceAccountRefusal } from '../../shared/workspace-types'
 import type { AccountProvider, ServedPoolAccount } from './served-core'
 
 export interface AccountFacts {
@@ -28,26 +30,55 @@ export interface AccountFacts {
    *  (PRDCT-6183, the workspace manager's `claudeAccountOf`), undefined when
    *  it names none; absent in a process with no workspace registry. */
   workspaceClaudeAccount?(workspaceId: string): string | undefined
+  /** A workspace's display name, what a refused start names; absent, the
+   *  sentence names the workspace by its id. */
+  workspaceName?(workspaceId: string): string | undefined
+}
+
+/** What the account a workspace names comes to, for a launch naming none
+ *  (PRDCT-6183): undefined when the launch is not Claude's or the workspace
+ *  names none; the account, by its exact label, one account; else the
+ *  refusal sentence of a label that no longer resolves (renamed, removed,
+ *  now on two accounts). */
+export function workspaceAccountOf(
+  facts: AccountFacts,
+  provider: AccountProvider,
+  workspaceId: string | null | undefined
+): { account: ServedPoolAccount } | { refusal: string } | undefined {
+  if (provider !== 'claude' || !workspaceId) return undefined
+  const label = facts.workspaceClaudeAccount?.(workspaceId)
+  if (label === undefined) return undefined
+  const match = matchWorkspaceAccount(facts.accounts('claude'), label)
+  if (match.ok) return { account: match.account }
+  const workspace = facts.workspaceName?.(workspaceId) ?? workspaceId
+  return { refusal: workspaceAccountRefusal(workspace, label, match) }
+}
+
+/** `workspaceAccountOf` as `clave_launch_options` reads it
+ *  (`LaunchOptionsInput.workspaceConnection`): the account's id to suggest,
+ *  or the refusal to say. */
+export function connectionOfWorkspace(
+  facts: AccountFacts,
+  provider: AccountProvider,
+  workspaceId: string | null | undefined
+): { id: string } | { refusal: string } | undefined {
+  const named = workspaceAccountOf(facts, provider, workspaceId)
+  return named && 'account' in named ? { id: named.account.id } : named
 }
 
 /** The id of the account a workspace names, in a launch naming none
- *  (PRDCT-6183): Claude only, by the exact label, one account. A label
- *  that no longer resolves (renamed, removed, now on two accounts) is never
- *  a failed launch: it goes on as before, and the process says why. */
+ *  (PRDCT-6183): Claude only, by the exact label, one account. Strict: a
+ *  label that no longer resolves throws the refusal sentence, so the launch
+ *  fails rather than starting on another account. */
 export function workspaceAccountId(
   facts: AccountFacts,
   provider: AccountProvider,
   workspaceId: string | null | undefined
 ): string | undefined {
-  if (provider !== 'claude' || !workspaceId) return undefined
-  const label = facts.workspaceClaudeAccount?.(workspaceId)
-  if (label === undefined) return undefined
-  const match = matchWorkspaceAccount(facts.accounts('claude'), label)
-  if (match.ok) return match.account.id
-  console.warn(
-    `[accounts] The workspace ${workspaceId} names the Claude account "${label}", ${match.why === 'none' ? 'which is no account here' : `which ${match.count} accounts carry`}: the launch takes the usual pick.`
-  )
-  return undefined
+  const named = workspaceAccountOf(facts, provider, workspaceId)
+  if (named === undefined) return undefined
+  if ('refusal' in named) throw new Error(named.refusal)
+  return named.account.id
 }
 
 export const poolOf = (accounts: ServedPoolAccount[]): PoolAccount[] =>
@@ -70,13 +101,22 @@ export const usageOf = (
  *  one while it has headroom, else the next along. `model` is the model
  *  the launch will run: a Claude account is judged for that model's caps.
  *  With a `workspaceId` naming a Claude account (PRDCT-6183), that account
- *  takes the selected one's place, under the same rotation. */
+ *  and no other: no rotation at its limit (the session shows its own limit
+ *  message), no recommendation over it; a label that no longer resolves
+ *  throws the refusal sentence. */
 export function accountForLaunch(
   facts: AccountFacts,
   provider: AccountProvider,
   model?: string,
   workspaceId?: string | null
 ): ServedPoolAccount {
+  // The workspace's account is strict: returned as it is, before the pool's
+  // pick, so one project's work never runs on another project's sign-in.
+  const named = workspaceAccountOf(facts, provider, workspaceId)
+  if (named !== undefined) {
+    if ('refusal' in named) throw new Error(named.refusal)
+    return named.account
+  }
   const accounts = facts.accounts(provider)
   // The rule lives once, in the shared module clave_launch_options answers
   // from too (PRDCT-4485): the connection it marks suggested is judged on its
@@ -87,7 +127,7 @@ export function accountForLaunch(
   // or profile is judged on what it names here, and may land elsewhere.
   const id = suggestedConnection(
     accounts,
-    workspaceAccountId(facts, provider, workspaceId) ?? facts.selectedAccountId(provider),
+    facts.selectedAccountId(provider),
     facts.useRecommendedAccount?.() ?? false,
     model
   )

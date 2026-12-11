@@ -73,7 +73,8 @@ export function shellRoutines(): RoutineService {
       // An account on Pi or OpenCode names a stored connection (PRDCT-4496).
       providerConnections: providerConnectionsManager,
       // The Claude account a workspace names for its sessions (PRDCT-6183).
-      workspaceClaudeAccount: (id) => workspaceManager.claudeAccountOf(id)
+      workspaceClaudeAccount: (id) => workspaceManager.claudeAccountOf(id),
+      workspaceName: (id) => workspaceManager.nameOf(id)
     }),
     storage: fileStorage(userData),
     dataDir: userData,

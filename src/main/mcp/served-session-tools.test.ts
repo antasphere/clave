@@ -69,6 +69,8 @@ interface World {
   screen: string[] | null
   /** This Mac's stored provider connections (PRDCT-4496). */
   providerViews: ProviderConnectionView[]
+  /** The Claude account label each workspace names (PRDCT-6183). */
+  workspaceAccounts: Record<string, string | undefined>
 }
 
 interface Harness {
@@ -103,6 +105,7 @@ function setup(partial: Partial<World> = {}): Harness {
     parents: {},
     screen: ['$ ls', 'a  b'],
     providerViews: [],
+    workspaceAccounts: {},
     ...partial
   }
   const calls: [string, unknown][] = []
@@ -215,6 +218,8 @@ function setup(partial: Partial<World> = {}): Harness {
     providerConnectionViews: () => w.providerViews,
     selectedAccountId: (provider) => w.selected[provider],
     useRecommendedAccount: () => w.useRecommendedAccount,
+    workspaceClaudeAccount: (id) => w.workspaceAccounts[id],
+    workspaceName: (id) => ({ ws1: 'One', ws2: 'Two' })[id],
     switchMode: () => w.switchMode,
     launchProfiles: (family) =>
       family === 'claude'
@@ -1255,6 +1260,48 @@ describe('opening a session', () => {
       expect(chosen()).toBe('acc-2')
     }
   )
+  // PRDCT-6183, verifier F2: an agent's open with nothing picked lands on
+  // the account its workspace names, strictly, and a label that no longer
+  // resolves refuses the open in the sentence, with nothing started.
+  it("with nothing picked, in a workspace naming a Claude account, spawns on that account's id, at its limit too", async () => {
+    const h = setup({ ...world(), workspaceAccounts: { ws1: 'Build login' } })
+    const full = { kind: 'weekly_all', scope: null, usedPercentage: 100, severity: 'critical' }
+    h.w.accounts.claude = [
+      { id: 'default', label: 'Default', usable: true },
+      { id: 'acc-2', label: 'Second', usable: true },
+      {
+        id: 'acc-build',
+        label: 'Build login',
+        usable: false,
+        usage: { tightest: full, windows: [full] }
+      }
+    ]
+    h.w.useRecommendedAccount = true
+    const options = (): Record<string, unknown> =>
+      (h.argsOf('sessions.start').at(-1) as { options: Record<string, unknown> }).options
+    await run(h, 'openSession', { cwd: '/proj', mode: 'claude' })
+    expect(options()).toMatchObject({
+      claudeProfileId: 'acc-build',
+      claudeProfileLabel: 'Build login',
+      workspaceId: 'ws1'
+    })
+    // An explicit pick still wins, and `any` is the pool's pick.
+    await run(h, 'openSession', { cwd: '/proj', mode: 'claude', account: 'Second' })
+    expect(options()).toMatchObject({ claudeProfileId: 'acc-2' })
+    await run(h, 'openSession', { cwd: '/proj', mode: 'claude', account: 'any' })
+    expect(options().claudeProfileId).not.toBe('acc-build')
+    // Codex keeps its own pool.
+    await run(h, 'openSession', { cwd: '/proj', mode: 'codex' })
+    expect(options()).toMatchObject({ codexAccountId: 'default' })
+    expect(options()).not.toHaveProperty('claudeProfileId')
+  })
+  it('with nothing picked, a workspace label that no longer resolves refuses the open in one sentence', async () => {
+    const h = setup({ ...world(), workspaceAccounts: { ws1: 'Gone login' } })
+    await expect(run(h, 'openSession', { cwd: '/proj', mode: 'claude' })).rejects.toThrow(
+      'The workspace "One" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+    expect(h.argsOf('sessions.start')).toHaveLength(0)
+  })
   it('starts on the pool’s account with the caller’s workspace, names it, places it, links it, records it', async () => {
     const h = setup(world())
     const out = await run(h, 'openSession', {
@@ -1775,6 +1822,37 @@ describe('launching a pinned group', () => {
       'Launching "Same" spawned no sessions — check that its directories exist'
     )
     expect(h.argsOf('sidebar.createGroup')).toHaveLength(1)
+  })
+  it('a pinned session naming no account starts on the account its workspace names, and a label that no longer resolves refuses it, never the Default (PRDCT-6183)', async () => {
+    const h = setup({ ...world(), windows: [], workspaceAccounts: { ws1: 'Build login' } })
+    h.w.accounts.claude = [
+      { id: 'default', label: 'Default', usable: true },
+      { id: 'acc-2', label: 'Second', usable: true },
+      { id: 'acc-build', label: 'Build login', usable: true }
+    ]
+    h.w.pins[0].sessions[0].account = undefined
+    await run(h, 'launchGroup', { group: 'Clave' })
+    expect(h.argsOf('sessions.start')[0]).toMatchObject({
+      options: {
+        claudeProfileId: 'acc-build',
+        claudeProfileLabel: 'Build login',
+        workspaceId: 'ws1'
+      }
+    })
+    resetServedLaunchesForTests()
+    h.calls.length = 0
+    h.w.workspaceAccounts.ws1 = 'Gone login'
+    await run(h, 'launchGroup', { group: 'Clave' })
+    // The Agent is refused; the shell beside it still starts.
+    const started = h.argsOf('sessions.start') as { options: Record<string, unknown> }[]
+    expect(started).toHaveLength(1)
+    expect(started[0].options.claudeMode).toBe(false)
+    expect(h.argsOf('notify')).toEqual([
+      [
+        'Clave',
+        'The workspace "One" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+      ]
+    ])
   })
   it("judges a pinned session's account for the model its chat will start on", async () => {
     // A pinned session names no model: it starts on the one its family's
