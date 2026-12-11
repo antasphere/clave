@@ -14,8 +14,9 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import path from 'node:path'
-import { REPO } from './harness.mjs'
+import { REPO, until } from './harness.mjs'
 import { fleetWorld, eventually, request } from './fixtures/fleet-world.mjs'
 
 const NAME = 'Test machine'
@@ -69,17 +70,28 @@ export async function run(t) {
     // The server's own workspace, read through the saved connection the way
     // `scripts/try.mjs` reads a trial server's.
     await request(server, '/workspaces/add', { rootDir: server.root })
-    await eventually(async () => {
-      try {
-        const list = await win.evaluate(
-          (id) => window.electronAPI.fleetWorkspaces(id),
-          answer.server.id
-        )
-        return Array.isArray(list) && list.some((w) => w.rootDir === server.root)
-      } catch {
-        return false
-      }
-    }, 'the server’s workspaces are readable through the saved connection')
+    // The server keeps a folder by its real path (/tmp is /private/tmp on a Mac).
+    const root = realpathSync(server.root)
+    let last = null
+    const readable = await until(
+      async () => {
+        try {
+          last = await win.evaluate(
+            (id) => window.electronAPI.fleetWorkspaces(id),
+            answer.server.id
+          )
+          return Array.isArray(last) && last.some((w) => realpathSync(w.rootDir) === root)
+        } catch (error) {
+          last = String(error?.message ?? error)
+          return false
+        }
+      },
+      { tries: 300, gapMs: 100 }
+    )
+    assert.ok(
+      readable,
+      `the server’s workspaces are readable through the saved connection (last read: ${JSON.stringify(last)})`
+    )
     t.check('its workspaces are readable through the saved connection', true)
 
     const listed = clave(['server', 'list', '--data-dir', mac.dir, '--json'])
