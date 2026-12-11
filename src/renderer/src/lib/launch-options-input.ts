@@ -42,6 +42,7 @@ import { useProviderConnectionsStore } from '../store/provider-connections-store
 import type { ServerSettings } from '../store/server-settings-state'
 import { localLaunchSource, serverLaunchSource, type LaunchSource } from './launch-source'
 import { localOpenProfileId } from './launch-model'
+import { serverWorkspaceAccount, serverWorkspaceNamesClaudeAccount } from './workspace-account'
 import {
   currentAccountSources,
   ownerViewFrom,
@@ -178,9 +179,26 @@ export function serverLaunchOptionsInput(
   serverId: string,
   name: string,
   settings: ServerSettings,
-  facts: WindowLaunchFacts
+  facts: WindowLaunchFacts,
+  /** The caller's workspace: one of this server naming a Claude account
+   *  (PRDCT-6183) is what an open naming none lands on there. */
+  workspaceId?: string | null
 ): LaunchOptionsInput {
   const source = serverLaunchSource(serverId, name, settings)
+  // The server's account the workspace names, matched in its own list, or
+  // the sentence an open naming none is refused with: the local road's shape
+  // (`connectionOfWorkspace`). A workspace naming none adds nothing.
+  const workspaceConnection = serverWorkspaceNamesClaudeAccount(workspaceId, serverId)
+    ? (pool: string): { id: string } | { refusal: string } | undefined => {
+        if (pool !== 'claude') return undefined
+        try {
+          const account = serverWorkspaceAccount(workspaceId, settings.claude)
+          return account ? { id: account.id } : undefined
+        } catch (error) {
+          return { refusal: error instanceof Error ? error.message : String(error) }
+        }
+      }
+    : undefined
   const sources: AccountSources = {
     claude: [],
     codex: [],
@@ -208,6 +226,7 @@ export function serverLaunchOptionsInput(
     selectedConnectionId: (pool) =>
       isPool(pool) ? (source.selectedAccountId(pool) ?? undefined) : undefined,
     preferRecommended: false,
+    ...(workspaceConnection ? { workspaceConnection } : {}),
     // The Mac does not know a server's remembered chat model (it lives in
     // the server's own preferences): the open profile names no model here.
     launchModel: () => undefined,

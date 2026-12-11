@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { launchOptions } from '../../../shared/launch-options'
 import { HARNESSES, HARNESS_BY_ID } from '../../../shared/harness'
 import { resolveProviderConnection } from '../../../shared/provider-connection-pick'
@@ -18,7 +18,8 @@ import {
   poolConnections,
   serverLaunchOptionsInput
 } from './launch-options-input'
-import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
+import { LOCAL_SERVER_ID, resourceKey } from '@clave/contract/fleet'
+import { useWorkspaceStore } from '../store/workspace-store'
 import type { ProviderCompanyId } from '@clave/contract/settings/provider-catalogue'
 import type { ProviderConnection } from '../../../preload/index.d'
 import { useProviderConnectionsStore } from '../store/provider-connections-store'
@@ -199,6 +200,92 @@ describe('serverLaunchOptionsInput', () => {
     ).harnesses.find((h) => h.id === 'claude')!
     expect(withRow.defaultModel).toBeNull()
     expect(withRow.launcherModel).toBe('opus')
+  })
+})
+
+describe("serverLaunchOptionsInput in a server's workspace naming a Claude account (PRDCT-6183)", () => {
+  // "Build login" is spent: the server pool's own pick is "Team".
+  const withBuild: ServerSettings = {
+    ...settings,
+    claude: [...settings.claude, claudeAccount('srv-build', 'Build login')],
+    usage: { ...settings.usage, claude: { ...settings.usage.claude, 'srv-build': week(100) } }
+  }
+  const ws = (server: string, id: string, claudeAccount?: string): Record<string, unknown> => ({
+    id: resourceKey('workspace', server, id),
+    name: id === 'acme' ? 'Client A' : id,
+    rootDir: `/work/${id}`,
+    profileFile: null,
+    createdAt: 1,
+    ...(claudeAccount !== undefined && { claudeAccount })
+  })
+  const setUp = (): void => {
+    useWorkspaceStore.setState({
+      serverWorkspaces: {
+        srv: [ws('srv', 'acme', 'Build login'), ws('srv', 'gone', 'Gone login'), ws('srv', 'bare')],
+        other: [ws('other', 'acme', 'Build login')]
+      } as never
+    })
+  }
+  const answerFor = (workspaceId?: string): ReturnType<typeof launchOptions> =>
+    launchOptions(serverLaunchOptionsInput('srv', 'Studio box', withBuild, facts, workspaceId))
+  const claudeOf = (
+    answer: ReturnType<typeof launchOptions>
+  ): ReturnType<typeof launchOptions>['harnesses'][number] =>
+    answer.harnesses.find((h) => h.id === 'claude')!
+  afterEach(() => useWorkspaceStore.setState({ serverWorkspaces: {} }))
+
+  it("suggests the server's account of the label, at its limit too", () => {
+    setUp()
+    const input = serverLaunchOptionsInput(
+      'srv',
+      'Studio box',
+      withBuild,
+      facts,
+      resourceKey('workspace', 'srv', 'acme')
+    )
+    expect(input.workspaceConnection?.('claude')).toEqual({ id: 'srv-build' })
+    expect(input.workspaceConnection?.('codex')).toBeUndefined()
+    const claude = claudeOf(launchOptions(input))
+    expect(claude.connections.filter((c) => c.suggested).map((c) => c.id)).toEqual(['srv-build'])
+    // The pool's pick, before: "Team".
+    expect(
+      claudeOf(answerFor())
+        .connections.filter((c) => c.suggested)
+        .map((c) => c.id)
+    ).toEqual(['srv-2'])
+  })
+
+  it('says the refusal and suggests none when the label is gone', () => {
+    setUp()
+    const refusal =
+      'The workspace "gone" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    const input = serverLaunchOptionsInput(
+      'srv',
+      'Studio box',
+      withBuild,
+      facts,
+      resourceKey('workspace', 'srv', 'gone')
+    )
+    expect(input.workspaceConnection?.('claude')).toEqual({ refusal })
+    const claude = claudeOf(launchOptions(input))
+    expect(claude.connections.filter((c) => c.suggested)).toEqual([])
+    expect(claude.connectionNote).toBe(refusal)
+  })
+
+  it("answers as before in a server workspace naming none, and for a caller in another server's workspace", () => {
+    setUp()
+    const before = answerFor()
+    expect(answerFor(resourceKey('workspace', 'srv', 'bare'))).toEqual(before)
+    expect(answerFor(resourceKey('workspace', 'other', 'acme'))).toEqual(before)
+    expect(
+      serverLaunchOptionsInput(
+        'srv',
+        'Studio box',
+        withBuild,
+        facts,
+        resourceKey('workspace', 'srv', 'bare')
+      )
+    ).not.toHaveProperty('workspaceConnection')
   })
 })
 

@@ -2190,6 +2190,75 @@ describe('clave_launch_options on the window road lists the writing styles', () 
   })
 })
 
+describe("clave_launch_options for a server reads the caller's workspace (PRDCT-6183)", () => {
+  const remote = resourceKey('workspace', 'srv', 'acme')
+  const askAs = async (payload: Record<string, unknown>): Promise<unknown> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ ok: boolean; result?: unknown }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: 'options', command: 'launchOptions', payload })
+    try {
+      return await response
+    } finally {
+      unsubscribe()
+    }
+  }
+  beforeEach(() => {
+    useFleetStore.setState({
+      connections: [{ id: 'srv', name: 'Studio box', url: 'http://srv', enabled: true }] as never,
+      statuses: { srv: { serverId: 'srv', state: 'connected' } } as never
+    })
+    launchInput.server.mockReset()
+    launchInput.server.mockImplementation((serverId: string, name: string) => ({
+      machine: { id: serverId, name },
+      harnesses: [],
+      presence: () => undefined,
+      profiles: () => [],
+      defaultProfileId: () => undefined,
+      openProfileId: () => undefined,
+      models: () => 'unavailable',
+      harnessSettings: {},
+      interactionMode: 'chat',
+      connections: () => [],
+      selectedConnectionId: () => undefined,
+      preferRecommended: false,
+      launchModel: () => undefined,
+      writingStyles: null,
+      now: 1
+    }))
+  })
+  afterEach(() => {
+    useFleetStore.setState({ connections: [], statuses: {} } as never)
+    useSessionStore.setState({ sessions: [] })
+    useWorkspaceStore.setState({ activeWorkspaceId: null })
+    launchInput.server.mockReset()
+  })
+  const workspaceArg = (): unknown => launchInput.server.mock.calls.at(-1)?.[4]
+
+  it("hands the calling tab's workspace to the server's input", async () => {
+    useSessionStore.setState({
+      sessions: [{ id: 'caller', name: 'Agent', workspaceId: remote } as never]
+    })
+    await askAs({ server: 'srv', callerSessionId: 'caller' })
+    expect(workspaceArg()).toBe(remote)
+  })
+
+  it("with no calling tab, the active workspace only when it is that server's", async () => {
+    useWorkspaceStore.setState({ activeWorkspaceId: remote })
+    await askAs({ server: 'srv' })
+    expect(workspaceArg()).toBe(remote)
+    useWorkspaceStore.setState({ activeWorkspaceId: 'acme' })
+    await askAs({ server: 'srv' })
+    expect(workspaceArg()).toBeUndefined()
+  })
+})
+
 // Lane C of the harness wave (PRDCT-4496), verifier's F1: the window's listing
 // and its open read the same list of a server's stored connections.
 describe("clave_launch_options and clave_open_session agree on a server's stored connection", () => {

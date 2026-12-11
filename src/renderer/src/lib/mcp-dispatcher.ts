@@ -104,7 +104,7 @@ import type { CodexModels } from './launch-options-input'
 import { useLaunchSettingsStore } from '../store/launch-settings-store'
 import { useAgentUpdatesStore } from '../store/agent-updates-store'
 import { useAccountPolicyStore } from '../store/account-policy-store'
-import { getWorkspaceById } from '../store/workspace-store'
+import { getWorkspaceById, workspaceServer } from '../store/workspace-store'
 import {
   buildCheckpointProvenance,
   buildProvenanceHeader
@@ -2226,7 +2226,10 @@ function handlePinnedState(payload: { pinnedId: string }): unknown {
  *  this Mac from its own stores. The server reference resolves as
  *  `clave_open_session`'s does. Codex's models are this Mac's list, as the
  *  launcher offers them under every machine. */
-async function handleLaunchOptions(payload: { server?: string }): Promise<unknown> {
+async function handleLaunchOptions(payload: {
+  server?: string
+  callerSessionId?: string
+}): Promise<unknown> {
   // Loaded on the call: the launch sources and the server settings pull in
   // the usage store, which starts its polling on import.
   const [{ localLaunchOptionsInput, serverLaunchOptionsInput }, serverSettings] = await Promise.all(
@@ -2322,7 +2325,21 @@ async function handleLaunchOptions(payload: { server?: string }): Promise<unknow
   if (serverSettingsFor(serverId).status !== 'ready')
     await loadServerSettings(serverId).catch(() => undefined)
   const name = useFleetStore.getState().connections.find((c) => c.id === serverId)?.name ?? serverId
-  return launchOptions(serverLaunchOptionsInput(serverId, name, serverSettingsFor(serverId), facts))
+  // The caller's workspace (PRDCT-6183): the calling tab's, else the window's
+  // active one when it is that server's. One of that server naming a Claude
+  // account is what an open naming none lands on there.
+  const caller = payload.callerSessionId
+    ? useSessionStore.getState().sessions.find((s) => s.id === payload.callerSessionId)
+    : undefined
+  const active = useWorkspaceStore.getState().activeWorkspaceId
+  const workspaceId = caller
+    ? caller.workspaceId
+    : workspaceServer(active) === serverId
+      ? active
+      : undefined
+  return launchOptions(
+    serverLaunchOptionsInput(serverId, name, serverSettingsFor(serverId), facts, workspaceId)
+  )
 }
 
 async function execute(command: string, payload: unknown): Promise<unknown> {
@@ -2344,7 +2361,7 @@ async function execute(command: string, payload: unknown): Promise<unknown> {
         payload as Parameters<typeof openSessionProgrammatically>[0]
       )
     case 'launchOptions':
-      return handleLaunchOptions(payload as { server?: string })
+      return handleLaunchOptions(payload as { server?: string; callerSessionId?: string })
     case 'moveSession':
       return handleMoveSession(payload as Parameters<typeof handleMoveSession>[0])
     case 'launchGroup':
