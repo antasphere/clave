@@ -26,9 +26,10 @@ import { fileURLToPath } from 'node:url'
 
 export const USAGE = `Usage: clave <command> [--json] [--data-dir <dir>]
 
-  workspace add <dir> [--key <key>] [--name <name>] [--profile <file>]
+  workspace add <dir> [--key <key>] [--name <name>] [--profile <file>] [--account <label>]
                         register a folder as a workspace of the server; the same
-                        folder again is answered as it stands
+                        folder again is answered as it stands. --account names the
+                        Claude account its sessions run on when none is picked
   workspace list        the workspaces of the server
   account add <label>   add a Claude account with the setup token read from stdin;
                         the same label again replaces its token
@@ -71,14 +72,14 @@ class HttpRefusal extends Refusal {
 const usage = (sentence) => new Refusal(sentence, 2)
 
 const VERBS = {
-  'workspace add': { positional: 1, options: ['--key', '--name', '--profile'] },
+  'workspace add': { positional: 1, options: ['--key', '--name', '--profile', '--account'] },
   'workspace list': { positional: 0, options: [] },
   'account add': { positional: 1, options: [] },
   'account list': { positional: 0, options: [] },
   'account rm': { positional: 1, options: [] },
   status: { positional: 0, options: [] }
 }
-const VALUE_OPTIONS = ['--data-dir', '--key', '--name', '--profile']
+const VALUE_OPTIONS = ['--data-dir', '--key', '--name', '--profile', '--account']
 
 /**
  * The command line, unresolved: paths stay as given (`run` resolves them
@@ -144,7 +145,8 @@ export function parseArgs(argv) {
     dataDir: values['--data-dir'] ?? null,
     key: values['--key'],
     name: values['--name'],
-    profile: values['--profile']
+    profile: values['--profile'],
+    account: values['--account']
   }
 }
 
@@ -298,7 +300,8 @@ const workspaceOut = (w) => ({
   key: typeof w.key === 'string' ? w.key : null,
   name: w.name,
   rootDir: w.rootDir,
-  profileFile: w.profileFile ?? null
+  profileFile: w.profileFile ?? null,
+  claudeAccount: typeof w.claudeAccount === 'string' ? w.claudeAccount : null
 })
 
 const accountOut = (a) => ({
@@ -332,6 +335,7 @@ function oneByLabel(accounts, label) {
 async function workspaceAdd(args, call, io) {
   const body = { rootDir: path.resolve(io.cwd, args.value) }
   if (args.key !== undefined) body.key = args.key
+  if (args.account !== undefined) body.claudeAccount = args.account
   if (args.name !== undefined) body.name = args.name
   if (args.profile !== undefined) body.profileFile = path.resolve(io.cwd, args.profile)
   let answer
@@ -355,10 +359,20 @@ async function workspaceAdd(args, call, io) {
   if (!answer.workspace || typeof answer.workspace.id !== 'string')
     throw new Refusal('The server did not answer the workspace it added.')
   const workspace = workspaceOut(answer.workspace)
+  // A server released before the workspace's account (PRDCT-6183) takes the
+  // add and drops the field: its answer is the proof.
+  if (args.account !== undefined && workspace.claudeAccount === null)
+    throw new Refusal(
+      'This Clave server is too old for `clave workspace add --account`: update it.'
+    )
   const created = answer.created === true
+  const accountChanged = answer.accountChanged === true
+  const said = `${created ? 'Added the workspace' : 'Already a workspace:'} ${workspace.name} (${workspace.id}${workspace.key ? `, key ${workspace.key}` : ''}) at ${workspace.rootDir}.`
   return {
-    json: { created, workspace },
-    text: `${created ? 'Added the workspace' : 'Already a workspace:'} ${workspace.name} (${workspace.id}${workspace.key ? `, key ${workspace.key}` : ''}) at ${workspace.rootDir}.`
+    json: { created, accountChanged, workspace },
+    text: workspace.claudeAccount
+      ? `${said} ${accountChanged ? 'Its Claude account is now' : 'Its Claude account:'} ${workspace.claudeAccount}.`
+      : said
   }
 }
 
@@ -372,7 +386,11 @@ async function workspaceList(_args, call) {
     text:
       workspaces.length === 0
         ? 'No workspaces.'
-        : workspaces.map((w) => `${w.id}  ${w.key ?? '-'}  ${w.name}  ${w.rootDir}`).join('\n')
+        : workspaces
+            .map(
+              (w) => `${w.id}  ${w.key ?? '-'}  ${w.name}  ${w.rootDir}  ${w.claudeAccount ?? '-'}`
+            )
+            .join('\n')
   }
 }
 
