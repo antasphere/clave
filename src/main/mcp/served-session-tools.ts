@@ -854,7 +854,15 @@ function pinnedAccountFields(
     ? undefined
     : ctx.shell.launchModel?.(provider, undefined, workspaceId)
   let account: { id: string; label: string }
-  if (!session.account) {
+  // In a workspace naming a Claude account (PRDCT-6183), with "Use the
+  // recommended account" on, a saved label is not read, as the window's
+  // pinned groups do (`pinned-store.ts`): the session runs on the
+  // workspace's account. Elsewhere the saved label is read as before.
+  const unread =
+    session.account !== undefined &&
+    ctx.shell.useRecommendedAccount?.() === true &&
+    workspaceAccountOf(ctx.shell, provider, workspaceId) !== undefined
+  if (!session.account || unread) {
     try {
       account = resolveAccountRef(ctx, provider, undefined, model, workspaceId)
     } catch (error) {

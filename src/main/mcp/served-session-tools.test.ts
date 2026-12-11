@@ -1931,6 +1931,37 @@ describe('launching a pinned group', () => {
     })
     expect(h.argsOf('notify')).toEqual([])
   })
+  it('with the recommendation on, a saved label is not read in a workspace naming an account, and is read elsewhere', async () => {
+    const accounts = [
+      { id: 'default', label: 'Default', usable: true },
+      { id: 'acc-build', label: 'Build login', usable: true },
+      { id: 'acc-2', label: 'Second', usable: true }
+    ]
+    const h = setup({ ...world(), windows: [], workspaceAccounts: { ws1: 'Build login' } })
+    h.w.accounts.claude = accounts
+    h.w.useRecommendedAccount = true
+    await run(h, 'launchGroup', { group: 'Clave' })
+    expect(h.argsOf('sessions.start')[0]).toMatchObject({
+      options: { claudeProfileId: 'acc-build', claudeProfileLabel: 'Build login' }
+    })
+    // The recommendation off, the label named explicitly wins.
+    resetServedLaunchesForTests()
+    h.calls.length = 0
+    h.w.useRecommendedAccount = false
+    await run(h, 'launchGroup', { group: 'Clave' })
+    expect(h.argsOf('sessions.start')[0]).toMatchObject({
+      options: { claudeProfileId: 'acc-2', claudeProfileLabel: 'Second' }
+    })
+    // Outside such a workspace the tools road reads it as before, recommendation on.
+    resetServedLaunchesForTests()
+    const outside = setup({ ...world(), windows: [] })
+    outside.w.accounts.claude = accounts
+    outside.w.useRecommendedAccount = true
+    await run(outside, 'launchGroup', { group: 'Clave' })
+    expect(outside.argsOf('sessions.start')[0]).toMatchObject({
+      options: { claudeProfileId: 'acc-2', claudeProfileLabel: 'Second' }
+    })
+  })
   it("a pinned session saved with no account follows the workspace's account when it changes", async () => {
     const h = setup({ ...world(), windows: [], workspaceAccounts: { ws1: 'Build login' } })
     h.w.accounts.claude = [
