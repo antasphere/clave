@@ -3,7 +3,7 @@
 `clave` sets a Clave server's workspaces and Claude accounts from a shell: a provisioning script, an agent, or a person on a machine with no window to click in. It talks to the server over the same HTTP API the app's settings use, with the bearer token the server keeps in its data folder, so it works on a Mac running the app and on a server running the daemon alike. On the other side, `clave server` saves a remote server in the Clave app of the computer you run it on, as Settings → Servers does ([below](#saving-a-remote-server-in-the-app)).
 
 ```sh
-clave workspace add <dir> [--key <key>] [--name <name>] [--profile <file>]
+clave workspace add <dir> [--key <key>] [--name <name>] [--profile <file>] [--account <label>]
 clave workspace list
 clave account add <label>          # the token on stdin; the same label replaces its token
 clave account list                 # never a token
@@ -52,7 +52,14 @@ A folder counts only when its `clave-server.json` names an address and a token a
 
 **`workspace add <dir>`** registers a folder as a workspace of the server. `<dir>` and `--profile <file>` are resolved from the folder you run the command in, and sent as absolute paths. `--key` is a stable name a script finds the workspace by (letters, digits, `.`, `_`, `-`, up to 128, starting with a letter or a digit), unique on the server; without it, the server reads the profile `.clave` file's top-level `key`. The server decides: it checks the folder, refuses one inside or around a registered workspace, a key already on another folder, and a key that differs from the one the folder or its profile carries. The same folder again is answered as it stands (`created: false`), so running the command twice is safe. A server from before this command is refused with ``This Clave server is too old for `clave workspace add`: update it.``
 
-**`workspace list`** lists the server's workspaces.
+`--account <label>` names the Claude account the workspace's sessions run on when none is picked ([Workspaces](workspaces.md#the-workspaces-claude-account)): the label of exactly one Claude account of that server, matched exactly, never `Default`. On a new folder it is stored; on a folder already registered a different label replaces the one stored (`accountChanged: true`), and the same label again changes nothing. A label naming no account or several is refused in the server's sentence. The account is strict: a session or routine started there with nothing picked runs on it even at its limit, never on another account, and a label that later stops resolving (the account renamed or removed) refuses the start in one sentence naming the workspace and the label, so one project's work never runs on another project's sign-in. A server that adds the folder but does not keep the account (released before it) is refused with ``This Clave server is too old for `clave workspace add --account`: update it.``; the folder is then registered without an account.
+
+```sh
+claude setup-token | clave account add "Build login"
+clave workspace add ~/work/acme --key acme --account "Build login"
+```
+
+**`workspace list`** lists the server's workspaces: id, key, name, folder and Claude account, `-` where there is none.
 
 **`account add <label>`** reads a Claude setup token (`claude setup-token`) from stdin, never from an argument, and stores it on the account with that label: added when there is none (`created: true`), its token replaced when there is one (`created: false`). A token the server refuses leaves nothing behind: an account just added is removed again, an existing one keeps the token it had. Two accounts with the same label are refused as ambiguous (rename one in Clave), and so is the label `Default`, the machine's own login, which is not an account a script manages. The token stored, the server reads the account's limits with it once; that read failing is reported (`firstRead`) but is not a refusal.
 
@@ -108,8 +115,8 @@ A token never appears in an argument, on stdout or stderr, or in an error: a sen
 
 One object on one line of stdout; stderr may still carry the sentences above. `server` is `{ "kind": "daemon" | "app" | "given", "dataDir", "url" }` (`given` for `--data-dir` or `CLAVE_DATA_DIR`).
 
-- `workspace add`: `{ "ok": true, "server", "created": bool, "workspace": { "id", "key", "name", "rootDir", "profileFile" } }`
-- `workspace list`: `{ "ok": true, "server", "workspaces": [ { "id", "key", "name", "rootDir", "profileFile" } ] }` (`key` null when none)
+- `workspace add`: `{ "ok": true, "server", "created": bool, "accountChanged": bool, "workspace": { "id", "key", "name", "rootDir", "profileFile", "claudeAccount" } }` (`accountChanged` true when the add replaced the account of a folder already registered)
+- `workspace list`: `{ "ok": true, "server", "workspaces": [ { "id", "key", "name", "rootDir", "profileFile", "claudeAccount" } ] }` (`key` and `claudeAccount` null when none)
 - `account add`: `{ "ok": true, "server", "created": bool, "account": { "id", "label", "hasToken": true }, "firstRead": { "ok": bool, "error"?: string } }`
 - `account list`: `{ "ok": true, "server", "accounts": [ { "id", "label", "hasToken", "tokenInvalid" } ] }` (the Default machine login not listed)
 - `account rm`: `{ "ok": true, "server", "removed": { "id", "label" } }`
@@ -128,14 +135,14 @@ For example, on a Mac where the command found the daemon by searching:
 
 ```sh
 $ clave workspace add ~/work/acme --key acme --json
-{"ok":true,"server":{"kind":"daemon","dataDir":"/home/me/.local/share/clave-server","url":"http://127.0.0.1:43127"},"created":true,"workspace":{"id":"…","key":"acme","name":"Acme","rootDir":"/home/me/work/acme","profileFile":null}}
+{"ok":true,"server":{"kind":"daemon","dataDir":"/home/me/.local/share/clave-server","url":"http://127.0.0.1:43127"},"created":true,"accountChanged":false,"workspace":{"id":"…","key":"acme","name":"Acme","rootDir":"/home/me/work/acme","profileFile":null,"claudeAccount":null}}
 ```
 
 On a server installed by `install-server.sh`, its launcher sets `CLAVE_DATA_DIR`, so the command does not search and `kind` reads `"given"`:
 
 ```sh
 $ clave workspace add ~/work/acme --key acme --json
-{"ok":true,"server":{"kind":"given","dataDir":"/home/me/.local/share/clave-server","url":"http://127.0.0.1:43127"},"created":true,"workspace":{"id":"…","key":"acme","name":"Acme","rootDir":"/home/me/work/acme","profileFile":null}}
+{"ok":true,"server":{"kind":"given","dataDir":"/home/me/.local/share/clave-server","url":"http://127.0.0.1:43127"},"created":true,"accountChanged":false,"workspace":{"id":"…","key":"acme","name":"Acme","rootDir":"/home/me/work/acme","profileFile":null,"claudeAccount":null}}
 ```
 
 The script is `scripts/clave.mjs`: one Node file with no dependency, tested by `scripts/clave.test.mjs`. The app's side of the inbox is `src/main/server-connections/inbox.ts`.

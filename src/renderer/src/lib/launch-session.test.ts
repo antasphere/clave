@@ -16,6 +16,9 @@ const f = vi.hoisted(() => ({
   focusedSessionId: null as string | null,
   accountId: null as string | null,
   accountCalls: [] as [string, string | undefined, string | undefined][],
+  // PRDCT-6183: the workspace each Claude pick was asked in.
+  accountWorkspaces: [] as (string | null | undefined)[],
+  accountRefusal: null as string | null,
   launchModel: vi.fn(async () => undefined as string | undefined),
   modes: { codexMode: true } as Record<string, boolean>,
   activeWorkspaceId: 'workspace' as string | null,
@@ -53,8 +56,10 @@ vi.mock('../store/codex-account-store', () => ({
   codexAccountSpawnFields: (p: { id: string }) => ({ codexAccountId: p.id })
 }))
 vi.mock('./switch-account', () => ({
-  accountForLaunch: (provider: string, id: string, model?: string) => {
+  accountForLaunch: (provider: string, id: string, model?: string, workspaceId?: string | null) => {
     f.accountCalls.push([provider, id, model])
+    f.accountWorkspaces.push(workspaceId)
+    if (f.accountRefusal && provider === 'claude') throw new Error(f.accountRefusal)
     return { id: f.accountId ?? id }
   }
 }))
@@ -89,6 +94,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   f.accountId = null
   f.accountCalls = []
+  f.accountWorkspaces = []
+  f.accountRefusal = null
   f.launchModel.mockReset()
   f.launchModel.mockResolvedValue(undefined)
   f.modes = { codexMode: true }
@@ -314,10 +321,28 @@ describe('launchSession acknowledgement and opt-in errors', () => {
     })
     // The picked model wins over the composer's remembered one.
     expect(f.accountCalls).toEqual([['claude', undefined, 'claude-fable-5-1[1m]']])
+    // Asked in the launch's workspace, which may name its Claude account (PRDCT-6183).
+    expect(f.accountWorkspaces).toEqual(['capture-workspace'])
     expect(f.spawn).toHaveBeenCalledWith(
       '/private/triage',
       expect.objectContaining({ model: 'claude-fable-5-1[1m]', permissionMode: 'acceptEdits' })
     )
+  })
+
+  // PRDCT-6183: the workspace's Claude account is strict; a label that no
+  // longer resolves refuses the launch in the launch notice, spawning nothing.
+  it("says a workspace account's refusal in the launch notice and starts nothing", async () => {
+    vi.stubGlobal('window', { electronAPI: { spawnSession: f.spawn } })
+    f.modes = { claudeMode: true }
+    f.accountRefusal =
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    const claude = { ...request, setup: { kind: 'claude' as const, dangerousMode: false } }
+    expect(await launchSession(claude)).toBeNull()
+    expect(f.notice).toHaveBeenCalledWith(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+    expect(f.spawn).not.toHaveBeenCalled()
+    await expect(launchSession({ ...claude, throwOnError: true })).rejects.toThrow('Gone login')
   })
 
   it('never sends a rung with a skip-approvals launch, nor a model it was not given', async () => {
@@ -662,6 +687,21 @@ describe('launches in a server workspace (#241)', () => {
     expect(await launchSession({ setup, cwd: { kind: 'workspace-root' } })).toBeNull()
     expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('could not start the session'))
     expect(f.setState).not.toHaveBeenCalled()
+  })
+
+  // PRDCT-6183: the server refusing a workspace's Claude account that no
+  // longer resolves is said in the server's own sentence.
+  it("says the server's refusal of the workspace's Claude account in its own words", async () => {
+    withServer()
+    f.fleetStart.mockRejectedValue(
+      new Error(
+        `Error invoking remote method 'fleet:start': Error: The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).`
+      )
+    )
+    expect(await launchSession({ setup, cwd: { kind: 'workspace-root' } })).toBeNull()
+    expect(f.notice).toHaveBeenCalledWith(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
   })
 })
 

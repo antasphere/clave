@@ -71,7 +71,10 @@ export function shellRoutines(): RoutineService {
       preference: (key) => preferencesManager.get(key as keyof Preferences),
       launchModel: rememberedSpawnModel,
       // An account on Pi or OpenCode names a stored connection (PRDCT-4496).
-      providerConnections: providerConnectionsManager
+      providerConnections: providerConnectionsManager,
+      // The Claude account a workspace names for its sessions (PRDCT-6183).
+      workspaceClaudeAccount: (id) => workspaceManager.claudeAccountOf(id),
+      workspaceName: (id) => workspaceManager.nameOf(id)
     }),
     storage: fileStorage(userData),
     dataDir: userData,

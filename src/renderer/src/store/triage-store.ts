@@ -7,8 +7,21 @@ import { selectedLaunchProfile, useLaunchProfileStore } from './launch-profile-s
 import { claudeProfileUsable, useClaudeProfileStore } from './claude-profile-store'
 import { codexAccountUsable, useCodexAccountStore } from './codex-account-store'
 import { BUILT_IN_LAUNCH_PROFILES } from '../../../shared/agent-launch'
+import { workspaceClaudeAccountId, workspaceNamesClaudeAccount } from '../lib/workspace-account'
 
-function selection(requested?: TriageProvider): TriageSelection {
+/** The Claude account a triage in a workspace of this Mac naming one starts
+ *  on (PRDCT-6183): that account, or '' when its label no longer resolves, so
+ *  the form says the account is missing and the person picks one. */
+function workspaceTriageAccount(workspace: string | null): string {
+  try {
+    return workspaceClaudeAccountId(workspace) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** What the triage form starts on. Exported for its unit test. */
+export function selection(requested?: TriageProvider): TriageSelection {
   const workspace = getActiveWorkspaceId()
   const last = getLastAgentSetup(workspace)
   const provider = requested ?? (last.kind === 'codex' ? 'codex' : 'claude')
@@ -21,7 +34,9 @@ function selection(requested?: TriageProvider): TriageSelection {
         : selectedLaunchProfile(provider, workspace).id,
     accountId:
       provider === 'claude'
-        ? (same && last.claudeProfileId) || useClaudeProfileStore.getState().selectedProfileId
+        ? workspaceNamesClaudeAccount(workspace)
+          ? workspaceTriageAccount(workspace)
+          : (same && last.claudeProfileId) || useClaudeProfileStore.getState().selectedProfileId
         : (same && last.codexAccountId) || useCodexAccountStore.getState().selectedAccountId,
     dangerousMode: same && last.dangerousMode
   }

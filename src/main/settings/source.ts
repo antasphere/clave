@@ -53,7 +53,12 @@ import type {
   AntasphereHandoff,
   AntasphereSignInResult
 } from '../../shared/antasphere-account-types'
-import { hasDuplicateKey, isWorkspaceKey, type Workspace } from '../../shared/workspace-types'
+import {
+  hasDuplicateKey,
+  isClaudeAccountLabel,
+  isWorkspaceKey,
+  type Workspace
+} from '../../shared/workspace-types'
 import type { LaunchProfile } from '../../shared/agent-launch'
 import type {
   HelperAccount,
@@ -266,7 +271,8 @@ export function isWorkspace(x: unknown): x is Workspace {
     w.rootDir.length > 0 &&
     (w.profileFile === null || typeof w.profileFile === 'string') &&
     typeof w.createdAt === 'number' &&
-    (w.key === undefined || isWorkspaceKey(w.key))
+    (w.key === undefined || isWorkspaceKey(w.key)) &&
+    (w.claudeAccount === undefined || isClaudeAccountLabel(w.claudeAccount))
   )
 }
 
@@ -577,12 +583,21 @@ export function settingsSourceFromManagers(m: SettingsManagers): SettingsSourceS
         // and not a string is refused as a key, never dropped.
         const raw = (input ?? {}) as Partial<Record<keyof typeof input, unknown>>
         const key = raw.key ?? undefined
-        const outcome = m.workspaces.add({
-          rootDir: typeof raw.rootDir === 'string' ? raw.rootDir : '',
-          ...(key !== undefined && { key: typeof key === 'string' ? key : '' }),
-          ...(typeof raw.name === 'string' && { name: raw.name }),
-          ...(typeof raw.profileFile === 'string' && { profileFile: raw.profileFile })
-        })
+        // The same for the Claude account (PRDCT-6183), matched against this
+        // server's own accounts.
+        const claudeAccount = raw.claudeAccount ?? undefined
+        const outcome = m.workspaces.add(
+          {
+            rootDir: typeof raw.rootDir === 'string' ? raw.rootDir : '',
+            ...(key !== undefined && { key: typeof key === 'string' ? key : '' }),
+            ...(claudeAccount !== undefined && {
+              claudeAccount: typeof claudeAccount === 'string' ? claudeAccount : ''
+            }),
+            ...(typeof raw.name === 'string' && { name: raw.name }),
+            ...(typeof raw.profileFile === 'string' && { profileFile: raw.profileFile })
+          },
+          claudeAccount !== undefined ? m.claudeAccounts.list() : []
+        )
         if (!outcome.ok) return outcome
         // The registry is written: a trust store that fails is said, and the
         // add still answers and is told (the person can trust the root by hand).
@@ -603,6 +618,7 @@ export function settingsSourceFromManagers(m: SettingsManagers): SettingsSourceS
         return {
           ok: true as const,
           created: outcome.created,
+          accountChanged: outcome.accountChanged,
           workspace: outcome.workspace,
           ...state
         }

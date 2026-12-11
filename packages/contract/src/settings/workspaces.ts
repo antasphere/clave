@@ -26,7 +26,11 @@ export const WorkspaceView = Schema.Struct({
   createdAt: Schema.Number,
   /** The registry hint naming the same tree on another machine
    *  (PRDCT-5822): unique in a registry, `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. */
-  key: Schema.optional(Schema.String)
+  key: Schema.optional(Schema.String),
+  /** The Claude account the workspace's sessions run on when none is picked
+   *  (PRDCT-6183): the account's label, not blank, 120 characters at most,
+   *  no control character. Absent: the server's own selection, as before. */
+  claudeAccount: Schema.optional(Schema.String)
 })
 
 /** Pins are stored opaquely: the client's pinned store owns their shape. */
@@ -116,7 +120,13 @@ export const AddWorkspaceRefusal = Schema.Literal(
   'key-mismatch',
   'invalid-key',
   'invalid-profile',
-  'too-broad'
+  'too-broad',
+  // PRDCT-6183: the label of `claudeAccount` is malformed, is the machine's
+  // own login, names no Claude account of this server, or names several.
+  'invalid-account',
+  'default-account',
+  'unknown-account',
+  'ambiguous-account'
 )
 
 /** `workspace:add` — the server adds a workspace itself (PRDCT-5822): it
@@ -125,11 +135,16 @@ export const AddWorkspaceRefusal = Schema.Literal(
  *  already registered is answered as it stands (`created: false`), its key
  *  written when it had none and one is given. The key, when absent, is read
  *  from the profile file's top-level `key`; a key that differs from the
- *  file's, or that already names another root, is refused. */
+ *  file's, or that already names another root, is refused. A given
+ *  `claudeAccount` (PRDCT-6183) is a label naming exactly one Claude account
+ *  of the server: stored on a new workspace, and on a root already
+ *  registered it replaces the one stored when it differs (`accountChanged`). */
 export const AddWorkspace = Command.define('AddWorkspace', {
   payload: Schema.Struct({
     rootDir: Schema.String,
     key: Schema.optional(Schema.String),
+    /** The Claude account's label (PRDCT-6183). */
+    claudeAccount: Schema.optional(Schema.String),
     name: Schema.optional(Schema.String),
     /** Absolute, or relative to the root. */
     profileFile: Schema.optional(Schema.NullOr(Schema.String)),
@@ -139,6 +154,9 @@ export const AddWorkspace = Command.define('AddWorkspace', {
     Schema.Struct({
       ok: Schema.Literal(true),
       created: Schema.Boolean,
+      /** The add replaced the workspace's Claude account (PRDCT-6183);
+       *  absent from a server released before the field. */
+      accountChanged: Schema.optional(Schema.Boolean),
       workspace: WorkspaceView,
       workspaces: Schema.Array(WorkspaceView),
       pins: PinsView,

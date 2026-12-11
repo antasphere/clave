@@ -580,11 +580,45 @@ export class FakeSettingsSource implements SettingsSourceService {
           reason: 'not-absolute' as const,
           message: 'Choose an absolute folder.'
         }
+      // PRDCT-6183: a label the fake's accounts do not carry is refused; on
+      // a root already registered, another label replaces the stored one.
+      if (
+        input.claudeAccount !== undefined &&
+        !this.claude.some((a) => a.label === input.claudeAccount)
+      )
+        return {
+          ok: false as const,
+          reason: 'unknown-account' as const,
+          message: `No Claude account is labelled "${input.claudeAccount}" on this server: add it first (clave account add).`
+        }
       const existing = this.state.workspaces.find((w) => w.rootDir === input.rootDir)
+      if (
+        existing &&
+        input.claudeAccount !== undefined &&
+        input.claudeAccount !== existing.claudeAccount
+      ) {
+        const workspace = { ...existing, claudeAccount: input.claudeAccount }
+        this.state = {
+          ...this.state,
+          workspaces: this.state.workspaces.map((w) => (w === existing ? workspace : w)),
+          revision: this.state.revision + 1
+        }
+        return {
+          ok: true as const,
+          created: false,
+          accountChanged: true,
+          workspace,
+          workspaces: this.state.workspaces,
+          pins: this.state.pins,
+          revision: this.state.revision,
+          instance: this.state.instance
+        }
+      }
       if (existing)
         return {
           ok: true as const,
           created: false,
+          accountChanged: false,
           workspace: existing,
           workspaces: this.state.workspaces,
           pins: this.state.pins,
@@ -597,7 +631,8 @@ export class FakeSettingsSource implements SettingsSourceService {
         rootDir: input.rootDir,
         profileFile: input.profileFile ?? null,
         createdAt: 1,
-        ...(input.key !== undefined && { key: input.key })
+        ...(input.key !== undefined && { key: input.key }),
+        ...(input.claudeAccount !== undefined && { claudeAccount: input.claudeAccount })
       }
       this.state = {
         ...this.state,
@@ -615,6 +650,7 @@ export class FakeSettingsSource implements SettingsSourceService {
       return {
         ok: true as const,
         created: true,
+        accountChanged: false,
         workspace,
         workspaces: this.state.workspaces,
         pins: this.state.pins,

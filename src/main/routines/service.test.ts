@@ -468,6 +468,28 @@ describe('what the record says of a run that never started (round 2, N1 and F12)
   })
 })
 
+// PRDCT-6183: a routine naming no account, in a workspace whose Claude
+// account label no longer resolves, fails with the refusal, starting nothing.
+describe("a workspace's Claude account that no longer resolves", () => {
+  it('fails the run with the sentence, before any agent starts', async () => {
+    const host = fakeHost()
+    const file = workspace([routine('Health')])
+    const service = await build(file, host, memory(), {
+      facts: {
+        ...facts,
+        workspaceClaudeAccount: () => 'Gone login',
+        workspaceName: () => 'W'
+      }
+    })
+    const run = await service.runNow(key(file, 'Health'))
+    expect(run.state).toBe('failed')
+    expect(run.reason).toBe(
+      'The workspace "W" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+    expect(host.starts).toEqual([])
+  })
+})
+
 describe('the agents that can report (round 2, gap)', () => {
   it('fails an Antigravity routine too, before any agent starts', async () => {
     const host = fakeHost()

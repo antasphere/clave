@@ -42,8 +42,14 @@ vi.mock('./account-policy', () => ({
 vi.mock('./switch-account', () => ({
   // The owner-aware landing (PRDCT-4328): this Mac's pool for this Mac's
   // tab, the server's for a server tab (`Studio`), null while unread.
-  landingForSession: (session: { id: string } | undefined, provider: string) =>
-    session?.id === 'clave-owner:session:srv-b:unread'
+  landingForSession: (session: { id: string } | undefined, provider: string) => {
+    // A workspace whose Claude account no longer resolves (PRDCT-6183).
+    if (session?.id === 'gone' && provider === 'claude')
+      throw new Error(
+        'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+      )
+    if (session?.id === 'broken') throw new Error('Something else broke')
+    return session?.id === 'clave-owner:session:srv-b:unread'
       ? null
       : session?.id.startsWith('clave-owner:')
         ? { account: { id: 'srv-one', label: 'Studio' }, summary: undefined }
@@ -51,7 +57,8 @@ vi.mock('./switch-account', () => ({
             account:
               provider === 'codex' ? { id: 'c1', label: 'Codex 1' } : { id: 'work', label: 'Work' },
             summary: undefined
-          },
+          }
+  },
   accountProviderOf: () => 'claude',
   sessionAccountExhausted: () => false,
   restartSessionProcess: h.restart
@@ -269,6 +276,32 @@ describe('providerSwitchLanding on a server tab (PRDCT-4328)', () => {
     })
     expect(result.ok).toBe(false)
     expect(h.restart).not.toHaveBeenCalled()
+  })
+})
+
+describe('providerSwitchLanding in a workspace whose Claude account is gone (PRDCT-6183)', () => {
+  it("refuses the move in the workspace's sentence and restarts nothing; another error is thrown as before", async () => {
+    const gone = { ...h.session, id: 'gone' } as Session
+    const broken = { ...h.session, id: 'broken' } as Session
+    h.state = { sessions: [gone, broken] }
+    const claude = { provider: 'claude', model: { id: 'claude-opus-5-5', label: 'Opus 5.5' } }
+    const landing = mod.providerSwitchLanding(claude, gone.id)
+    expect(landing).toEqual({
+      account: null,
+      headroom: null,
+      overrides: {},
+      refused:
+        'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    })
+    const result = await mod.switchSessionProvider(gone.id, {
+      from: 'codex',
+      target: { adapterId: 'claude-chat', label: 'Claude', ...claude },
+      road: 'handoff',
+      handoff: async () => 'note'
+    })
+    expect(result).toMatchObject({ ok: false, error: landing.refused })
+    expect(h.restart).not.toHaveBeenCalled()
+    expect(() => mod.providerSwitchLanding(claude, broken.id)).toThrow('Something else broke')
   })
 })
 

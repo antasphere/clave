@@ -1,4 +1,4 @@
-import { workspaceForPath } from '../../../shared/workspace-types'
+import { workspaceAccountStays, workspaceForPath } from '../../../shared/workspace-types'
 import { sessionConnectionLeft } from './session-connection'
 import { launchModeFields } from '../../../shared/runtime-choices'
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
@@ -53,6 +53,7 @@ import {
   resolveSessionAccountRef,
   restartSessionProcess,
   sessionAccountExhausted,
+  sessionAccountId,
   switchSessionAccount
 } from './switch-account'
 import { sessionOwnAccount } from './session-accounts'
@@ -103,7 +104,7 @@ import type { CodexModels } from './launch-options-input'
 import { useLaunchSettingsStore } from '../store/launch-settings-store'
 import { useAgentUpdatesStore } from '../store/agent-updates-store'
 import { useAccountPolicyStore } from '../store/account-policy-store'
-import { getWorkspaceById } from '../store/workspace-store'
+import { getWorkspaceById, workspaceServer } from '../store/workspace-store'
 import {
   buildCheckpointProvenance,
   buildProvenanceHeader
@@ -501,11 +502,16 @@ function alignSessionToGroupWorkspace(sessionId: string, group: SessionGroup): v
 }
 
 /** The Claude account an agent's spawn runs on: the one it named (an id or a
- *  label), else the pool's pick from the one selected in settings. An
- *  unknown name errors with the names that exist, never a silent
- *  fall-through to the wrong subscription. */
-export function resolveAccountForSpawn(ref: string | undefined, model?: string): ClaudeProfile {
-  return resolveAccountRef('claude', ref, model) as ClaudeProfile
+ *  label), else the account its workspace names (PRDCT-6183, strict), else
+ *  the pool's pick from the one selected in settings. An unknown name errors
+ *  with the names that exist, and a workspace label that no longer resolves
+ *  with its refusal: never a silent fall-through to the wrong subscription. */
+export function resolveAccountForSpawn(
+  ref: string | undefined,
+  model?: string,
+  workspaceId?: string | null
+): ClaudeProfile {
+  return resolveAccountRef('claude', ref, model, workspaceId) as ClaudeProfile
 }
 
 // Legacy window-owned opens keep the live messaging link independently of
@@ -705,7 +711,9 @@ export async function openSessionProgrammatically(
     (pooled && !payload.resumeSessionId
       ? await rememberedLaunchModel(pooled, launchProfileId, workspaceId ?? null)
       : undefined)
-  const claudeProfile = claudeMode ? resolveAccountForSpawn(payload.account, judgedModel) : null
+  const claudeProfile = claudeMode
+    ? resolveAccountForSpawn(payload.account, judgedModel, workspaceId)
+    : null
   const codexAccount = codexMode
     ? (resolveAccountRef('codex', payload.account, judgedModel) as CodexAccount)
     : null
@@ -2128,6 +2136,7 @@ async function handleSwitchAccount(payload: {
   resumed: boolean
   switched: boolean
   proposed: boolean
+  reason?: string
 }> {
   const state = useSessionStore.getState()
   const id = ownSessionRef(payload.sessionId, payload.callerSessionId)
@@ -2138,6 +2147,25 @@ async function handleSwitchAccount(payload: {
   // "any" or a name, in the tab's OWNER's list: a server tab moves among
   // that server's accounts, never to an id of this Mac's (PRDCT-4328).
   const target = resolveSessionAccountRef(session, provider, payload.account)
+  // `any` on a tab of a workspace naming a Claude account answers that
+  // account (PRDCT-6183): already on it, the tab stays, and the agent is told
+  // why. An account named explicitly still moves it, below.
+  const workspace = session.workspaceId ? getWorkspaceById(session.workspaceId) : undefined
+  if (
+    payload.account === 'any' &&
+    provider === 'claude' &&
+    workspace?.claudeAccount === target.label &&
+    target.id === sessionAccountId(session, provider)
+  ) {
+    return {
+      sessionId: session.id,
+      account: { id: target.id, label: target.label },
+      resumed: false,
+      switched: false,
+      proposed: false,
+      reason: workspaceAccountStays(workspace.name, target.label)
+    }
+  }
   // An agent's ask goes through the tab's mode (ADR 0002): in propose mode
   // the user sees the move and decides; a pinned tab is never moved. A tab on
   // a server gets the same consent as one on this Mac: its pin and its mode
@@ -2198,7 +2226,10 @@ function handlePinnedState(payload: { pinnedId: string }): unknown {
  *  this Mac from its own stores. The server reference resolves as
  *  `clave_open_session`'s does. Codex's models are this Mac's list, as the
  *  launcher offers them under every machine. */
-async function handleLaunchOptions(payload: { server?: string }): Promise<unknown> {
+async function handleLaunchOptions(payload: {
+  server?: string
+  callerSessionId?: string
+}): Promise<unknown> {
   // Loaded on the call: the launch sources and the server settings pull in
   // the usage store, which starts its polling on import.
   const [{ localLaunchOptionsInput, serverLaunchOptionsInput }, serverSettings] = await Promise.all(
@@ -2294,7 +2325,21 @@ async function handleLaunchOptions(payload: { server?: string }): Promise<unknow
   if (serverSettingsFor(serverId).status !== 'ready')
     await loadServerSettings(serverId).catch(() => undefined)
   const name = useFleetStore.getState().connections.find((c) => c.id === serverId)?.name ?? serverId
-  return launchOptions(serverLaunchOptionsInput(serverId, name, serverSettingsFor(serverId), facts))
+  // The caller's workspace (PRDCT-6183): the calling tab's, else the window's
+  // active one when it is that server's. One of that server naming a Claude
+  // account is what an open naming none lands on there.
+  const caller = payload.callerSessionId
+    ? useSessionStore.getState().sessions.find((s) => s.id === payload.callerSessionId)
+    : undefined
+  const active = useWorkspaceStore.getState().activeWorkspaceId
+  const workspaceId = caller
+    ? caller.workspaceId
+    : workspaceServer(active) === serverId
+      ? active
+      : undefined
+  return launchOptions(
+    serverLaunchOptionsInput(serverId, name, serverSettingsFor(serverId), facts, workspaceId)
+  )
 }
 
 async function execute(command: string, payload: unknown): Promise<unknown> {
@@ -2316,7 +2361,7 @@ async function execute(command: string, payload: unknown): Promise<unknown> {
         payload as Parameters<typeof openSessionProgrammatically>[0]
       )
     case 'launchOptions':
-      return handleLaunchOptions(payload as { server?: string })
+      return handleLaunchOptions(payload as { server?: string; callerSessionId?: string })
     case 'moveSession':
       return handleMoveSession(payload as Parameters<typeof handleMoveSession>[0])
     case 'launchGroup':

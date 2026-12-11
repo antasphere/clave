@@ -212,6 +212,30 @@ describe('the add of a workspace (PRDCT-5822)', () => {
     })
   })
 
+  it("sends the workspace's Claude account and answers its replacement (PRDCT-6183)", async () => {
+    await api.settings.claudeAccounts.add('Build login')
+    const added = await api.settings.workspaces.add({
+      rootDir: '/srv/acme',
+      claudeAccount: 'Build login'
+    })
+    expect(last('workspaces.add')).toEqual([
+      { rootDir: '/srv/acme', claudeAccount: 'Build login' },
+      undefined
+    ])
+    expect(added).toMatchObject({
+      ok: true,
+      created: true,
+      accountChanged: false,
+      workspace: { claudeAccount: 'Build login' }
+    })
+    expect(
+      await api.settings.workspaces.add({ rootDir: '/srv/acme', claudeAccount: 'Gone' })
+    ).toMatchObject({ ok: false, reason: 'unknown-account' })
+    expect((await api.settings.workspaces.load()).workspaces).toEqual([
+      expect.objectContaining({ claudeAccount: 'Build login' })
+    ])
+  })
+
   it('a router 404 on the add route is WorkspaceAddMissing, for the caller to add the older way', async () => {
     const { WorkspaceAddMissing } = await import('./settings')
     const old = createServer((_request, response) => {
