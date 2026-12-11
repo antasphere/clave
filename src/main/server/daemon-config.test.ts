@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { acquireDaemonLease, daemonConfig, daemonIdentity } from './daemon-config'
+import { acquireDaemonLease, daemonConfig, daemonIdentity, procStartTime } from './daemon-config'
 import { fileSecrets } from '../ports/secrets'
 import { standalonePorts } from '../ports/standalone'
 
@@ -281,4 +281,137 @@ it('refuses an uncertain live owner rather than treating EPERM as a dead process
   } finally {
     kill.mockRestore()
   }
+})
+
+// PRDCT-6182: in a container the kernel's boot id is every container's, and
+// pids count from 1 again, so a lease left by a killed container can name a
+// pid some unrelated process holds in the next one. The start time of the
+// process a claim or a lease names, from /proc/<pid>/stat, tells them apart.
+describe('the start time a lease records', () => {
+  /** A /proc/<pid>/stat line whose command name holds spaces and parentheses. */
+  const stat = (pid: number, startTime: string): string =>
+    `${pid} (node (a) b) S 1 ${pid} ${pid} 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 11 0 ${startTime} 1234567 890 18446744073709551615`
+  /** A /proc that holds this process, started at `startTime`. */
+  const proc =
+    (startTime: string) =>
+    (pid: number): string | undefined =>
+      pid === process.pid ? stat(pid, startTime) : undefined
+  const noProc = (): undefined => undefined
+  const ATTEMPT = '11111111-1111-4111-8111-111111111111'
+  /** A data folder released clean, then left as a killed daemon of this boot
+   *  with this pid (the next container's own pid, here) would leave it. */
+  function leftOver(content: { startTime?: string } | null): { dir: string; claim: string } {
+    const dir = directory()
+    const release = acquireDaemonLease(dir, { procStat: noProc })
+    const boot = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8')).bootId
+    release()
+    const claim = join(dir, 'daemon/process-claims', `${boot}_${process.pid}_${ATTEMPT}.claim`)
+    fs.writeFileSync(claim, content === null ? '' : JSON.stringify(content), { mode: 0o600 })
+    fs.writeFileSync(
+      join(dir, 'daemon/process.json'),
+      JSON.stringify({ pid: process.pid, bootId: boot, claimId: ATTEMPT, ...content }),
+      { mode: 0o600 }
+    )
+    return { dir, claim }
+  }
+
+  it('reads field 22 after the last parenthesis of the command name', () => {
+    expect(procStartTime(stat(33, '98765'))).toBe('98765')
+    expect(procStartTime('33 (node) S 1 2 3')).toBeUndefined()
+    expect(procStartTime('no name at all')).toBeUndefined()
+    expect(procStartTime(undefined)).toBeUndefined()
+  })
+
+  it('records the start time in the lease and the claim where /proc is readable', () => {
+    const dir = directory()
+    const release = acquireDaemonLease(dir, { procStat: proc('4242') })
+    try {
+      const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
+      expect(lease).toMatchObject({ pid: process.pid, startTime: '4242' })
+      const [claim] = fs.readdirSync(join(dir, 'daemon/process-claims'))
+      expect(
+        JSON.parse(fs.readFileSync(join(dir, 'daemon/process-claims', claim), 'utf8'))
+      ).toEqual({ startTime: '4242' })
+    } finally {
+      release()
+    }
+  })
+
+  it('records none where /proc is not readable (macOS)', () => {
+    const dir = directory()
+    const release = acquireDaemonLease(dir, { procStat: noProc })
+    try {
+      const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
+      expect(lease).not.toHaveProperty('startTime')
+      const [claim] = fs.readdirSync(join(dir, 'daemon/process-claims'))
+      expect(fs.readFileSync(join(dir, 'daemon/process-claims', claim), 'utf8')).toBe('')
+    } finally {
+      release()
+    }
+  })
+
+  it('takes a recycled pid with another start time for a dead owner, and starts', () => {
+    const { dir, claim } = leftOver({ startTime: '111' })
+    const release = acquireDaemonLease(dir, { procStat: proc('222') })
+    try {
+      expect(fs.existsSync(claim)).toBe(false)
+      const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
+      expect(lease).toMatchObject({ pid: process.pid, startTime: '222' })
+    } finally {
+      release()
+    }
+  })
+
+  it('takes the lease alone for a dead owner too, with no claim left over', () => {
+    const { dir, claim } = leftOver({ startTime: '111' })
+    fs.unlinkSync(claim)
+    acquireDaemonLease(dir, { procStat: proc('222') })()
+  })
+
+  it('refuses when the pid still runs the process that recorded it', () => {
+    const { dir, claim } = leftOver({ startTime: '222' })
+    expect(() => acquireDaemonLease(dir, { procStat: proc('222') })).toThrow('already owns')
+    expect(fs.existsSync(claim)).toBe(true)
+    fs.unlinkSync(claim)
+    expect(() => acquireDaemonLease(dir, { procStat: proc('222') })).toThrow('already owns')
+  })
+
+  it('judges as before where /proc is not readable: a live pid owns', () => {
+    const { dir, claim } = leftOver({ startTime: '111' })
+    expect(() => acquireDaemonLease(dir, { procStat: noProc })).toThrow('already owns')
+    fs.unlinkSync(claim)
+    expect(() => acquireDaemonLease(dir, { procStat: noProc })).toThrow('already owns')
+  })
+
+  it('judges a lease and a claim an older release wrote, with no start time, as before', () => {
+    const { dir, claim } = leftOver(null)
+    expect(() => acquireDaemonLease(dir, { procStat: proc('222') })).toThrow('already owns')
+    expect(fs.existsSync(claim)).toBe(true)
+    fs.unlinkSync(claim)
+    expect(() => acquireDaemonLease(dir, { procStat: proc('222') })).toThrow('already owns')
+  })
+
+  it('still takes a dead pid for dead, whatever it recorded', () => {
+    const { dir } = leftOver({ startTime: '222' })
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('gone'), { code: 'ESRCH' })
+    })
+    try {
+      acquireDaemonLease(dir, { procStat: proc('222') })()
+    } finally {
+      kill.mockRestore()
+    }
+  })
+
+  it.each(['{"pid":1,"startTime":12}', '{"pid":1,"startTime":"soon"}'])(
+    'refuses a lease whose start time is not one: %s',
+    (metadata) => {
+      const dir = directory()
+      acquireDaemonLease(dir, { procStat: noProc })()
+      fs.writeFileSync(join(dir, 'daemon/process.json'), metadata, { mode: 0o600 })
+      expect(() => acquireDaemonLease(dir, { procStat: noProc })).toThrow(
+        'Invalid daemon process lease'
+      )
+    }
+  )
 })
