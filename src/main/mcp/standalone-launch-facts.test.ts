@@ -273,6 +273,32 @@ describe('launchOptionsInput', () => {
       setWritingStylesSource(null)
     }
   })
+  // PRDCT-6183: the caller's workspace naming a Claude account is what an
+  // open naming none lands on, so it is the connection suggested.
+  it("suggests the Claude account the caller's workspace names, and the selection elsewhere", () => {
+    const launch = standaloneLaunchFacts(
+      deps({
+        facts: {
+          ...facts,
+          accounts: (provider) =>
+            provider === 'claude'
+              ? [
+                  { id: 'default', label: 'Default', usable: true },
+                  { id: 'build', label: 'Build login', usable: true }
+                ]
+              : [],
+          workspaceClaudeAccount: (id) => (id === 'ws-acme' ? 'Build login' : undefined)
+        }
+      })
+    )
+    const suggested = (workspaceId?: string): string | undefined =>
+      launchOptions(launchOptionsInput(launch, undefined, {}, undefined, null, workspaceId))
+        .harnesses.find((h) => h.id === 'claude')
+        ?.connections.find((c) => c.suggested)?.id
+    expect(suggested('ws-acme')).toBe('build')
+    expect(suggested('ws-other')).toBe('default')
+    expect(suggested()).toBe('default')
+  })
   it('maps detection’s statuses to presence, and none when there are no statuses', async () => {
     const launch = standaloneLaunchFacts(deps())
     const statuses = [

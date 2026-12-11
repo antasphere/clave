@@ -121,6 +121,26 @@ describe('resolveLaunch', () => {
     expect(r.model).toBeNull()
   })
 
+  // PRDCT-6183: a routine naming no account, in a workspace naming one.
+  it("runs a routine naming no account on its workspace's Claude account; one naming an account, on that", () => {
+    const named = facts({
+      workspaceClaudeAccount: (id) => (id === 'ws' ? 'Antasphere' : undefined)
+    })
+    const r = resolveLaunch(routine({}), named)
+    expect(r.ok && r.spawn).toMatchObject({
+      claudeProfileId: 'acc-2',
+      claudeProfileLabel: 'Antasphere'
+    })
+    expect(r.ok && r.account).toBe('Antasphere')
+    const explicit = resolveLaunch(routine({ account: 'Default' }), named)
+    expect(explicit.ok && explicit.spawn.claudeProfileId).toBe('default')
+    const pooled = resolveLaunch(routine({ account: 'any' }), named)
+    expect(pooled.ok && pooled.spawn.claudeProfileId).toBe('default')
+    // A routine of another workspace keeps the selection.
+    const elsewhere = resolveLaunch({ ...routine({}), workspaceId: 'other' }, named)
+    expect(elsewhere.ok && elsewhere.spawn.claudeProfileId).toBe('default')
+  })
+
   it('starts exactly as declared: model, effort, profile by name, account by label, permissions off', () => {
     const r = resolveLaunch(
       routine({

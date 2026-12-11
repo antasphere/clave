@@ -483,6 +483,7 @@ describe('the settings events on the push channel', () => {
     expect(await added.json()).toEqual({
       ok: true,
       created: true,
+      accountChanged: false,
       workspace,
       workspaces: [workspace],
       pins: [],
@@ -516,6 +517,63 @@ describe('the settings events on the push channel', () => {
     expect(await peer.silence()).toBe(true)
     // A payload without a root is the contract's to refuse.
     expect((await post('/workspaces/add', { key: 'acme' })).status).toBe(400)
+  })
+
+  it("carries a workspace's Claude account both ways, its replacement and its refusal (PRDCT-6183)", async () => {
+    await post('/accounts/claude', { label: 'Build login' })
+    await post('/accounts/claude', { label: 'Other login' })
+    const added = await post('/workspaces/add', {
+      rootDir: '/srv/acme',
+      claudeAccount: 'Build login'
+    })
+    expect(await added.json()).toMatchObject({
+      ok: true,
+      created: true,
+      accountChanged: false,
+      workspace: { rootDir: '/srv/acme', claudeAccount: 'Build login' }
+    })
+    expect(fake.calls.at(-1)).toEqual({
+      method: 'workspaces.add',
+      args: [{ rootDir: '/srv/acme', claudeAccount: 'Build login' }, undefined]
+    })
+    const replaced = await post('/workspaces/add', {
+      rootDir: '/srv/acme',
+      claudeAccount: 'Other login'
+    })
+    expect(await replaced.json()).toMatchObject({
+      ok: true,
+      created: false,
+      accountChanged: true,
+      workspace: { claudeAccount: 'Other login' }
+    })
+    // The registry read keeps the field.
+    expect(
+      ((await (await get('/workspaces')).json()) as { workspaces: unknown[] }).workspaces
+    ).toEqual([expect.objectContaining({ claudeAccount: 'Other login' })])
+    const refused = await post('/workspaces/add', { rootDir: '/srv/acme', claudeAccount: 'Gone' })
+    expect(await refused.json()).toEqual({
+      ok: false,
+      reason: 'unknown-account',
+      message:
+        'No Claude account is labelled "Gone" on this server: add it first (clave account add).'
+    })
+    // A registry write keeps it too.
+    const written = await post('/workspaces/registry', {
+      workspaces: [
+        {
+          id: 'w',
+          name: 'W',
+          rootDir: '/w',
+          profileFile: null,
+          createdAt: 1,
+          claudeAccount: 'Build login'
+        }
+      ]
+    })
+    expect(await written.json()).toMatchObject({
+      ok: true,
+      workspaces: [{ claudeAccount: 'Build login' }]
+    })
   })
 
   it('republishes every source event, and nothing for a write that changed nothing', async () => {

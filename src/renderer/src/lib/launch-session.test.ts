@@ -16,6 +16,8 @@ const f = vi.hoisted(() => ({
   focusedSessionId: null as string | null,
   accountId: null as string | null,
   accountCalls: [] as [string, string | undefined, string | undefined][],
+  // PRDCT-6183: the workspace each Claude pick was asked in.
+  accountWorkspaces: [] as (string | null | undefined)[],
   launchModel: vi.fn(async () => undefined as string | undefined),
   modes: { codexMode: true } as Record<string, boolean>,
   activeWorkspaceId: 'workspace' as string | null,
@@ -53,8 +55,9 @@ vi.mock('../store/codex-account-store', () => ({
   codexAccountSpawnFields: (p: { id: string }) => ({ codexAccountId: p.id })
 }))
 vi.mock('./switch-account', () => ({
-  accountForLaunch: (provider: string, id: string, model?: string) => {
+  accountForLaunch: (provider: string, id: string, model?: string, workspaceId?: string | null) => {
     f.accountCalls.push([provider, id, model])
+    f.accountWorkspaces.push(workspaceId)
     return { id: f.accountId ?? id }
   }
 }))
@@ -89,6 +92,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   f.accountId = null
   f.accountCalls = []
+  f.accountWorkspaces = []
   f.launchModel.mockReset()
   f.launchModel.mockResolvedValue(undefined)
   f.modes = { codexMode: true }
@@ -314,6 +318,8 @@ describe('launchSession acknowledgement and opt-in errors', () => {
     })
     // The picked model wins over the composer's remembered one.
     expect(f.accountCalls).toEqual([['claude', undefined, 'claude-fable-5-1[1m]']])
+    // Asked in the launch's workspace, which may name its Claude account (PRDCT-6183).
+    expect(f.accountWorkspaces).toEqual(['capture-workspace'])
     expect(f.spawn).toHaveBeenCalledWith(
       '/private/triage',
       expect.objectContaining({ model: 'claude-fable-5-1[1m]', permissionMode: 'acceptEdits' })

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs, run } from './clave.mjs'
+import { USAGE, parseArgs, run } from './clave.mjs'
 
 // The `clave` command (PRDCT-5824) against fake servers: plain `node:http`
 // listeners that record every call and answer canned JSON, so what goes out
@@ -295,12 +295,14 @@ describe('workspace add', () => {
       ok: true,
       server,
       created: true,
+      accountChanged: false,
       workspace: {
         id: 'w1',
         key: 'acme',
         name: 'Acme',
         rootDir: '/work/acme',
-        profileFile: '/work/acme/default.clave'
+        profileFile: '/work/acme/default.clave',
+        claudeAccount: null
       }
     })
     expect(result.stdout.trim().split('\n')).toHaveLength(1)
@@ -369,6 +371,175 @@ describe('workspace add', () => {
     )
   })
 
+  // PRDCT-6183: the workspace's Claude account.
+  describe('--account', () => {
+    const withAccount = (created, claudeAccount, accountChanged) => {
+      const [status, body] = added(created)
+      return [
+        status,
+        {
+          ...body,
+          ...(accountChanged !== undefined && { accountChanged }),
+          workspace: {
+            ...body.workspace,
+            ...(claudeAccount !== undefined && { claudeAccount })
+          }
+        }
+      ]
+    }
+
+    it('is parsed for workspace add only', () => {
+      expect(parseArgs(['workspace', 'add', 'x', '--account', 'Build login'])).toMatchObject({
+        verb: 'workspace add',
+        account: 'Build login'
+      })
+      expect(parseArgs(['workspace', 'add', 'x', '--account=Build login']).account).toBe(
+        'Build login'
+      )
+      for (const [argv, sentence] of [
+        [['account', 'add', 'X', '--account', 'Y'], '--account is for clave workspace add only.'],
+        [['workspace', 'list', '--account', 'Y'], '--account is for clave workspace add only.'],
+        [['workspace', 'add', 'x', '--account'], '--account needs a value.'],
+        [['workspace', 'add', 'x', '--account', 'a', '--account', 'b'], '--account is given twice.']
+      ]) {
+        let thrown
+        try {
+          parseArgs(argv)
+        } catch (error) {
+          thrown = error
+        }
+        expect(thrown?.code).toBe(2)
+        expect(thrown?.message).toBe(sentence)
+      }
+      expect(USAGE).toContain('[--account <label>]')
+    })
+
+    it('sends the label as claudeAccount and answers it, in JSON and in words', async () => {
+      fake.answers['POST /workspaces/add'] = withAccount(true, 'Build login', false)
+      const result = await cli([
+        'workspace',
+        'add',
+        '/work/acme',
+        '--account',
+        'Build login',
+        '--data-dir',
+        dir,
+        '--json'
+      ])
+      expect(result.code).toBe(0)
+      expect(fake.routes()).toEqual([
+        ['POST', '/workspaces/add', { rootDir: '/work/acme', claudeAccount: 'Build login' }]
+      ])
+      expect(result.json).toEqual({
+        ok: true,
+        server,
+        created: true,
+        accountChanged: false,
+        workspace: {
+          id: 'w1',
+          key: 'acme',
+          name: 'Acme',
+          rootDir: '/work/acme',
+          profileFile: '/work/acme/default.clave',
+          claudeAccount: 'Build login'
+        }
+      })
+      const said = await cli([
+        'workspace',
+        'add',
+        '/work/acme',
+        '--account',
+        'Build login',
+        '--data-dir',
+        dir
+      ])
+      expect(said.stdout).toBe(
+        'Added the workspace Acme (w1, key acme) at /work/acme. Its Claude account: Build login.\n'
+      )
+    })
+
+    it('says when it replaced the account of a registered folder', async () => {
+      fake.answers['POST /workspaces/add'] = withAccount(false, 'Other login', true)
+      const result = await cli([
+        'workspace',
+        'add',
+        '/work/acme',
+        '--account',
+        'Other login',
+        '--data-dir',
+        dir,
+        '--json'
+      ])
+      expect(result.json).toMatchObject({
+        created: false,
+        accountChanged: true,
+        workspace: { claudeAccount: 'Other login' }
+      })
+      expect(
+        (
+          await cli([
+            'workspace',
+            'add',
+            '/work/acme',
+            '--account',
+            'Other login',
+            '--data-dir',
+            dir
+          ])
+        ).stdout
+      ).toBe(
+        'Already a workspace: Acme (w1, key acme) at /work/acme. Its Claude account is now Other login.\n'
+      )
+    })
+
+    it("prints the server's refusal of a label naming no account", async () => {
+      fake.answers['POST /workspaces/add'] = [
+        200,
+        {
+          ok: false,
+          reason: 'unknown-account',
+          message:
+            'No Claude account is labelled "Gone" on this server: add it first (clave account add).'
+        }
+      ]
+      const result = await cli([
+        'workspace',
+        'add',
+        '/work/acme',
+        '--account',
+        'Gone',
+        '--data-dir',
+        dir
+      ])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toBe(
+        'No Claude account is labelled "Gone" on this server: add it first (clave account add).\n'
+      )
+    })
+
+    it('refuses as too old a server that answers without the account', async () => {
+      // A server released before the field: it adds, and drops what it does not know.
+      fake.answers['POST /workspaces/add'] = added(true)
+      const result = await cli([
+        'workspace',
+        'add',
+        '/work/acme',
+        '--account',
+        'Build login',
+        '--data-dir',
+        dir,
+        '--json'
+      ])
+      expect(result.code).toBe(1)
+      expect(result.json).toEqual({
+        ok: false,
+        error: 'This Clave server is too old for `clave workspace add --account`: update it.'
+      })
+      // Without --account, the same answer is fine.
+      expect((await cli(['workspace', 'add', '/work/acme', '--data-dir', dir])).code).toBe(0)
+    })
+  })
+
   it('sends no key, name or profile it was not given', async () => {
     fake.answers['POST /workspaces/add'] = added(true)
     await cli(['workspace', 'add', '.', '--data-dir', dir], { cwd: '/work/acme' })
@@ -389,7 +560,8 @@ describe('workspace list', () => {
             rootDir: '/work/acme',
             profileFile: null,
             createdAt: 1,
-            key: 'acme'
+            key: 'acme',
+            claudeAccount: 'Build login'
           },
           {
             id: 'w2',
@@ -413,12 +585,27 @@ describe('workspace list', () => {
       ok: true,
       server,
       workspaces: [
-        { id: 'w1', key: 'acme', name: 'Acme', rootDir: '/work/acme', profileFile: null },
-        { id: 'w2', key: null, name: 'Home', rootDir: '/home/me', profileFile: '/home/me/x.clave' }
+        {
+          id: 'w1',
+          key: 'acme',
+          name: 'Acme',
+          rootDir: '/work/acme',
+          profileFile: null,
+          claudeAccount: 'Build login'
+        },
+        {
+          id: 'w2',
+          key: null,
+          name: 'Home',
+          rootDir: '/home/me',
+          profileFile: '/home/me/x.clave',
+          claudeAccount: null
+        }
       ]
     })
+    // The Claude account is the last column (PRDCT-6183).
     expect((await cli(['workspace', 'list', '--data-dir', dir])).stdout).toBe(
-      'w1  acme  Acme  /work/acme\nw2  -  Home  /home/me\n'
+      'w1  acme  Acme  /work/acme  Build login\nw2  -  Home  /home/me  -\n'
     )
   })
 })

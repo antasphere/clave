@@ -176,7 +176,12 @@ vi.mock('@clave/client/node', () => ({
             },
             // The server's add (PRDCT-5822), its rule in small: the folder
             // checked, the same root answered, an overlap or a taken key refused.
-            add: async (input: { rootDir: string; key?: string; name?: string }) => {
+            add: async (input: {
+              rootDir: string
+              key?: string
+              name?: string
+              claudeAccount?: string
+            }) => {
               mocks.calls.push({ owner, method: 'add', args: [input] })
               if (mocks.addMissing.has(owner))
                 throw Object.assign(new Error('needs an update'), { _tag: 'WorkspaceAddMissing' })
@@ -224,7 +229,8 @@ vi.mock('@clave/client/node', () => ({
                 rootDir: root,
                 profileFile: null,
                 createdAt: 4,
-                ...(input.key !== undefined && { key: input.key })
+                ...(input.key !== undefined && { key: input.key }),
+                ...(input.claudeAccount !== undefined && { claudeAccount: input.claudeAccount })
               }
               mocks.registries.set(owner, [...list, workspace])
               mocks.revisions.set(owner, revision + 1)
@@ -840,6 +846,55 @@ describe('server workspaces', () => {
       }
     })
     expect(heard.at(-1)?.workspaces[0].key).toBe('acme')
+  })
+
+  it("carries a workspace's Claude account to the server and back, and keeps it on the relayed list (PRDCT-6183)", async () => {
+    const added = await api.fleetAddWorkspace('a', {
+      rootDir: '/srv/acme',
+      claudeAccount: 'Build login'
+    })
+    expect(added).toMatchObject({ rootDir: '/srv/acme', claudeAccount: 'Build login' })
+    expect(mocks.calls.filter((c) => c.method === 'add').at(-1)?.args).toEqual([
+      { rootDir: '/srv/acme', claudeAccount: 'Build login' }
+    ])
+    // The list the server pushes keeps it on the scoped workspace, and a
+    // workspace naming none carries no field.
+    const heard: Array<{ workspaces: Array<{ claudeAccount?: string }> }> = []
+    api.onFleetWorkspaces((update) => heard.push(update))
+    mocks.events.get('a')!({
+      event: {
+        _tag: 'workspaces.state_changed',
+        workspaces: [
+          {
+            id: 'k',
+            name: 'K',
+            rootDir: '/k',
+            profileFile: null,
+            createdAt: 3,
+            claudeAccount: 'Build login'
+          },
+          { id: 'n', name: 'N', rootDir: '/n', profileFile: null, createdAt: 3 }
+        ],
+        pins: [],
+        origin: null,
+        revision: 9,
+        instance: 'a'
+      }
+    })
+    expect(heard.at(-1)?.workspaces[0].claudeAccount).toBe('Build login')
+    expect(heard.at(-1)?.workspaces[1]).not.toHaveProperty('claudeAccount')
+    // And the read for the caller alone.
+    mocks.registries.set('a', [
+      {
+        id: 'k',
+        name: 'K',
+        rootDir: '/k',
+        profileFile: null,
+        createdAt: 3,
+        claudeAccount: 'Build login'
+      }
+    ])
+    expect((await api.fleetWorkspaces('a'))[0]).toMatchObject({ claudeAccount: 'Build login' })
   })
 
   it('answers the same root as the workspace it already is', async () => {

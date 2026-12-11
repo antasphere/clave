@@ -337,8 +337,20 @@ it("judges a pinned session's account for the model its chat will run (PRDCT-430
   await pinned.togglePinnedGroup('pin')
   expect(mocks.launchModel).toHaveBeenCalledWith('claude', undefined, localWorkspace)
   expect(mocks.launchModel).toHaveBeenCalledWith('codex', undefined, localWorkspace)
-  expect(mocks.resolveAccount).toHaveBeenCalledWith('claude', 'Work', 'claude-opus-5-5')
-  expect(mocks.resolveAccount).toHaveBeenCalledWith('codex', 'Codex work', undefined)
+  // The pin's workspace goes along: one naming a Claude account starts a
+  // session naming none on it (PRDCT-6183).
+  expect(mocks.resolveAccount).toHaveBeenCalledWith(
+    'claude',
+    'Work',
+    'claude-opus-5-5',
+    localWorkspace
+  )
+  expect(mocks.resolveAccount).toHaveBeenCalledWith(
+    'codex',
+    'Codex work',
+    undefined,
+    localWorkspace
+  )
   expect(mocks.launch).not.toHaveBeenCalled()
 })
 
