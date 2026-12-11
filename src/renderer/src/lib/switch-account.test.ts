@@ -22,6 +22,8 @@ import {
   nextAccountFor,
   resolveAccountRef,
   connectionsForModel,
+  heldByWorkspaceAccount,
+  resolveSessionAccountRef,
   workspaceClaudeAccountId
 } from './switch-account'
 
@@ -249,12 +251,59 @@ describe("the window's launch in a workspace naming a Claude account", () => {
     // The pinned groups' and the agents' road: nothing named, the workspace's.
     expect(resolveAccountRef('claude', undefined, undefined, 'acme').id).toBe('build')
   })
-  it('an explicit pick wins, the Default included, and "any" is the pool\'s pick', () => {
+  it('an explicit pick wins, the Default included; "any" is not a pick and stays on it (F4)', () => {
     setUp('Build login')
     expect(accountForLaunch('claude', 'spare', undefined, 'acme').id).toBe('spare')
     expect(accountForLaunch('claude', 'default', undefined, 'acme').id).toBe('default')
     expect(resolveAccountRef('claude', 'Spare', undefined, 'acme').id).toBe('spare')
-    expect(resolveAccountRef('claude', 'any', undefined, 'acme').id).toBe('default')
+    expect(resolveAccountRef('claude', 'any', undefined, 'acme').id).toBe('build')
+    // Elsewhere, `any` is the pool's pick as before.
+    expect(resolveAccountRef('claude', 'any', undefined, 'bare').id).toBe('default')
+  })
+  it("a remembered pick that is no account any more is nothing picked: the workspace's account (verifier F3)", () => {
+    // The verifier's case: "acme" naming "Spare login", a remembered id gone.
+    setUp('Spare login', [...originalProfiles, build, { ...spare, label: 'Spare login' }])
+    expect(accountForLaunch('claude', 'removed-account-id', undefined, 'acme').id).toBe('spare')
+    expect(accountForLaunch('claude', undefined, undefined, 'acme').id).toBe('spare')
+    // Outside such a workspace, the pool's pick as before (the verifier saw build).
+    expect(accountForLaunch('claude', 'removed-account-id', undefined, 'bare').id).toBe('build')
+    // An account on this Mac picked by a person is kept, even with no sign-in.
+    setUp('Spare login', [
+      ...originalProfiles,
+      { ...build, hasToken: false },
+      { ...spare, label: 'Spare login' }
+    ])
+    expect(accountForLaunch('claude', 'build', undefined, 'acme').id).toBe('build')
+  })
+  it("a pin saved with no account follows the workspace's account when it changes", () => {
+    setUp('Build login')
+    expect(resolveAccountRef('claude', undefined, undefined, 'acme').id).toBe('build')
+    // `clave workspace add --account Spare` changed it.
+    setUp('Spare')
+    expect(resolveAccountRef('claude', undefined, undefined, 'acme').id).toBe('spare')
+  })
+  it('holds a Claude tab of such a workspace against the policy, not a Codex one, not elsewhere (F1)', () => {
+    setUp('Build login')
+    const tabIn = (workspaceId: string, over: Partial<Session> = {}): Session =>
+      ({ ...session('opus'), workspaceId, ...over }) as Session
+    expect(heldByWorkspaceAccount(tabIn('acme'))).toBe(true)
+    expect(heldByWorkspaceAccount(tabIn('bare'))).toBe(false)
+    expect(heldByWorkspaceAccount(tabIn('acme', { claudeMode: false, codexMode: true }))).toBe(
+      false
+    )
+    // A label that no longer resolves still names one: the tab is held.
+    setUp('Gone login')
+    expect(heldByWorkspaceAccount(tabIn('acme'))).toBe(true)
+  })
+  it('an agent\'s "any" on a tab of such a workspace is its account; a label is that label (F1, F4)', () => {
+    setUp('Build login')
+    const tab = { ...session('opus'), workspaceId: 'acme', claudeProfileId: 'spare' } as Session
+    expect(resolveSessionAccountRef(tab, 'claude', 'any').id).toBe('build')
+    expect(resolveSessionAccountRef(tab, 'claude', 'Spare').id).toBe('spare')
+    setUp('Gone login')
+    expect(() => resolveSessionAccountRef(tab, 'claude', 'any')).toThrow(
+      'names the Claude account "Gone login"'
+    )
   })
   it("a Codex launch ignores the workspace's Claude account (verifier F3)", () => {
     setUp('Build login')
@@ -307,9 +356,11 @@ describe("the window's launch in a workspace naming a Claude account", () => {
     expect(() => resolveAccountRef('claude', undefined, undefined, 'acme')).toThrow(
       'names the Claude account "Gone login"'
     )
-    // An explicit pick, or `any`, still launches.
+    // An explicit pick still launches; `any` is no pick, and is refused too.
     expect(accountForLaunch('claude', 'spare', undefined, 'acme').id).toBe('spare')
-    expect(resolveAccountRef('claude', 'any', undefined, 'acme').id).toBe('default')
+    expect(() => resolveAccountRef('claude', 'any', undefined, 'acme')).toThrow(
+      'names the Claude account "Gone login"'
+    )
     setUp('Build login', [...originalProfiles, build, { ...spare, label: 'Build login' }])
     expect(() => workspaceClaudeAccountId('acme')).toThrow(
       'The workspace "Client A" names the Claude account "Build login", which 2 accounts carry: rename one in Clave, then start again.'

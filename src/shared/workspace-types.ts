@@ -78,6 +78,13 @@ export function matchWorkspaceAccount<A extends { id: string; label: string }>(
     : { ok: false, why: 'many', count: named.length }
 }
 
+/** What an agent's `clave_switch_account` with `any` answers on a tab of a
+ *  workspace naming a Claude account, already on it (PRDCT-6183): `any` is
+ *  not a pick, so the tab stays. */
+export function workspaceAccountStays(workspace: string, label: string): string {
+  return `The workspace "${workspace}" names the Claude account "${label}": "any" stays on it. Name another account to move this tab.`
+}
+
 /** Whether a start's failure is that refusal (`workspaceAccountRefusal`),
  *  so a window says the server's own sentence rather than a generic one. */
 export const isWorkspaceAccountRefusal = (text: string): boolean =>

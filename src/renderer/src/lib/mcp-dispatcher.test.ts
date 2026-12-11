@@ -55,6 +55,8 @@ vi.mock('./switch-account', () => ({
   accountProviderOf: (s: { claudeMode?: boolean; codexMode?: boolean }) =>
     s.claudeMode ? 'claude' : s.codexMode ? 'codex' : null,
   resolveSessionAccountRef: switchAccount.resolveSessionAccountRef,
+  sessionAccountId: (s: { claudeProfileId?: string; codexAccountId?: string }, p: string) =>
+    (p === 'codex' ? s.codexAccountId : s.claudeProfileId) ?? 'default',
   switchSessionAccount: switchAccount.switchSessionAccount
 }))
 vi.mock('./session-accounts', () => ({
@@ -1622,6 +1624,98 @@ describe('an agent switches the account of a server tab', () => {
     expect(
       useSessionStore.getState().sessions.find((s) => s.id === SERVER_TAB)?.accountProposal
     ).toMatchObject({ rungs: [{ kind: 'account', accountId: 'srv-two', label: 'Play' }] })
+  })
+})
+
+/* PRDCT-6183, verifier F1 and F4: an agent's clave_switch_account on a tab of
+   a workspace of this Mac naming a Claude account: `any` is that account, so
+   a tab already on it stays and the answer says why; a label still moves it. */
+describe('an agent switches the account of a tab of a workspace naming one', () => {
+  const dispatch = async (
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; result?: unknown; error?: string }> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ ok: boolean; result?: unknown; error?: string }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: 'switch', command: 'switchAccount', payload })
+    try {
+      return await response
+    } finally {
+      unsubscribe()
+    }
+  }
+  beforeEach(() => {
+    switchAccount.resolveSessionAccountRef.mockReset()
+    switchAccount.switchSessionAccount.mockClear()
+    useWorkspaceStore.setState({
+      workspaces: [
+        {
+          id: 'acme',
+          name: 'Client A',
+          rootDir: '/acme',
+          profileFile: null,
+          createdAt: 1,
+          claudeAccount: 'Build login'
+        }
+      ]
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'tab-acme',
+          name: 'Agent',
+          sessionType: 'local',
+          claudeMode: true,
+          alive: true,
+          workspaceId: 'acme',
+          accountSwitchMode: 'automatic',
+          claudeProfileId: 'acc-build'
+        } as never
+      ]
+    })
+  })
+  afterEach(() => {
+    useWorkspaceStore.setState({ workspaces: [] })
+    useSessionStore.setState({ sessions: [] })
+    switchAccount.resolveSessionAccountRef.mockReset()
+    switchAccount.resolveSessionAccountRef.mockImplementation(() => ({
+      id: 'srv-two',
+      label: 'Play'
+    }))
+  })
+
+  it('"any" stays on the workspace\'s account, and says why', async () => {
+    switchAccount.resolveSessionAccountRef.mockReturnValue({
+      id: 'acc-build',
+      label: 'Build login'
+    })
+    const answer = await dispatch({ sessionId: 'tab-acme', account: 'any' })
+    expect(answer).toMatchObject({
+      ok: true,
+      result: {
+        sessionId: 'tab-acme',
+        account: { id: 'acc-build', label: 'Build login' },
+        resumed: false,
+        switched: false,
+        proposed: false,
+        reason:
+          'The workspace "Client A" names the Claude account "Build login": "any" stays on it. Name another account to move this tab.'
+      }
+    })
+    expect(switchAccount.switchSessionAccount).not.toHaveBeenCalled()
+  })
+
+  it('an explicit label still moves it', async () => {
+    switchAccount.resolveSessionAccountRef.mockReturnValue({ id: 'acc-2', label: 'Second' })
+    const answer = await dispatch({ sessionId: 'tab-acme', account: 'Second' })
+    expect(answer).toMatchObject({ ok: true, result: { switched: true, account: { id: 'acc-2' } } })
+    expect(switchAccount.switchSessionAccount).toHaveBeenCalledWith('tab-acme', 'acc-2')
   })
 })
 

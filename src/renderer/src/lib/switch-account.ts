@@ -84,6 +84,26 @@ export function workspaceClaudeAccountId(
   throw new Error(workspaceAccountRefusal(workspace?.name ?? workspaceId, label, match))
 }
 
+/** Whether a workspace of this Mac names a Claude account (PRDCT-6183),
+ *  whether or not its label still resolves: what holds its sessions on that
+ *  account against everything but a person's pick (the policy at a limit,
+ *  `any`, a saved label that is gone). */
+export function workspaceNamesClaudeAccount(workspaceId: string | null | undefined): boolean {
+  try {
+    return workspaceClaudeAccountId(workspaceId) !== undefined
+  } catch {
+    return true
+  }
+}
+
+/** A Claude session the policy never moves at a limit (PRDCT-6183): one of a
+ *  workspace of this Mac that names a Claude account. A person's pick from
+ *  the account menu still moves it (`switchSessionAccount`, never the
+ *  policy). */
+export function heldByWorkspaceAccount(session: Session): boolean {
+  return accountProviderOf(session) === 'claude' && workspaceNamesClaudeAccount(session.workspaceId)
+}
+
 /** The pool's pick for a new session. A named account is honored; when no
  *  account is named, the account the launch's workspace names (PRDCT-6183)
  *  and no other (no rotation at its limit, no recommendation over it; a
@@ -125,12 +145,19 @@ export function accountForLaunch(
       return provider === 'codex' ? getCodexAccount(preferredId) : getClaudeProfile(preferredId)
     }
   }
-  // Nothing picked, in a workspace naming a Claude account (PRDCT-6183):
-  // that account as it is, before the pool's pick, so one project's work
-  // never runs on another project's sign-in. Claude only.
-  if (provider === 'claude' && preferredId === undefined) {
-    const named = workspaceClaudeAccountId(workspaceId)
+  // In a workspace naming a Claude account (PRDCT-6183), Claude only: an
+  // account picked that is on this Mac is kept as it is (a person's pick,
+  // never rotated); nothing picked, or a pick that is no account any more (a
+  // remembered id of a removed account), is that workspace's account as it
+  // is, before the pool's pick, so one project's work never runs on another
+  // project's sign-in.
+  if (provider === 'claude') {
+    const picked =
+      preferredId !== undefined &&
+      useClaudeProfileStore.getState().profiles.some((p) => p.id === preferredId)
+    const named = picked ? undefined : workspaceClaudeAccountId(workspaceId)
     if (named !== undefined) return getClaudeProfile(named)
+    if (picked && workspaceNamesClaudeAccount(workspaceId)) return getClaudeProfile(preferredId)
   }
   const id = pickAccount({
     accounts: poolAccounts(provider),
@@ -181,11 +208,11 @@ export function resolveAccountRef(
   workspaceId?: string | null
 ): ClaudeProfile | CodexAccount {
   if (!ref || ref === 'any') {
-    // Nothing named in a workspace naming a Claude account: that one
-    // (PRDCT-6183); `any` asks for the pool's pick.
+    // Nothing named, or `any`, in a workspace naming a Claude account: that
+    // one (PRDCT-6183); `any` is not a pick. Elsewhere, the pool's pick.
     return provider === 'codex'
       ? accountForLaunch('codex', undefined, model)
-      : accountForLaunch('claude', undefined, model, ref ? undefined : workspaceId)
+      : accountForLaunch('claude', undefined, model, workspaceId)
   }
   if (provider === 'codex') {
     const { accounts } = useCodexAccountStore.getState()
@@ -211,6 +238,14 @@ export function resolveSessionAccountRef(
 ): { id: string; label: string } {
   const view = sessionAccountView(session, provider)
   if (!view.known) throw new Error("The server's accounts are not read yet; try again in a moment")
+  // `any` on a Claude tab of a workspace naming a Claude account (PRDCT-6183)
+  // is that account, not the pool's next: `any` is not a pick. A label that
+  // no longer resolves throws the workspace's refusal.
+  if (ref === 'any' && provider === 'claude') {
+    const named = workspaceClaudeAccountId(session.workspaceId)
+    const account = named !== undefined ? view.accounts.find((a) => a.id === named) : undefined
+    if (account) return account
+  }
   if (ref === 'any') {
     const next = nextAccountFor(session)
     if (!next) throw new Error('No other account of this provider has headroom')

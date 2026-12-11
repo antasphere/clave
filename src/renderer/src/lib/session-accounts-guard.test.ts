@@ -44,8 +44,8 @@ const ALLOWED: Record<string, { reason: string; reads: number }> = {
   'src/renderer/src/lib/session-accounts.ts': { reason: 'the seam itself', reads: 18 },
   'src/renderer/src/lib/switch-account.ts': {
     reason:
-      'the pool of a LAUNCH on this Mac, and the account a workspace of this Mac names for it (PRDCT-6183), read from the list and returned as it is (strict: no pool pick over it); every session reader in it goes through the seam',
-    reads: 27
+      'the pool of a LAUNCH on this Mac, and the account a workspace of this Mac names for it (PRDCT-6183), read from the list and returned as it is (strict: no pool pick over it), as is a pick in such a workspace once checked against the list (a remembered id gone counts as nothing picked); every session reader in it goes through the seam',
+    reads: 29
   },
   'src/renderer/src/lib/account-policy.ts': {
     reason: 'subscribes to this Mac’s stores to wake the policy; reads a tab through the seam',

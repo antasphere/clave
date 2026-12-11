@@ -1,4 +1,4 @@
-import { workspaceForPath } from '../../../shared/workspace-types'
+import { workspaceAccountStays, workspaceForPath } from '../../../shared/workspace-types'
 import { sessionConnectionLeft } from './session-connection'
 import { launchModeFields } from '../../../shared/runtime-choices'
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
@@ -53,6 +53,7 @@ import {
   resolveSessionAccountRef,
   restartSessionProcess,
   sessionAccountExhausted,
+  sessionAccountId,
   switchSessionAccount
 } from './switch-account'
 import { sessionOwnAccount } from './session-accounts'
@@ -2135,6 +2136,7 @@ async function handleSwitchAccount(payload: {
   resumed: boolean
   switched: boolean
   proposed: boolean
+  reason?: string
 }> {
   const state = useSessionStore.getState()
   const id = ownSessionRef(payload.sessionId, payload.callerSessionId)
@@ -2145,6 +2147,25 @@ async function handleSwitchAccount(payload: {
   // "any" or a name, in the tab's OWNER's list: a server tab moves among
   // that server's accounts, never to an id of this Mac's (PRDCT-4328).
   const target = resolveSessionAccountRef(session, provider, payload.account)
+  // `any` on a tab of a workspace naming a Claude account answers that
+  // account (PRDCT-6183): already on it, the tab stays, and the agent is told
+  // why. An account named explicitly still moves it, below.
+  const workspace = session.workspaceId ? getWorkspaceById(session.workspaceId) : undefined
+  if (
+    payload.account === 'any' &&
+    provider === 'claude' &&
+    workspace?.claudeAccount === target.label &&
+    target.id === sessionAccountId(session, provider)
+  ) {
+    return {
+      sessionId: session.id,
+      account: { id: target.id, label: target.label },
+      resumed: false,
+      switched: false,
+      proposed: false,
+      reason: workspaceAccountStays(workspace.name, target.label)
+    }
+  }
   // An agent's ask goes through the tab's mode (ADR 0002): in propose mode
   // the user sees the move and decides; a pinned tab is never moved. A tab on
   // a server gets the same consent as one on this Mac: its pin and its mode
