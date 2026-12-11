@@ -15,8 +15,10 @@
 // node-pty's supported path since 1.1.0.
 //
 // A server install (scripts/install-server.sh, or an image that builds the
-// server by hand) sets ELECTRON_SKIP_BINARY_DOWNLOAD=1: it has no Electron and
-// runs the server under Node, so the native modules stay as npm built them,
+// server by hand) runs npm with ELECTRON_SKIP_BINARY_DOWNLOAD=1, and that is
+// the signal read here: Electron 45's package downloads nothing at install any
+// more, so the variable now only says « a server install, no Electron, the
+// server runs under Node ». There the native modules stay as npm built them,
 // for Node. Rebuilding them against Electron's headers there served nothing,
 // and stopped the install on Debian 12, whose gcc 12 refuses those headers
 // (cpu-features, an optional dependency of ssh2: PRDCT-6181).
@@ -32,7 +34,9 @@ if (process.platform === 'win32') {
 }
 
 if (process.env.ELECTRON_SKIP_BINARY_DOWNLOAD === '1') {
-  console.log('postinstall: no Electron binary (a server install), native modules stay built for Node')
+  console.log(
+    'postinstall: no Electron binary (a server install), native modules stay built for Node'
+  )
 } else {
   execFileSync('electron-builder', ['install-app-deps'], { cwd: root, stdio: 'inherit' })
 }

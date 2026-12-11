@@ -1,6 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -52,6 +60,15 @@ describe.skipIf(process.platform === 'win32')('postinstall', () => {
     expect(result.status).toBe(0)
     expect(existsSync(marker)).toBe(false)
     expect(result.stdout).toContain('native modules stay built for Node')
+  })
+
+  it('still gives node-pty its spawn-helper +x bit in a server install (a server on a Mac)', () => {
+    const helper = path.join(dir, 'node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper')
+    mkdirSync(path.dirname(helper), { recursive: true })
+    writeFileSync(helper, '', { mode: 0o644 })
+    const result = run({ ELECTRON_SKIP_BINARY_DOWNLOAD: '1' })
+    expect(result.status).toBe(0)
+    expect(statSync(helper).mode & 0o777).toBe(0o755)
   })
 
   it('rebuilds when the variable holds anything but 1', () => {

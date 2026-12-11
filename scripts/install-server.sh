@@ -268,8 +268,8 @@ build_release() {
     || fail release-too-old "$REF has no standalone server mode (it needs 3.0.0-beta.6 or newer)"
   phase dependencies
   info "Installing dependencies"
-  # The server runs under Node: the Electron binary itself is never needed here,
-  # and with it skipped postinstall leaves the native modules built for Node.
+  # The server runs under Node and never needs Electron: the variable tells
+  # postinstall so, and it leaves the native modules built for Node.
   (cd "$staging" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund)
   phase build
   info "Building"

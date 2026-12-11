@@ -8,7 +8,7 @@ A Clave server is the standalone daemon of [server-daemon.md](server-daemon.md).
 
 On the server, as the user who will run it (not root):
 
-- **Node 22 or newer, git and a C toolchain**: on Debian (12 or newer) or Ubuntu, `sudo apt install git build-essential python3` plus Node from [nodesource](https://github.com/nodesource/distributions) or nvm. On macOS, the Xcode command line tools.
+- **Node 22 or newer, git and a C toolchain**: on Debian (12 or newer) or Ubuntu, `sudo apt install git build-essential python3` plus Node from [nodesource](https://github.com/nodesource/distributions) or nvm. On macOS, the Xcode command line tools. Debian 12 needs a release newer than v3.1.0-beta.10: up to that one, the build stops on its gcc 12 (use Debian 13, or `--ref dev`).
 - **The agents you want to run**, installed and logged in: `claude`, `codex`, `gh`, plus your repositories cloned.
 - **A private way in from your Mac.** The server speaks plain HTTP with a bearer token, so never expose it on the public internet. Use one of these:
   - **Tailscale**: install it on both machines. The script listens on the server's Tailscale address when it finds one.
