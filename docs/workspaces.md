@@ -93,10 +93,18 @@ is a session's own field).
   pick, a tool's `account` argument, a routine's `account`, a `.clave` session's
   `account`. An account named explicitly (a label or an id) wins, whoever names it: that
   is how sessions are spread over accounts on a shared machine. A remembered pick whose
-  account no longer exists counts as nothing picked. `account: "any"` is not a pick: in
+  account no longer exists counts as nothing picked, and the agent button does not replay
+  the Claude account a past launch in that workspace went out on (a remembered pick may
+  predate the workspace's account): only a person's pick for this launch counts. The
+  launcher suggests the workspace's account, and a triage starts on it (on none when its
+  label no longer resolves, so the form asks for one). `account: "any"` is not a pick: in
   such a workspace it gets the workspace's account (a routine's, an agent's open, and
-  `clave_switch_account`, where a tab already on it stays and the answer's `reason` says
-  why). A Resume, or a tab restored from its record, keeps the account it had.
+  `clave_switch_account`, on a server's tab too, where a tab already on it stays and the
+  answer's `reason` says why). A Resume, or a tab restored from its record, keeps the
+  account it had.
+- **With "Use the recommended account":** with it on, a `.clave` label is not read, and
+  such a session runs on the workspace's account; with it off, a label named explicitly
+  wins (a person's pick, an agent's label, a `.clave` label).
 - **Strict:** it is the account of every session and routine started in that
   workspace with nothing picked, and no other. One project's work never runs on
   another project's sign-in. So:
@@ -110,11 +118,13 @@ is a session's own field).
     `clave_switch_account`, moves it.
   - **A pinned group follows the workspace's account.** A session pinned while on the
     workspace's account is saved with no `account`, so it starts on whatever account
-    the workspace names when the group opens, even after `clave workspace add
---account` changed it. A saved `account` label that no longer resolves counts as
-    nothing named: the session starts on the workspace's account, and when that label
-    no longer resolves either, it is refused with the sentence below, never started on
-    `Default`.
+    the workspace names when the group opens, even after the workspace's account was
+    changed (`clave workspace add --account`). A saved `account` label that no longer
+    resolves counts as nothing named: the session starts on the workspace's account,
+    and when that label no longer resolves either, it is refused with the sentence
+    below, never started on `Default`. Pins saved before this version carry the
+    workspace's label explicitly, so they do not follow a later change of the
+    workspace's account: save the group again to make it follow.
   - **A label that no longer resolves** (the account renamed or removed, or its label
     now on two accounts) refuses the start, never falling back to `Default` or to
     another account, in one sentence naming the workspace and the label: "The
