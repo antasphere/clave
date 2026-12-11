@@ -596,6 +596,40 @@ describe('the beacon a lease listens on', () => {
     }
   })
 
+  it('records its own pid namespace in its claim and its lease', () => {
+    const dir = short()
+    const release = acquireDaemonLease(dir, {
+      pidNamespace: () => 'pid:[4026539999]',
+      procStat: everyPid('500')
+    })
+    try {
+      const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
+      expect(lease).toMatchObject({ pidns: 'pid:[4026539999]' })
+      const [claim] = fs.readdirSync(join(dir, 'daemon/process-claims'))
+      expect(
+        JSON.parse(fs.readFileSync(join(dir, 'daemon/process-claims', claim), 'utf8'))
+      ).toMatchObject({ pidns: 'pid:[4026539999]' })
+    } finally {
+      release()
+    }
+  })
+
+  it('starts from a working directory that was deleted, its beacon bound by the full path', () => {
+    const dir = short()
+    const here = process.cwd()
+    const gone = fs.mkdtempSync('/tmp/clv-gone-')
+    process.chdir(gone)
+    fs.rmSync(gone, { recursive: true, force: true })
+    try {
+      const release = acquireDaemonLease(dir, { pidNamespace: noNs, procStat: everyPid('500') })
+      const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
+      expect(lease).toMatchObject({ beacon: true })
+      release()
+    } finally {
+      process.chdir(here)
+    }
+  })
+
   it('records no beacon it cannot reach itself, and says so loudly', () => {
     const dir = short()
     const said = vi.spyOn(console, 'error').mockImplementation(() => undefined)

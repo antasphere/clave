@@ -138,6 +138,10 @@ function readPidNamespace(): string | undefined {
   }
 }
 
+/** The longest path a Unix socket takes: 104 bytes on macOS, 108 on Linux,
+ *  the final NUL included. */
+const MAX_SOCKET_PATH = 103
+
 /**
  * The beacon (PRDCT-6182): a Unix socket the daemon listens on, in the data
  * folder, for as long as it runs. The kernel closes it the instant the
@@ -156,15 +160,33 @@ function readPidNamespace(): string | undefined {
 function bindBeacon(dir: string, name: string): Server | undefined {
   const server = createServer((socket) => socket.destroy())
   server.on('error', () => undefined)
-  const cwd = process.cwd()
+  // A daemon started from a folder since deleted (or one it can no longer
+  // enter) has no working directory to come back to: it binds by the full
+  // path then, where that fits a socket, else makes no beacon.
+  let cwd: string | undefined
   try {
-    process.chdir(dir)
-    server.listen(name)
+    cwd = process.cwd()
+  } catch {
+    cwd = undefined
+  }
+  const full = join(dir, name)
+  if (cwd === undefined && Buffer.byteLength(full) > MAX_SOCKET_PATH) return undefined
+  try {
+    if (cwd === undefined) server.listen(full)
+    else {
+      process.chdir(dir)
+      server.listen(name)
+    }
   } catch {
     server.close()
     return undefined
   } finally {
-    process.chdir(cwd)
+    if (cwd !== undefined)
+      try {
+        process.chdir(cwd)
+      } catch {
+        process.chdir('/')
+      }
   }
   server.unref()
   if (existsSync(join(dir, name))) return server
