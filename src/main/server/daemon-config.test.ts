@@ -617,7 +617,13 @@ describe('the beacon a lease listens on', () => {
   it('starts from a working directory that was deleted, its beacon bound by the full path', () => {
     const dir = short()
     const here = process.cwd()
-    const gone = fs.mkdtempSync('/tmp/clv-gone-')
+    // The deleted folder is a child of a fresh folder of its own, never a
+    // direct child of the temp folder: on macOS, naming a deleted working
+    // directory scans its parent, and a temp folder can hold so many entries
+    // that the call never returns.
+    const parent = fs.mkdtempSync('/tmp/clv-gone-')
+    const gone = join(parent, 'gone')
+    fs.mkdirSync(gone)
     process.chdir(gone)
     fs.rmSync(gone, { recursive: true, force: true })
     try {
@@ -627,6 +633,7 @@ describe('the beacon a lease listens on', () => {
       release()
     } finally {
       process.chdir(here)
+      fs.rmSync(parent, { recursive: true, force: true })
     }
   })
 
