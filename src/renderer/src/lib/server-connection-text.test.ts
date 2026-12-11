@@ -208,6 +208,15 @@ describe('describeServerVersion (issue #266)', () => {
       { kind: 'unsupported', installRef: null, reason: 'not installed by install-server.sh' },
       'This server does not upgrade from the Mac: not installed by install-server.sh',
       false
+    ],
+    [
+      {
+        kind: 'unsupported',
+        installRef: null,
+        reason: 'runs in a container: upgrade it by building a new image'
+      },
+      'This server does not upgrade from the Mac: runs in a container: upgrade it by building a new image',
+      false
     ]
   ])('describes %j', (overrides, state, upgradeNow) => {
     const text = describeServerVersion(status(overrides))
@@ -230,6 +239,24 @@ describe('describeServerVersion (issue #266)', () => {
       state: 'Older Clave server: run this on the server',
       tone: 'connecting',
       command: 'bash ~/install-server.sh --ref v3.0.0-beta.8',
+      upgradeNow: false
+    })
+  })
+
+  it('tells a container-run daemon its reason, and gives it nothing to run on the server (PRDCT-6182)', () => {
+    expect(
+      describeServerVersion(
+        status({
+          kind: 'unsupported',
+          installRef: null,
+          reason: 'runs in a container: upgrade it by building a new image'
+        })
+      )
+    ).toEqual({
+      version: 'Version 3.0.0-beta.7',
+      state:
+        'This server does not upgrade from the Mac: runs in a container: upgrade it by building a new image',
+      tone: 'idle',
       upgradeNow: false
     })
   })

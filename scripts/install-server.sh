@@ -60,7 +60,9 @@ Options:
                      names it by (default: the first label of this machine's hostname)
   --repo URL         Git repository (default https://github.com/antasphere/clave.git)
   --force            Rebuild and restart even when the release is already current
-  --no-service       Build and switch the release only; print the command to run
+  --no-service       Build and switch the release, and write the clave command;
+                     print the command that starts the server, for your own
+                     supervisor (a container's process, for instance)
   --help             Show this help
 
 Files:
@@ -321,7 +323,9 @@ save_options() {
 # command wins). A file there without a `# clave-launcher:` line is a
 # person's own and stays as it is; a launcher of Clave's is replaced only by
 # the default install (another --name writes one only where none is). Never
-# stops the install: what goes wrong is a warning.
+# stops the install: what goes wrong is a warning. CLAVE_LAUNCHER names the
+# file once it holds this install's launcher.
+CLAVE_LAUNCHER=''
 sh_quote() { local q="'"; local s="${1//$q/$q\\$q$q}"; printf "'%s'" "$s"; }
 write_clave_launcher() {
   local bin="$HOME/.local/bin"
@@ -354,6 +358,7 @@ write_clave_launcher() {
     warn "Could not write $target: no clave command on the PATH"
     return 0
   fi
+  CLAVE_LAUNCHER="$target"
   case ":$PATH:" in
     *":$bin:"*) ;;
     *) warn "$bin is not on your PATH: add it to run clave by name, or run $target" ;;
@@ -417,9 +422,11 @@ if [[ $SERVICE -eq 0 ]]; then
   switch_to "$RELEASE"
   prune_releases
   save_options
+  write_clave_launcher
   info "Release $REF is in $CURRENT_LINK. Start the server with:"
   printf '  %q' "${ARGS[@]}"
   echo
+  [[ -n "$CLAVE_LAUNCHER" ]] && info "The clave command: $CLAVE_LAUNCHER"
   exit 0
 fi
 

@@ -25,6 +25,15 @@ Every command takes `--json` (one JSON object on stdout, below) and `--data-dir 
   ```
 
 - **On a server**, `scripts/install-server.sh` writes `~/.local/bin/clave` after each install or update that leaves the service running. That launcher runs `scripts/clave.mjs` of the running release (`~/.local/lib/clave-server/current`) on the Node the service runs on, with `CLAVE_DATA_DIR` set to the install's data folder, so it reaches that server without searching. The script warns when `~/.local/bin` is not on the PATH.
+- **On a server started by hand**, `install-server.sh --no-service` writes the same launcher, aimed at the release it built and at its data folder, and names it after the command that starts the server (`The clave command: /home/me/.local/bin/clave`). A server built some other way, such as a container image that builds the server, writes its own: the same five lines, aimed at its build and its data folder ([server-install.md](server-install.md#in-a-container)):
+
+  ```sh
+  #!/bin/sh
+  # clave-launcher: written by the image; it runs the Clave server's clave command.
+  [ -n "${CLAVE_DATA_DIR:-}" ] || CLAVE_DATA_DIR="$HOME/.local/share/clave-server"
+  export CLAVE_DATA_DIR
+  exec node /opt/clave-server/scripts/clave.mjs "$@"
+  ```
 
 A launcher carries a marker line beginning `# clave-launcher:`. A file at `~/.local/bin/clave` without one is yours and is never written over; remove it (or put your own first on the PATH) to have Clave's. The app rewrites only its own launcher, so on a Mac where `install-server.sh` installed a daemon, the install's launcher stays, aimed at that daemon. An install under another `--name` writes a launcher only where there is none, and the default install replaces any launcher of Clave's.
 

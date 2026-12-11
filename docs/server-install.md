@@ -42,7 +42,7 @@ Its options (`bash ~/install-server.sh --help` lists them). They are saved once 
 | `--server-name` | this machine's hostname, first label only | The server's own name, what a `.clave` routine's `"server"` field names it by. Letters, digits, `.`, `_` and `-`, up to 63             |
 | `--repo`        | `https://github.com/antasphere/clave.git` | Where to clone from, for a fork                                                                                                        |
 | `--force`       |                                           | Rebuild and restart even when nothing changed                                                                                          |
-| `--no-service`  |                                           | Build only, and print the command to run under your own supervisor                                                                     |
+| `--no-service`  |                                           | Build, switch the release and write the `clave` command; print the command that starts the server, for your own supervisor             |
 
 The agents get that PATH through a login shell, which reads `~/.profile` (or `~/.zprofile`) and never `~/.bashrc`, so a `claude` or `codex` added to PATH only in `~/.bashrc` is not found and its sessions end with "command not found". Every run checks this and names the agent it cannot find, with the `--path` to run again with.
 
@@ -87,6 +87,50 @@ The address is the Mac's tailnet address, so the laptop reaches it from any netw
 
 A session opened while the server upgrades ends when the upgrade restarts it (PRDCT-4582), even though the upgrade waited for idle agents before it began building: open the first session after the Servers page says the server runs the app's version.
 
+## In a container
+
+A container has no service manager, so the script's service has nowhere to go: the container image builds the release itself, and the daemon is the container's own process. A container image that builds the server does what the script's build does, at the release tag it names:
+
+```dockerfile
+RUN git clone --depth 1 --branch v3.1.0 https://github.com/antasphere/clave.git /opt/clave-server \
+ && cd /opt/clave-server \
+ && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund \
+ && npm run build
+```
+
+It needs what [Before you start](#before-you-start) lists, inside the image: Node 22 or newer, git, a C toolchain and python3 for the build, the agents, and a user other than root to run the server and the agents as.
+
+The container then starts the daemon of [server-daemon.md](server-daemon.md) directly:
+
+```sh
+node /opt/clave-server/out/main/server-entry.js --daemon \
+  --data-dir "$HOME/.local/share/clave-server" \
+  --host "$(hostname -i | awk '{print $1}')" --port 43127 \
+  --terminal-process /opt/clave-server/out/main/terminal-process.js \
+  --node "$(command -v node)" \
+  --app-version 3.1.0 \
+  --container
+```
+
+- **The address.** The daemon refuses a wildcard address, and a port the host publishes does not reach the container's loopback. So it listens on the container's own address, what `hostname -i` prints (for example `172.17.0.2`), and the host publishes that port on its own loopback only: `docker run -p 127.0.0.1:43127:43127 …`. The Mac then reaches it through an SSH tunnel to the host, as above (`ssh -N -L 43127:127.0.0.1:43127 you@host`), at `http://127.0.0.1:43127`.
+- **The data folder is the volume.** Mount a volume on the data folder (or on the whole home, which also keeps the agents' logins and the repositories): the identity and its token, the history and the encrypted settings outlive the container, so a new container is the same server to every Mac.
+- **The `clave` command.** The script writes the [`clave` command](clave-command.md) for an install it makes; an image writes its own, the same five lines, aimed at the built release and at the data folder:
+
+  ```sh
+  #!/bin/sh
+  # clave-launcher: written by the image; it runs the Clave server's clave command.
+  [ -n "${CLAVE_DATA_DIR:-}" ] || CLAVE_DATA_DIR="$HOME/.local/share/clave-server"
+  export CLAVE_DATA_DIR
+  exec node /opt/clave-server/scripts/clave.mjs "$@"
+  ```
+
+  Copied to `/usr/local/bin/clave` with mode 0755, it lets a provisioning script run `clave workspace add` and `clave account add` inside the container.
+
+- **Upgrades are a new image.** `--container` tells the daemon it runs in a container; it also knows it when `/.dockerenv` or `/run/.containerenv` exists. A server in a container never upgrades from the Mac, even one the script installed there with `--no-service`: its Servers page says "This server does not upgrade from the Mac: runs in a container: upgrade it by building a new image", with no command to run on the server. (A container that runs systemd is the exception: it is a machine like any other, and the script installs and upgrades the service there.) Build the image at the new tag (and the new `--app-version`), stop the old container, and start a new one on the same volume.
+- **One volume, one running server.** While a server runs, it listens on a socket in its data folder, `daemon/beacons/`. A second container started on the same volume, by mistake or as a second replica, finds that socket answering and refuses to start ("Another daemon already owns or is claiming this data directory"). Each container's process ids are its own, so the socket is what the two can both check.
+- **An unclean stop does not block the next start.** A container killed without a clean stop (`docker kill`, `docker rm -f`, an out-of-memory kill) leaves the daemon's lease in the data folder. The kernel closes its socket the instant the process dies, so the next container on the volume starts at once, with nothing to wait out and nothing to remove (see [server-daemon.md](server-daemon.md#credentials-and-recovery)).
+- **After upgrading from 3.1.0-beta.10 or older.** A server of those releases records neither the socket nor its start time. If a container running one was killed rather than stopped, the first start of the new image may be refused with "Another daemon already owns or is claiming this data directory". In that case, with no container running on the volume, remove `daemon/process.json` and `daemon/process-claims/` once (never `daemon/identity.json`). Every later start needs nothing.
+
 ## Connect your Mac
 
 1. On the server, print the token: `node -p 'require(process.env.HOME + "/.local/share/clave-server/daemon/identity.json").token'`. Treat it like a password: paste it into Clave and nowhere else (not a chat, a ticket or a commit).
@@ -129,7 +173,7 @@ When the app on your Mac updates (Settings → Software Update), every connected
 - the saved `--ref` becomes the version the Mac asked for, so a later plain run stays on it;
 - a server is never downgraded: one newer than the app says "Newer than this app" and is left as it is. One installed from a branch or a custom ref (`--ref dev`) is left alone too ("Installed from dev; upgrade it on the server"). A development build of the app never asks a server to upgrade.
 
-**Servers from before this** (3.0.0-beta.6 and 3.0.0-beta.7) cannot be asked. The Servers page shows "Older Clave server: run this on the server" with the command to run there once, for example `bash ~/install-server.sh --ref v3.0.0-beta.8`. From then on the server follows the app on its own. A server started some other way than by this script shows the same command, which installs it with the script so the Mac can keep it on its version. The first run of a newer script also rewrites the service once (it now passes the release's version and how it was installed), so that run restarts the server even when the release has not changed.
+**Servers from before this** (3.0.0-beta.6 and 3.0.0-beta.7) cannot be asked. The Servers page shows "Older Clave server: run this on the server" with the command to run there once, for example `bash ~/install-server.sh --ref v3.0.0-beta.8`. From then on the server follows the app on its own. A server started some other way than by this script shows the same command, which installs it with the script so the Mac can keep it on its version; one in a container shows no command, since a new image upgrades it ([In a container](#in-a-container)). The first run of a newer script also rewrites the service once (it now passes the release's version and how it was installed), so that run restarts the server even when the release has not changed.
 
 ### By hand
 
