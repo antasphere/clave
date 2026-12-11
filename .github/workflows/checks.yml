@@ -66,10 +66,18 @@ jobs:
         if: startsWith(matrix.task, 'unit-')
         run: npm run native:build
 
+      # CLAVE_FIXTURE_BOOT=1 opts in to the native fixture's booted cases
+      # (packages/mobile-native/fixture-server.boot.test.mjs), which never run
+      # without it: a run on a developer's machine boots no native fixture by
+      # accident, and on CI that file fails rather than skip them. It guards
+      # nothing else. A whole-suite run there still boots the repository's
+      # other daemon tests, scripts/server-no-titles.test.mjs and
+      # scripts/server-process.test.mjs, the second with no test flag.
       - name: Unit tests
         if: startsWith(matrix.task, 'unit-')
         env:
           TASK: ${{ matrix.task }}
+          CLAVE_FIXTURE_BOOT: '1'
         run: |
           mkdir -p unit-reports
           if [ "$TASK" = unit-1 ]; then

@@ -159,7 +159,8 @@
     "packages/contract",
     "packages/server",
     "packages/client",
-    "packages/session-bridge"
+    "packages/session-bridge",
+    "packages/mobile-native"
   ],
   "overrides": {
     "@effect/cli": "0.77.0"

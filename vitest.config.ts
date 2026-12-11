@@ -23,7 +23,11 @@ export default defineConfig({
       'packages/skins/scripts/*.test.mjs',
       'packages/{contract,server,client,ui}/src/**/*.test.ts',
       'plugins/*/src/**/*.test.ts',
-      'packages/session-bridge/src/**/*.test.ts'
+      'packages/session-bridge/src/**/*.test.ts',
+      // The native phones (docs/mobile.md): what both read and neither owns,
+      // and each app's own Node scripts. No Swift or Kotlin test runs here.
+      'packages/mobile-native/**/*.test.{ts,mjs}',
+      'apps/mobile-{ios,android}/**/*.test.mjs'
     ],
     environment: 'node',
     // The framework ships TypeScript source, not compiled output, so Node
