@@ -1523,6 +1523,17 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
     ])
   })
 
+  it('spares a refusal for as long as a command waits on it, the two waits together', async () => {
+    const refusal = { v: 1, ok: false, op: 'add', name: NAME, error: 'Refused.' }
+    const io = { resultWaitMs: 1_000, takenWaitMs: 1_000, resultPollMs: 10 }
+    writeResult('e'.repeat(32), refusal, new Date(Date.now() - 1_800))
+    writeResult('f'.repeat(32), refusal, new Date(Date.now() - 2_400))
+    await cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data], { stdin: SECRET, io })
+    expect(readdirSync(inbox).filter((f) => f.endsWith('.result.json'))).toEqual([
+      `${'e'.repeat(32)}.result.json`
+    ])
+  })
+
   it('withdraws nothing the app took first: no answer written, nothing counted', () => {
     mkdirSync(inbox, { recursive: true, mode: 0o700 })
     const id = 'd'.repeat(32)
