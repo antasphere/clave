@@ -224,6 +224,12 @@ describe('a daemon in a container', () => {
   it.each(['/.dockerenv', '/run/.containerenv'])('knows it from %s', (file) => {
     expect(runsInContainer(['--daemon'], only(file))).toBe(true)
   })
+  it('is not one a new image upgrades when systemd runs in it', () => {
+    const systemd = (file: string): boolean =>
+      file === '/.dockerenv' || file === '/run/systemd/system'
+    expect(runsInContainer(['--daemon'], systemd)).toBe(false)
+    expect(runsInContainer(['--daemon', '--container'], systemd)).toBe(true)
+  })
   it('is not in one without the flag or either file', () => {
     const asked: string[] = []
     expect(
@@ -239,7 +245,7 @@ describe('a daemon in a container', () => {
     expect(readInstallFacts(['--daemon'], true)).toEqual({ reason: CONTAINER_RUN })
     expect(CONTAINER_RUN).toBe('runs in a container: upgrade it by building a new image')
   })
-  it('keeps the facts of a script install, container or not', () => {
+  it('is upgraded by a new image even when the script installed it there (no service to restart)', () => {
     const argv = [
       '--daemon',
       '--install-name',
@@ -249,8 +255,9 @@ describe('a daemon in a container', () => {
       '--install-ref',
       FACTS.ref
     ]
-    expect(readInstallFacts([...argv, '--container'])).toEqual(FACTS)
-    expect(readInstallFacts(argv, true)).toEqual(FACTS)
+    expect(readInstallFacts([...argv, '--container'])).toEqual({ reason: CONTAINER_RUN })
+    expect(readInstallFacts(argv, true)).toEqual({ reason: CONTAINER_RUN })
+    expect(readInstallFacts(argv, false)).toEqual(FACTS)
   })
 })
 

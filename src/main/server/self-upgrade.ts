@@ -94,28 +94,37 @@ export interface InstallFacts {
 /** The files a container runtime leaves at the root of a container: Docker's, then Podman's. */
 const CONTAINER_MARKERS = ['/.dockerenv', '/run/.containerenv'] as const
 
-/** Whether this daemon runs in a container (PRDCT-6182): its `--container`
- *  flag, or a file Docker or Podman leaves in every container. */
+/** systemd's own sign that it runs as the system's init (`sd_booted`). */
+const SYSTEMD_RUNNING = '/run/systemd/system'
+
+/** Whether this daemon runs in a container that a new image upgrades
+ *  (PRDCT-6182): its `--container` flag, or a file Docker or Podman leaves
+ *  in every container, in one where systemd does not run. A container that
+ *  runs systemd is a machine like any other: the script's upgrade works there. */
 export function runsInContainer(
   argv: readonly string[],
   exists: (file: string) => boolean = existsSync
 ): boolean {
-  return argv.includes('--container') || CONTAINER_MARKERS.some((file) => exists(file))
+  if (argv.includes('--container')) return true
+  return CONTAINER_MARKERS.some((file) => exists(file)) && !exists(SYSTEMD_RUNNING)
 }
 
 /** What `install-server.sh` told the daemon of its install, or why there is
- *  nothing to tell: a daemon it did not install that runs in a container is
- *  upgraded by a new image, any other one by installing it with the script.
- *  `inContainer` is read once, at boot. */
+ *  nothing to tell: a daemon that runs in a container is upgraded by a new
+ *  image, even when the script installed it there (its upgrade would stop at
+ *  the service, which a container has none of); any other one the script did
+ *  not install, by installing it with the script. `inContainer` is read once,
+ *  at boot. */
 export function readInstallFacts(
   argv: readonly string[],
   inContainer: boolean = runsInContainer(argv)
 ): InstallFacts | { reason: string } {
+  if (inContainer) return { reason: CONTAINER_RUN }
   const name = flag(argv, 'install-name')
   const script = flag(argv, 'install-script')
   const ref = flag(argv, 'install-ref')
   if (!name || !script || !ref || !SERVICE_NAME.test(name) || !isAbsolute(script))
-    return { reason: inContainer ? CONTAINER_RUN : NOT_SCRIPT_INSTALLED }
+    return { reason: NOT_SCRIPT_INSTALLED }
   return { name, script, ref }
 }
 

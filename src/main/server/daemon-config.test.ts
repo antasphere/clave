@@ -2,7 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { acquireDaemonLease, daemonConfig, daemonIdentity, procStartTime } from './daemon-config'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import {
+  acquireDaemonLease,
+  beaconAnswers,
+  daemonConfig,
+  daemonIdentity,
+  procStartTime
+} from './daemon-config'
 import { fileSecrets } from '../ports/secrets'
 import { standalonePorts } from '../ports/standalone'
 
@@ -302,7 +310,7 @@ describe('the start time a lease records', () => {
    *  with this pid (the next container's own pid, here) would leave it. */
   function leftOver(content: { startTime?: string } | null): { dir: string; claim: string } {
     const dir = directory()
-    const release = acquireDaemonLease(dir, { procStat: noProc })
+    const release = acquireDaemonLease(dir, { beacon: false, procStat: noProc })
     const boot = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8')).bootId
     release()
     const claim = join(dir, 'daemon/process-claims', `${boot}_${process.pid}_${ATTEMPT}.claim`)
@@ -324,7 +332,7 @@ describe('the start time a lease records', () => {
 
   it('records the start time in the lease and the claim where /proc is readable', () => {
     const dir = directory()
-    const release = acquireDaemonLease(dir, { procStat: proc('4242') })
+    const release = acquireDaemonLease(dir, { beacon: false, procStat: proc('4242') })
     try {
       const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
       expect(lease).toMatchObject({ pid: process.pid, startTime: '4242' })
@@ -339,7 +347,7 @@ describe('the start time a lease records', () => {
 
   it('records none where /proc is not readable (macOS)', () => {
     const dir = directory()
-    const release = acquireDaemonLease(dir, { procStat: noProc })
+    const release = acquireDaemonLease(dir, { beacon: false, procStat: noProc })
     try {
       const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
       expect(lease).not.toHaveProperty('startTime')
@@ -352,7 +360,7 @@ describe('the start time a lease records', () => {
 
   it('takes a recycled pid with another start time for a dead owner, and starts', () => {
     const { dir, claim } = leftOver({ startTime: '111' })
-    const release = acquireDaemonLease(dir, { procStat: proc('222') })
+    const release = acquireDaemonLease(dir, { beacon: false, procStat: proc('222') })
     try {
       expect(fs.existsSync(claim)).toBe(false)
       const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
@@ -365,30 +373,42 @@ describe('the start time a lease records', () => {
   it('takes the lease alone for a dead owner too, with no claim left over', () => {
     const { dir, claim } = leftOver({ startTime: '111' })
     fs.unlinkSync(claim)
-    acquireDaemonLease(dir, { procStat: proc('222') })()
+    acquireDaemonLease(dir, { beacon: false, procStat: proc('222') })()
   })
 
   it('refuses when the pid still runs the process that recorded it', () => {
     const { dir, claim } = leftOver({ startTime: '222' })
-    expect(() => acquireDaemonLease(dir, { procStat: proc('222') })).toThrow('already owns')
+    expect(() => acquireDaemonLease(dir, { beacon: false, procStat: proc('222') })).toThrow(
+      'already owns'
+    )
     expect(fs.existsSync(claim)).toBe(true)
     fs.unlinkSync(claim)
-    expect(() => acquireDaemonLease(dir, { procStat: proc('222') })).toThrow('already owns')
+    expect(() => acquireDaemonLease(dir, { beacon: false, procStat: proc('222') })).toThrow(
+      'already owns'
+    )
   })
 
   it('judges as before where /proc is not readable: a live pid owns', () => {
     const { dir, claim } = leftOver({ startTime: '111' })
-    expect(() => acquireDaemonLease(dir, { procStat: noProc })).toThrow('already owns')
+    expect(() => acquireDaemonLease(dir, { beacon: false, procStat: noProc })).toThrow(
+      'already owns'
+    )
     fs.unlinkSync(claim)
-    expect(() => acquireDaemonLease(dir, { procStat: noProc })).toThrow('already owns')
+    expect(() => acquireDaemonLease(dir, { beacon: false, procStat: noProc })).toThrow(
+      'already owns'
+    )
   })
 
   it('judges a lease and a claim an older release wrote, with no start time, as before', () => {
     const { dir, claim } = leftOver(null)
-    expect(() => acquireDaemonLease(dir, { procStat: proc('222') })).toThrow('already owns')
+    expect(() => acquireDaemonLease(dir, { beacon: false, procStat: proc('222') })).toThrow(
+      'already owns'
+    )
     expect(fs.existsSync(claim)).toBe(true)
     fs.unlinkSync(claim)
-    expect(() => acquireDaemonLease(dir, { procStat: proc('222') })).toThrow('already owns')
+    expect(() => acquireDaemonLease(dir, { beacon: false, procStat: proc('222') })).toThrow(
+      'already owns'
+    )
   })
 
   it('still takes a dead pid for dead, whatever it recorded', () => {
@@ -397,7 +417,7 @@ describe('the start time a lease records', () => {
       throw Object.assign(new Error('gone'), { code: 'ESRCH' })
     })
     try {
-      acquireDaemonLease(dir, { procStat: proc('222') })()
+      acquireDaemonLease(dir, { beacon: false, procStat: proc('222') })()
     } finally {
       kill.mockRestore()
     }
@@ -407,11 +427,172 @@ describe('the start time a lease records', () => {
     'refuses a lease whose start time is not one: %s',
     (metadata) => {
       const dir = directory()
-      acquireDaemonLease(dir, { procStat: noProc })()
+      acquireDaemonLease(dir, { beacon: false, procStat: noProc })()
       fs.writeFileSync(join(dir, 'daemon/process.json'), metadata, { mode: 0o600 })
-      expect(() => acquireDaemonLease(dir, { procStat: noProc })).toThrow(
+      expect(() => acquireDaemonLease(dir, { beacon: false, procStat: noProc })).toThrow(
         'Invalid daemon process lease'
       )
     }
   )
+})
+
+// PRDCT-6182, verifier round 5: two containers on one volume share the
+// kernel, so the second must see the first alive whatever its pid namespace.
+// The beacon is a Unix socket the kernel closes when its owner dies: these
+// tests bind real ones, in a folder short enough for a socket path.
+describe('the beacon a lease listens on', () => {
+  const short = (): string => {
+    const dir = fs.mkdtempSync('/tmp/clv-b-')
+    dirs.push(dir)
+    return dir
+  }
+  const stat = (pid: number, startTime: string): string =>
+    `${pid} (node) S 1 ${pid} ${pid} 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 11 0 ${startTime} 1 2 3`
+  /** Every pid answers with this start time: what a process in another pid
+   *  namespace sees when it reads the pid the owner recorded. */
+  const everyPid =
+    (startTime: string) =>
+    (pid: number): string =>
+      stat(pid, startTime)
+  const ATTEMPT = '22222222-2222-4222-8222-222222222222'
+  const children: ChildProcess[] = []
+  afterEach(() => children.splice(0).forEach((child) => child.kill('SIGKILL')))
+
+  /** A process that listens on `file` until it is killed: another
+   *  container's daemon, as this one sees its beacon. */
+  async function listener(file: string): Promise<ChildProcess> {
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        "require('node:net').createServer(()=>{}).listen(process.argv[1], () => console.log('up'))",
+        file
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }
+    )
+    children.push(child)
+    await once(child.stdout!, 'data')
+    return child
+  }
+  /** The data folder as a daemon of this boot with this pid, in another pid
+   *  namespace, leaves it: its claim and lease name a beacon. */
+  function ownedElsewhere(dir: string): { claim: string; beacon: string } {
+    const done = acquireDaemonLease(dir, { beacon: false, procStat: () => undefined })
+    const boot = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8')).bootId
+    done()
+    const record = { startTime: '111', beacon: true }
+    const claim = join(dir, 'daemon/process-claims', `${boot}_${process.pid}_${ATTEMPT}.claim`)
+    fs.writeFileSync(claim, JSON.stringify(record), { mode: 0o600 })
+    fs.writeFileSync(
+      join(dir, 'daemon/process.json'),
+      JSON.stringify({ pid: process.pid, bootId: boot, claimId: ATTEMPT, ...record }),
+      { mode: 0o600 }
+    )
+    return { claim, beacon: join(dir, 'daemon/beacons', `${ATTEMPT}.sock`) }
+  }
+
+  it('listens while the lease is held, records it, and closes it on release', () => {
+    const dir = short()
+    const release = acquireDaemonLease(dir, { procStat: everyPid('500') })
+    const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
+    expect(lease).toMatchObject({ pid: process.pid, startTime: '500', beacon: true })
+    const beacon = join(dir, 'daemon/beacons', `${lease.claimId}.sock`)
+    const [claim] = fs.readdirSync(join(dir, 'daemon/process-claims'))
+    expect(JSON.parse(fs.readFileSync(join(dir, 'daemon/process-claims', claim), 'utf8'))).toEqual({
+      startTime: '500',
+      beacon: true
+    })
+    expect(beaconAnswers(beacon)).toBe(true)
+    release()
+    expect(fs.existsSync(beacon)).toBe(false)
+    expect(beaconAnswers(beacon)).toBe(false)
+  })
+
+  it("refuses a second daemon while the first one's beacon answers, though its pid reads as another process", () => {
+    const dir = short()
+    const release = acquireDaemonLease(dir, { procStat: everyPid('500') })
+    try {
+      expect(() => acquireDaemonLease(dir, { procStat: everyPid('999') })).toThrow(
+        'Another daemon already owns or is claiming this data directory'
+      )
+    } finally {
+      release()
+    }
+  })
+
+  it('refuses beside a live owner in another pid namespace, its claim or its lease alone', async () => {
+    const dir = short()
+    const { claim, beacon } = ownedElsewhere(dir)
+    const owner = await listener(beacon)
+    expect(() => acquireDaemonLease(dir, { procStat: everyPid('222') })).toThrow('already owns')
+    expect(fs.existsSync(claim)).toBe(true)
+    fs.unlinkSync(claim)
+    expect(() => acquireDaemonLease(dir, { procStat: everyPid('222') })).toThrow('already owns')
+    owner.kill('SIGKILL')
+  })
+
+  it('starts at once after its owner was killed: the kernel closed the beacon', async () => {
+    const dir = short()
+    const { claim, beacon } = ownedElsewhere(dir)
+    const owner = await listener(beacon)
+    owner.kill('SIGKILL')
+    await once(owner, 'exit')
+    // The socket file stays; nothing listens on it any more.
+    expect(fs.existsSync(beacon)).toBe(true)
+    const release = acquireDaemonLease(dir, { procStat: everyPid('222') })
+    try {
+      expect(fs.existsSync(claim)).toBe(false)
+      expect(fs.existsSync(beacon)).toBe(false)
+    } finally {
+      release()
+    }
+  })
+
+  it('takes an owner whose beacon is gone for dead, whatever its pid', () => {
+    const dir = short()
+    const { claim } = ownedElsewhere(dir)
+    acquireDaemonLease(dir, { procStat: everyPid('111') })()
+    expect(fs.existsSync(claim)).toBe(false)
+  })
+
+  it('records no beacon where the folder is too deep for a socket path, and is judged as before', () => {
+    const dir = join(short(), 'x'.repeat(80))
+    fs.mkdirSync(dir)
+    const release = acquireDaemonLease(dir, { procStat: everyPid('500') })
+    try {
+      const lease = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8'))
+      expect(lease).not.toHaveProperty('beacon')
+      expect(() => acquireDaemonLease(dir, { procStat: everyPid('500') })).toThrow('already owns')
+    } finally {
+      release()
+    }
+  })
+
+  it.each([
+    '{"pid":1,"beacon":"yes","claimId":"22222222-2222-4222-8222-222222222222"}',
+    '{"pid":1,"beacon":true}',
+    '{"pid":1,"beacon":true,"claimId":"../x"}'
+  ])('refuses a lease whose beacon is not one: %s', (metadata) => {
+    const dir = short()
+    acquireDaemonLease(dir, { procStat: () => undefined })()
+    fs.writeFileSync(join(dir, 'daemon/process.json'), metadata, { mode: 0o600 })
+    expect(() => acquireDaemonLease(dir, { procStat: () => undefined })).toThrow(
+      'Invalid daemon process lease'
+    )
+  })
+
+  it('reads a numeric start time in a claim as none: judged by its live pid', () => {
+    const dir = short()
+    const done = acquireDaemonLease(dir, { beacon: false, procStat: () => undefined })
+    const boot = JSON.parse(fs.readFileSync(join(dir, 'daemon/process.json'), 'utf8')).bootId
+    done()
+    fs.writeFileSync(
+      join(dir, 'daemon/process-claims', `${boot}_${process.pid}_${ATTEMPT}.claim`),
+      '{"startTime":111}',
+      { mode: 0o600 }
+    )
+    expect(() => acquireDaemonLease(dir, { beacon: false, procStat: everyPid('222') })).toThrow(
+      'already owns'
+    )
+  })
 })

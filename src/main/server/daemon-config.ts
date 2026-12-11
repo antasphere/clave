@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { normalizeListenHost } from '../../../packages/server/src/listen-host'
-import { readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { createServer, type Server } from 'node:net'
 import { execFileSync } from 'node:child_process'
 import { privateDirectory, createPrivateFile, readPrivateFile } from '../ports/private-files'
 
@@ -109,6 +110,60 @@ export interface DaemonLeaseOptions {
   /** The text of `/proc/<pid>/stat`, undefined where it cannot be read (no
    *  `/proc` on macOS, a process gone). Tests inject one. */
   readonly procStat?: (pid: number) => string | undefined
+  /** Whether this daemon listens on a beacon in the data folder (default
+   *  true). Tests of the start time alone turn it off. */
+  readonly beacon?: boolean
+}
+
+/** The longest path a Unix socket takes: 104 bytes on macOS, 108 on Linux,
+ *  the final NUL included. */
+const MAX_SOCKET_PATH = 103
+
+/**
+ * The beacon (PRDCT-6182): a Unix socket the daemon listens on, in the data
+ * folder, for as long as it runs. The kernel closes it the instant the
+ * process dies, however it dies, and every process that sees the folder can
+ * connect to it, whatever its pid namespace: two containers sharing a volume
+ * share the host's kernel. So a beacon that answers is a live owner, and one
+ * that refuses is a dead one, with no pid to judge and no time to wait out.
+ * Bound synchronously (`listen` on a path binds before it returns); unref'd,
+ * so it never keeps the process alive. Undefined where the path is too long
+ * for a socket or the bind did not happen: the claim then records no beacon
+ * and is judged by its pid, as before.
+ */
+function bindBeacon(file: string): Server | undefined {
+  if (Buffer.byteLength(file) > MAX_SOCKET_PATH) return undefined
+  const server = createServer((socket) => socket.destroy())
+  server.on('error', () => undefined)
+  try {
+    server.listen(file)
+  } catch {
+    return undefined
+  }
+  server.unref()
+  if (existsSync(file)) return server
+  server.close()
+  return undefined
+}
+
+/** Connects to a beacon from a child process, synchronously: the owner's
+ *  kernel accepts the connection into its backlog even while its own event
+ *  loop is busy. Exit 0 connected, 1 refused or missing, 2 anything else. */
+const PROBE = `const s=require('node:net').connect(process.argv[1]);s.on('connect',()=>process.exit(0));s.on('error',(e)=>process.exit(e.code==='ECONNREFUSED'||e.code==='ENOENT'?1:2));setTimeout(()=>process.exit(2),3000)`
+
+/** Whether a beacon answers. Only a refused or missing beacon is a dead
+ *  owner; a probe that could not tell counts as a live one. */
+export function beaconAnswers(file: string): boolean {
+  try {
+    execFileSync(process.execPath, ['-e', PROBE, file], {
+      stdio: 'ignore',
+      timeout: 5000,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+    })
+    return true
+  } catch (error) {
+    return (error as { status?: unknown }).status !== 1
+  }
 }
 
 function readProcStat(pid: number): string | undefined {
@@ -136,16 +191,27 @@ export function procStartTime(stat: string | undefined): string | undefined {
   return value !== undefined && START_TIME.test(value) ? value : undefined
 }
 
-/** The start time a claim file records, undefined for one an older release
- *  wrote empty, or one a killed writer left unfinished. */
-function claimStartTime(file: string): string | undefined {
+interface Recorded {
+  readonly startTime?: string
+  /** The owner listens on its beacon. */
+  readonly beacon?: boolean
+}
+
+/** What a claim file records: nothing for one an older release wrote empty,
+ *  or one a killed writer left unfinished. */
+function claimRecord(file: string): Recorded {
   try {
-    const value = JSON.parse(readPrivateFile(file).toString('utf8')) as { startTime?: unknown }
-    return typeof value?.startTime === 'string' && START_TIME.test(value.startTime)
-      ? value.startTime
-      : undefined
+    const value = JSON.parse(readPrivateFile(file).toString('utf8')) as {
+      startTime?: unknown
+      beacon?: unknown
+    }
+    return {
+      ...(typeof value?.startTime === 'string' &&
+        START_TIME.test(value.startTime) && { startTime: value.startTime }),
+      ...(value?.beacon === true && { beacon: true })
+    }
   } catch {
-    return undefined
+    return {}
   }
 }
 
@@ -165,31 +231,54 @@ function removeMissingOk(file: string): void {
  *  `/proc/<pid>/stat` is readable on both sides, while that pid's process is
  *  the one it recorded (PRDCT-6182): containers on one host share the kernel's
  *  boot id and count their pids from 1 again, so a pid a killed container
- *  recorded can name an unrelated process of the next one. */
+ *  recorded can name an unrelated process of the next one.
+ *
+ *  An owner that recorded a beacon is judged by it alone, in every pid
+ *  namespace: alive while it answers. That is what keeps a second container
+ *  on the same volume from starting beside a live one. */
 export function acquireDaemonLease(dataDir: string, options: DaemonLeaseOptions = {}): () => void {
   const procStat = options.procStat ?? readProcStat
-  /** Whether `pid` is still the process that recorded `startTime`. Without a
-   *  recorded start time (an older release) or a readable one now, as before. */
-  const owner = (pid: number, startTime: () => string | undefined): boolean => {
-    if (!alive(pid)) return false
-    const recorded = startTime()
-    if (recorded === undefined) return true
-    const now = procStartTime(procStat(pid))
-    return now === undefined || now === recorded
-  }
   const directory = join(resolve(dataDir), 'daemon')
   privateDirectory(directory)
   const claims = join(directory, 'process-claims')
   privateDirectory(claims)
+  const beacons = join(directory, 'beacons')
+  privateDirectory(beacons)
+  const beaconOf = (id: string): string => join(beacons, `${id}.sock`)
+  /** Whether the process that recorded `record` still runs: its beacon when
+   *  it has one; otherwise its pid, and, where `/proc/<pid>/stat` is readable
+   *  and it recorded one, its start time. Without either (an older release,
+   *  macOS), a live pid owns, as before. */
+  const owner = (pid: number, id: string, record: Recorded): boolean => {
+    if (record.beacon) return beaconAnswers(beaconOf(id))
+    if (!alive(pid)) return false
+    if (record.startTime === undefined) return true
+    const now = procStartTime(procStat(pid))
+    return now === undefined || now === record.startTime
+  }
   const boot = daemonBootId()
   const ownStart = procStartTime(procStat(process.pid))
   const claimId = randomUUID()
   const claim = join(claims, `${boot}_${process.pid}_${claimId}.claim`)
   const pending = join(directory, `${claimId}.pending`)
   const file = join(directory, 'process.json')
+  const beacon = options.beacon === false ? undefined : bindBeacon(beaconOf(claimId))
+  const own: Recorded = {
+    ...(ownStart !== undefined && { startTime: ownStart }),
+    ...(beacon && { beacon: true })
+  }
+  const closeBeacon = (): void => {
+    beacon?.close()
+    if (beacon) removeMissingOk(beaconOf(claimId))
+  }
   // The filename contains the liveness information, even if killed before
-  // close/write; the content adds the start time, where there is one.
-  createPrivateFile(claim, ownStart === undefined ? '' : JSON.stringify({ startTime: ownStart }))
+  // close/write; the content adds the start time and the beacon, where there are.
+  try {
+    createPrivateFile(claim, Object.keys(own).length === 0 ? '' : JSON.stringify(own))
+  } catch (error) {
+    closeBeacon()
+    throw error
+  }
   try {
     for (const name of readdirSync(claims)) {
       const other = join(claims, name)
@@ -197,13 +286,16 @@ export function acquireDaemonLease(dataDir: string, options: DaemonLeaseOptions 
       const match = CLAIM_NAME.exec(name)
       if (!match || !Number.isSafeInteger(Number(match[2])))
         throw new Error('Invalid daemon ownership claim')
-      if (match[1] === boot && owner(Number(match[2]), () => claimStartTime(other)))
+      if (match[1] === boot && owner(Number(match[2]), match[3], claimRecord(other)))
         throw new Error('Another daemon already owns or is claiming this data directory')
       // Never unlink a shared guard pathname: this exact attempt can never be revived.
       removeMissingOk(other)
       removeMissingOk(join(directory, `${match[3]}.pending`))
+      removeMissingOk(beaconOf(match[3]))
     }
-    let previous: { pid?: number; bootId?: string; startTime?: unknown } | undefined
+    let previous:
+      | { pid?: number; bootId?: string; startTime?: unknown; claimId?: unknown; beacon?: unknown }
+      | undefined
     try {
       previous = JSON.parse(readPrivateFile(file).toString('utf8'))
     } catch (error) {
@@ -217,14 +309,21 @@ export function acquireDaemonLease(dataDir: string, options: DaemonLeaseOptions 
         previous.pid < 1 ||
         (previous.bootId !== undefined && !new RegExp(`^${UUID}$`).test(previous.bootId)) ||
         (previous.startTime !== undefined &&
-          (typeof previous.startTime !== 'string' || !START_TIME.test(previous.startTime)))
+          (typeof previous.startTime !== 'string' || !START_TIME.test(previous.startTime))) ||
+        (previous.beacon !== undefined &&
+          (previous.beacon !== true ||
+            typeof previous.claimId !== 'string' ||
+            !new RegExp(`^${UUID}$`).test(previous.claimId)))
       )
         throw new Error('Invalid daemon process lease')
-      const recorded = previous.startTime as string | undefined
+      const recorded: Recorded = {
+        ...(typeof previous.startTime === 'string' && { startTime: previous.startTime }),
+        ...(previous.beacon === true && { beacon: true })
+      }
       // Legacy PID-only leases stay conservative when a PID was reused.
       if (
         (previous.bootId === undefined || previous.bootId === boot) &&
-        owner(previous.pid, () => recorded)
+        owner(previous.pid, String(previous.claimId), recorded)
       )
         throw new Error('Another daemon already owns this data directory')
     }
@@ -234,7 +333,7 @@ export function acquireDaemonLease(dataDir: string, options: DaemonLeaseOptions 
         pid: process.pid,
         claimId,
         bootId: boot,
-        ...(ownStart !== undefined && { startTime: ownStart })
+        ...own
       })
     )
     // A killed writer can leave a partial pending file, never partial published JSON.
@@ -242,6 +341,7 @@ export function acquireDaemonLease(dataDir: string, options: DaemonLeaseOptions 
   } catch (error) {
     removeMissingOk(claim)
     removeMissingOk(pending)
+    closeBeacon()
     throw error
   }
   let released = false
@@ -257,6 +357,7 @@ export function acquireDaemonLease(dataDir: string, options: DaemonLeaseOptions 
       if (current?.pid === process.pid && current.claimId === claimId) removeMissingOk(file)
       // Keep the live claim throughout all shared state changes, including release.
       removeMissingOk(claim)
+      closeBeacon()
       released = true
     } catch {
       /* Retain the claim on cleanup failure. It becomes reclaimable on process exit. */
