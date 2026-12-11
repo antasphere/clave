@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- plain JS, run from a shell */
 // `clave`: a Clave server's workspaces and Claude accounts, set from a shell
-// (PRDCT-5824, docs/clave-command.md).
+// (PRDCT-5824, docs/clave-command.md), and the remote servers the Clave app
+// of this computer connects to (PRDCT-6217).
 //
 // The command finds the server the way a person would: the daemon's data
 // folder first, the Clave app's own second, each one's `clave-server.json`
@@ -17,9 +18,28 @@
 // never an argument (a process list shows those to every user of the
 // machine), never printed, never echoed back in an error.
 //
+// The `server` verbs never talk to a server: the app keeps its remote
+// servers in its own main process, each token sealed with the OS encryption
+// a shell process cannot use. So they drop a request file into the app's
+// inbox (`<app data>/server-inbox/`), and the running app takes it, saves it
+// itself, deletes the file at once and answers a result file without the
+// token; a closed app takes it at its next start.
+//
 // `--json` and the exit codes are a contract other tools build against:
 // one object on stdout, 0 done, 1 refused (one sentence on stderr), 2 usage.
-import { readFileSync, realpathSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import {
+  lstatSync,
+  mkdirSync,
+  chmodSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,11 +56,20 @@ export const USAGE = `Usage: clave <command> [--json] [--data-dir <dir>]
   account rm <label>    remove a Claude account
   status                which server answers, and its version
 
+  server add <name> --url <address>
+                        save a remote Clave server in the Clave app of this computer,
+                        the token read from stdin; the same name again replaces its
+                        address and token
+  server list           the servers saved in the app, and those queued for it; never
+                        a token
+  server rm <name>      remove a saved or queued server
+
   --json                one JSON object on stdout
   --data-dir <dir>      the server's data folder (CLAVE_DATA_DIR in the environment
                         does the same). Without it: the daemon's
                         (~/.local/share/clave-server) or the Clave app's, whichever
-                        answers.
+                        answers. For the server verbs, the Clave app's data folder
+                        (CLAVE_DATA_DIR ignored); without it, the app's default one.
 
 Exit: 0 done, 1 refused, 2 usage.`
 
@@ -76,9 +105,20 @@ const VERBS = {
   'account add': { positional: 1, options: [] },
   'account list': { positional: 0, options: [] },
   'account rm': { positional: 1, options: [] },
-  status: { positional: 0, options: [] }
+  status: { positional: 0, options: [] },
+  'server add': { positional: 1, options: ['--url'] },
+  'server list': { positional: 0, options: [] },
+  'server rm': { positional: 1, options: [] }
 }
-const VALUE_OPTIONS = ['--data-dir', '--key', '--name', '--profile']
+const VALUE_OPTIONS = ['--data-dir', '--key', '--name', '--profile', '--url']
+/** The one verb each option other than `--data-dir` belongs to. */
+const OPTION_OWNER = {
+  '--key': 'workspace add',
+  '--name': 'workspace add',
+  '--profile': 'workspace add',
+  '--url': 'server add'
+}
+const ARGUMENT = { workspace: 'the folder', account: 'the label', server: 'the name' }
 
 /**
  * The command line, unresolved: paths stay as given (`run` resolves them
@@ -121,7 +161,11 @@ export function parseArgs(argv) {
   // A command word is echoed only when it is one of the command's own: a
   // value typed in the wrong place (a token among them) never is.
   if (!spec) {
-    const subs = { workspace: 'add or list', account: 'add, list or rm' }[words[0]]
+    const subs = {
+      workspace: 'add or list',
+      account: 'add, list or rm',
+      server: 'add, list or rm'
+    }[words[0]]
     throw usage(
       subs ? `clave ${words[0]} takes ${subs}.` : 'Unknown command: run clave --help for the list.'
     )
@@ -131,11 +175,13 @@ export function parseArgs(argv) {
     throw usage(
       spec.positional === 0
         ? `clave ${verb} takes no argument.`
-        : `clave ${verb} takes one argument, ${verb.startsWith('workspace') ? 'the folder' : 'the label'}.`
+        : `clave ${verb} takes one argument, ${ARGUMENT[verb.split(' ')[0]]}.`
     )
   for (const option of Object.keys(values))
     if (option !== '--data-dir' && !spec.options.includes(option))
-      throw usage(`${option} is for clave workspace add only.`)
+      throw usage(`${option} is for clave ${OPTION_OWNER[option]} only.`)
+  if (verb === 'server add' && values['--url'] === undefined)
+    throw usage('clave server add needs --url <address>.')
   return {
     help: false,
     json,
@@ -144,7 +190,8 @@ export function parseArgs(argv) {
     dataDir: values['--data-dir'] ?? null,
     key: values['--key'],
     name: values['--name'],
-    profile: values['--profile']
+    profile: values['--profile'],
+    url: values['--url']
   }
 }
 
@@ -471,6 +518,396 @@ async function status(_args, call, _io, known) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The server verbs: the Clave app's inbox (PRDCT-6217)
+// ---------------------------------------------------------------------------
+
+/** How long a running app has to answer a request. */
+const RESULT_WAIT_MS = 20_000
+const RESULT_POLL_MS = 200
+/** A result nobody read (a command that timed out), or a half-written file. */
+const STALE_MS = 60 * 60 * 1000
+const INBOX = 'server-inbox'
+const REQUEST = '.request.json'
+const RESULT = '.result.json'
+
+const noControl = (value) =>
+  // eslint-disable-next-line no-control-regex -- the same rule as the app's registry
+  !/[\x00-\x1f\x7f]/.test(value)
+
+/** The name as the app saves it: trimmed, 1 to 120 characters. */
+function serverName(value) {
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (!name || name.length > 120 || !noControl(name))
+    throw new Refusal('Enter a server name of at most 120 characters.')
+  return name
+}
+
+/** A plain copy of the app's `normalizeServerUrl`
+ *  (src/main/server-connections/registry.ts): an origin, nothing else. */
+export function normalizeServerUrl(value) {
+  if (typeof value !== 'string' || !value || value.length > 2048 || !noControl(value))
+    throw new Refusal('Enter a valid Clave server address.')
+  let url
+  try {
+    url = new URL(value.includes('://') ? value : `http://${value}`)
+  } catch {
+    url = null
+  }
+  if (
+    !url ||
+    !['http:', 'https:'].includes(url.protocol) ||
+    !url.hostname ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/'
+  )
+    throw new Refusal(
+      'Enter a valid Clave server base address without credentials, path, query or fragment.'
+    )
+  return url.origin
+}
+
+function checkToken(token) {
+  if (token.length > 8192 || !noControl(token))
+    throw new Refusal('Enter a valid bearer token of at most 8192 characters.')
+  return token
+}
+
+const ownUid = () => (typeof process.getuid === 'function' ? process.getuid() : undefined)
+
+/** The app's data folder: the one named, else the app's default. Never
+ *  CLAVE_DATA_DIR, which on a server install names the daemon's. */
+function appDataDir(args, io) {
+  const dataDir = args.dataDir
+    ? path.resolve(io.cwd, args.dataDir)
+    : candidateDirs(io).find((c) => c.kind === 'app').dataDir
+  let stat = null
+  try {
+    stat = statSync(dataDir)
+  } catch {
+    stat = null
+  }
+  if (!stat?.isDirectory())
+    throw new Refusal(
+      `No Clave app data at ${dataDir}: open the Clave app once on this computer, or name its data folder with --data-dir.`
+    )
+  return dataDir
+}
+
+/** `<dataDir>/server-inbox`, checked: a folder of this user's, not a link.
+ *  Created 0700 when `create` and missing; null when missing otherwise. */
+function inboxDir(dataDir, create) {
+  const dir = path.join(dataDir, INBOX)
+  let stat = null
+  try {
+    stat = lstatSync(dir)
+  } catch {
+    stat = null
+  }
+  if (!stat) {
+    if (!create) return null
+    mkdirSync(dir, { mode: 0o700 })
+    chmodSync(dir, 0o700)
+    return dir
+  }
+  const uid = ownUid()
+  if (stat.isSymbolicLink() || !stat.isDirectory() || (uid !== undefined && stat.uid !== uid))
+    throw new Refusal(
+      `${dir} is a link or not a folder of yours: the Clave app takes no request from it. Remove it, then run this again.`
+    )
+  return dir
+}
+
+const unlinkQuietly = (file) => {
+  try {
+    unlinkSync(file)
+  } catch {
+    // Taken by the app meanwhile, or already gone.
+  }
+}
+
+/** Results nobody read and half-written files, an hour old or more. */
+function housekeep(dir, now) {
+  for (const entry of readdirSync(dir)) {
+    if (!entry.endsWith(RESULT) && !entry.endsWith('.tmp')) continue
+    const file = path.join(dir, entry)
+    try {
+      const stat = lstatSync(file)
+      if (stat.isFile() && now - stat.mtimeMs >= STALE_MS) unlinkSync(file)
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+}
+
+/** The requests still waiting in the inbox, oldest first. */
+function queuedRequests(dir) {
+  const requests = []
+  for (const entry of readdirSync(dir)) {
+    if (!entry.endsWith(REQUEST)) continue
+    const file = path.join(dir, entry)
+    let parsed = null
+    try {
+      if (!lstatSync(file).isFile()) continue
+      parsed = JSON.parse(readFileSync(file, 'utf8'))
+    } catch {
+      parsed = null
+    }
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.name !== 'string') continue
+    requests.push({
+      file,
+      name: parsed.name.trim(),
+      op: parsed.op === 'remove' ? 'remove' : 'add',
+      url: typeof parsed.url === 'string' ? parsed.url : null,
+      at: typeof parsed.at === 'string' ? parsed.at : null
+    })
+  }
+  return requests.sort(
+    (a, b) => String(a.at).localeCompare(String(b.at)) || a.file.localeCompare(b.file)
+  )
+}
+
+/** Whether the app watches its inbox now: its `app.json` names a live pid. */
+function appRunning(dir) {
+  if (!dir) return false
+  let pid
+  try {
+    pid = JSON.parse(readFileSync(path.join(dir, 'app.json'), 'utf8'))?.pid
+  } catch {
+    return false
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+/** Writes one request, whole: the app never reads a half file. */
+function writeRequest(dir, request) {
+  const id = randomBytes(16).toString('hex')
+  const tmp = path.join(dir, `${id}.tmp`)
+  const file = path.join(dir, `${id}${REQUEST}`)
+  writeFileSync(tmp, JSON.stringify({ v: 1, ...request, at: new Date().toISOString() }), {
+    mode: 0o600,
+    flag: 'wx'
+  })
+  renameSync(tmp, file)
+  return { id, file }
+}
+
+const delay = (ms) => new Promise((done) => setTimeout(done, ms))
+
+/** The app's answer to one request, read and deleted; null when none came in time. */
+async function awaitResult(dir, id, io) {
+  const file = path.join(dir, `${id}${RESULT}`)
+  const deadline = Date.now() + io.resultWaitMs
+  for (;;) {
+    let text = null
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch {
+      text = null
+    }
+    if (text !== null) {
+      unlinkQuietly(file)
+      let parsed = null
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        parsed = null
+      }
+      if (!parsed || typeof parsed !== 'object')
+        throw new Refusal('The Clave app answered a result this command cannot read.')
+      return parsed
+    }
+    if (Date.now() >= deadline) return null
+    await delay(io.resultPollMs)
+  }
+}
+
+const savedServerOut = (s) => ({ id: s.id, name: s.name, url: s.url, enabled: s.enabled === true })
+
+/** Sends one request and answers what came of it: the app's result, or
+ *  `null` when it stays queued (the app closed, or no answer in time). */
+async function deliver(dir, request, io) {
+  const { id, file } = writeRequest(dir, request)
+  if (!appRunning(dir)) return { result: null, file }
+  const result = await awaitResult(dir, id, io)
+  if (result && result.ok !== true)
+    throw new Refusal(
+      endSentence(
+        typeof result.error === 'string' && result.error
+          ? result.error
+          : 'The Clave app refused the request'
+      )
+    )
+  return { result, file }
+}
+
+const appOf = (dataDir) => `the Clave app (${dataDir})`
+
+async function serverAdd(args, io) {
+  const name = serverName(args.value)
+  const url = normalizeServerUrl(args.url)
+  const dataDir = appDataDir(args, io)
+  const token = checkToken(await readSecret(io, 'server token'))
+  try {
+    const dir = inboxDir(dataDir, true)
+    housekeep(dir, Date.now())
+    // The latest wins: an older request for the same name is dropped first.
+    for (const queued of queuedRequests(dir)) if (queued.name === name) unlinkQuietly(queued.file)
+    const { result, file } = await deliver(dir, { op: 'add', name, url, token }, io)
+    const app = { dataDir, running: appRunning(dir) }
+    if (!result)
+      return {
+        app,
+        json: { queued: true, server: { name, url } },
+        text: `Queued for ${appOf(dataDir)}: it adds ${name} when it next starts. Until then the token waits in ${file}, readable by you only.`
+      }
+    if (!result.server || typeof result.server.id !== 'string')
+      throw new Refusal('The Clave app did not answer the server it saved.')
+    const server = savedServerOut(result.server)
+    const created = result.created === true
+    return {
+      app,
+      json: { queued: false, created, server },
+      text: created
+        ? `Added the server ${server.name} (${server.url}) to ${appOf(dataDir)}.`
+        : `Replaced the address and token of the server ${server.name} (${server.url}) in ${appOf(dataDir)}.`
+    }
+  } catch (error) {
+    // A sentence never carries the token out, the app's or a file error's.
+    const refusal =
+      error instanceof Refusal ? error : new Refusal(`clave: ${error?.message ?? 'failed'}`)
+    refusal.message = refusal.message.split(token).join('[the token]')
+    throw refusal
+  }
+}
+
+/** `<dataDir>/server-connections.json`: the saved servers, never a credential. */
+function savedServers(dataDir) {
+  const file = path.join(dataDir, 'server-connections.json')
+  let text
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw new Refusal(`${file} could not be read.`)
+  }
+  let parsed = null
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    parsed = null
+  }
+  if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.connections))
+    throw new Refusal(`${file} could not be read.`)
+  return parsed.connections
+    .filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string')
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      url: typeof c.url === 'string' ? c.url : null,
+      enabled: c.enabled === true
+    }))
+}
+
+async function serverRm(args, io) {
+  const name = serverName(args.value)
+  const dataDir = appDataDir(args, io)
+  let dir = inboxDir(dataDir, false)
+  if (dir) housekeep(dir, Date.now())
+  let dequeued = 0
+  for (const queued of dir ? queuedRequests(dir) : [])
+    if (queued.name === name) {
+      unlinkQuietly(queued.file)
+      dequeued++
+    }
+  const saved = savedServers(dataDir).some((s) => s.name === name)
+  if (!saved) {
+    if (dequeued === 0) throw new Refusal(`No server named "${name}" in ${appOf(dataDir)}.`)
+    return {
+      app: { dataDir, running: appRunning(dir) },
+      json: { queued: false, dequeued, server: { name } },
+      text: `Removed "${name}" from the queue of ${appOf(dataDir)}.`
+    }
+  }
+  dir ??= inboxDir(dataDir, true)
+  const { result } = await deliver(dir, { op: 'remove', name }, io)
+  const app = { dataDir, running: appRunning(dir) }
+  if (!result)
+    return {
+      app,
+      json: { queued: true, dequeued, server: { name } },
+      text: `Queued for ${appOf(dataDir)}: it removes ${name} when it next starts.`
+    }
+  const server =
+    result.server && typeof result.server.id === 'string' ? savedServerOut(result.server) : { name }
+  return {
+    app,
+    json: { queued: false, dequeued, server },
+    text: `Removed the server ${name} from ${appOf(dataDir)}.`
+  }
+}
+
+const AGE_UNITS = [
+  [86_400, 'd'],
+  [3_600, 'h'],
+  [60, 'min'],
+  [1, 's']
+]
+const ageText = (seconds) => {
+  const [size, unit] = AGE_UNITS.find(([size]) => seconds >= size) ?? [1, 's']
+  return `${Math.floor(seconds / size)} ${unit}`
+}
+
+async function serverList(args, io) {
+  const dataDir = appDataDir(args, io)
+  const dir = inboxDir(dataDir, false)
+  const now = Date.now()
+  if (dir) housekeep(dir, now)
+  const servers = savedServers(dataDir)
+  const queued = (dir ? queuedRequests(dir) : []).map((q) => {
+    const at = q.at ? Date.parse(q.at) : NaN
+    return {
+      name: q.name,
+      op: q.op,
+      url: q.op === 'add' ? q.url : null,
+      queuedAt: q.at,
+      ageSeconds: Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / 1000)) : null
+    }
+  })
+  const lines = [
+    ...servers.map(
+      (s) => `${s.id}  ${s.name}  ${s.url ?? '-'}  ${s.enabled ? 'enabled' : 'disconnected'}`
+    ),
+    ...queued.map(
+      (q) =>
+        `queued ${q.op}  ${q.name}${q.url ? `  ${q.url}` : ''}  ${q.ageSeconds === null ? 'queued' : `queued ${ageText(q.ageSeconds)} ago`}`
+    )
+  ]
+  return {
+    app: { dataDir, running: appRunning(dir) },
+    json: { servers, queued },
+    text:
+      lines.length === 0
+        ? `No server is saved in ${appOf(dataDir)}.`
+        : [`Servers of ${appOf(dataDir)}:`, ...lines].join('\n')
+  }
+}
+
+const SERVER_HANDLERS = {
+  'server add': serverAdd,
+  'server list': serverList,
+  'server rm': serverRm
+}
+
 const HANDLERS = {
   'workspace add': workspaceAdd,
   'workspace list': workspaceList,
@@ -495,7 +932,9 @@ function processIo() {
     },
     out: (text) => process.stdout.write(text),
     err: (text) => process.stderr.write(text),
-    fetch: globalThis.fetch
+    fetch: globalThis.fetch,
+    resultWaitMs: RESULT_WAIT_MS,
+    resultPollMs: RESULT_POLL_MS
   }
 }
 
@@ -512,6 +951,12 @@ export async function run(argv, overrides = {}) {
     const args = parseArgs(argv)
     if (args.help) {
       io.out(`${USAGE}\n`)
+      return 0
+    }
+    if (args.verb in SERVER_HANDLERS) {
+      const result = await SERVER_HANDLERS[args.verb](args, io)
+      if (args.json) io.out(`${JSON.stringify({ ok: true, app: result.app, ...result.json })}\n`)
+      else io.out(`${result.text}\n`)
       return 0
     }
     const given = args.dataDir ?? (io.env.CLAVE_DATA_DIR || null)
