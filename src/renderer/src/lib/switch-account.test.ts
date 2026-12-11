@@ -24,8 +24,10 @@ import {
   connectionsForModel,
   heldByWorkspaceAccount,
   resolveSessionAccountRef,
+  switchSessionAccount,
   workspaceClaudeAccountId
 } from './switch-account'
+import { useSessionStore } from '../store/session-store'
 
 vi.mock('../store/session-store', () => ({ useSessionStore: {} }))
 
@@ -294,6 +296,45 @@ describe("the window's launch in a workspace naming a Claude account", () => {
     // A label that no longer resolves still names one: the tab is held.
     setUp('Gone login')
     expect(heldByWorkspaceAccount(tabIn('acme'))).toBe(true)
+  })
+  it("a person's pick from the tab's menu moves a held tab: it is not the policy's road (F1)", async () => {
+    setUp('Build login')
+    const tab = {
+      ...session('opus'),
+      id: 'tab-acme',
+      workspaceId: 'acme',
+      claudeProfileId: 'build'
+    } as Session
+    expect(heldByWorkspaceAccount(tab)).toBe(true)
+    const restarts: unknown[][] = []
+    const store = {
+      sessions: [tab],
+      activeView: 'terminals',
+      selectedSessionIds: [tab.id],
+      setSessionRestarting: () => {},
+      applySessionRestart: () => {}
+    }
+    Object.assign(useSessionStore, { getState: () => store })
+    vi.stubGlobal('window', {
+      electronAPI: {
+        restartSession: async (...args: unknown[]) => {
+          restarts.push(args)
+          return { resumed: true, requestId: args[2], claudeSessionId: null }
+        }
+      }
+    })
+    try {
+      // The Sidebar's menu calls this directly (Sidebar.tsx), never through
+      // `accountPinned` or the policy: the held tab moves.
+      expect(await switchSessionAccount(tab.id, 'spare')).toEqual({ ok: true, resumed: true })
+      expect(restarts).toHaveLength(1)
+      expect(restarts[0][1]).toMatchObject({
+        claudeProfileId: 'spare',
+        claudeProfileLabel: 'Spare'
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
   it('an agent\'s "any" on a tab of such a workspace is its account; a label is that label (F1, F4)', () => {
     setUp('Build login')
