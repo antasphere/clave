@@ -1,6 +1,6 @@
 # What a paired phone reads beyond its sessions
 
-A paired phone (a device session, `docs/mobile-pairing.md` on the mobile branch) is held to the
+A paired phone (a device session, `docs/mobile-pairing.md`) is held to the
 allowlist in `packages/server/src/devices/scope.ts`. The UX round of 13 November 2026 added six
 reads to it, so the phone can keep the desktop's sidebar groups, show the Mac's agent accounts and
 their limits, and name the Mac's Clave version in its settings. Every one of them is a `GET` with no

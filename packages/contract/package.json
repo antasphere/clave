@@ -57,7 +57,8 @@
     "./settings/connections": "./src/settings/connections.ts",
     "./settings/models-catalog-view": "./src/settings/models-catalog-view.ts",
     "./settings/provider-usage-view": "./src/settings/provider-usage-view.ts",
-    "./settings/harness-usage-view": "./src/settings/harness-usage-view.ts"
+    "./settings/harness-usage-view": "./src/settings/harness-usage-view.ts",
+    "./notify": "./src/notify.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

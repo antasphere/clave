@@ -98,7 +98,8 @@ client's state, asked of the window's own server every two seconds while the pag
 | `refused`    | The address is not https, or the relay refused the login; retrying, needs a change. |
 
 The client's last error is shown under the state in its own words. The page does not pair a
-phone; pairing is the phone's and the mobile branch's.
+phone: a phone asks, and its owner approves it with `scripts/phone-pairing.mjs`
+([mobile-pairing.md](mobile-pairing.md)).
 
 ## Running it against a relay on this Mac
 

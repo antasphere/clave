@@ -18,6 +18,7 @@ import type {
 import type { ForwardRegistry } from '@clave/server/forward-registry'
 import type { SessionStream } from '../../shared/session-model'
 import type { AccountUsageManager } from '../usage-manager'
+import type { TitleGenerationTestHooks } from '../title-generator'
 import { TEST_NO_ACTIVATE } from '../test-mode'
 
 export interface E2eHooks {
@@ -82,6 +83,11 @@ export interface E2eHooks {
     /** What main answered each window's show: taken, or not this window's. */
     answers: () => { sessionId: string; ownerWebContentsId: number; taken: boolean }[]
   }
+  /** The native mobile wave: the title opt-out and the one-shot's resolver of
+   *  `src/main/title-generator.ts`, for the fixture's checks from inside the
+   *  daemon and for its mutation that lets a one-shot through while the
+   *  daemon still announces titles off, so its recorder catches the call. */
+  titles: TitleGenerationTestHooks
   // ── later lanes add theirs here ──
 }
 

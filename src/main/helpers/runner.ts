@@ -6,7 +6,7 @@ import {
   getUserShell
 } from '../sessions/adapters/pty-backend'
 import { launchProfileManager } from '../launch-profile-manager'
-import { buildOneShotLaunch } from '../claude-one-shot'
+import { buildOneShotLaunch, type OneShotLaunch } from '../claude-one-shot'
 import type { HelperFailureReason } from '../../shared/helper-prompt'
 import {
   helperConfig,
@@ -273,15 +273,20 @@ async function execute(job: Job): Promise<HelperOutcome<unknown>> {
   return last
 }
 
-async function spawnOnce(
-  job: Job,
+/** What a helper's one-shot starts (`shot`: the executable, its arguments
+ *  and its environment) and the launch profile it was resolved from, on this
+ *  process's cached login environment and the caller's launch context. The
+ *  one place a helper's launch is built: `spawnOnce` runs it, and the title
+ *  module's test hooks read it without running it (`title-generator.ts`,
+ *  `resolveTitleLaunchForTests`). */
+export async function helperLaunch<Input, Output>(
+  definition: HelperDefinition<Input, Output>,
   config: HelperConfig,
-  born: number
-): Promise<
-  | { ok: true; stdout: string; stderr: string }
-  | { ok: false; reason: HelperFailureReason; detail: string }
-> {
-  const { definition, context } = job
+  context: HelperLaunchContext
+): Promise<{
+  shot: OneShotLaunch
+  profile: ReturnType<typeof launchProfileManager.resolveClaudeCli>
+}> {
   // An account chosen for the helper replaces the session's; the machine
   // login (null) carries neither a token nor the legacy config dir.
   const onOwnAccount = config.claudeProfileId !== undefined
@@ -300,6 +305,19 @@ async function spawnOnce(
     },
     userShell: getUserShell()
   })
+  return { shot, profile }
+}
+
+async function spawnOnce(
+  job: Job,
+  config: HelperConfig,
+  born: number
+): Promise<
+  | { ok: true; stdout: string; stderr: string }
+  | { ok: false; reason: HelperFailureReason; detail: string }
+> {
+  const { definition, context } = job
+  const { shot, profile } = await helperLaunch(definition, config, context)
   // The account's token is read across an await: a `cancelAll` (or the
   // quit) in between must not be followed by a child nothing would signal.
   if (closed || generation !== born) return failure('cancelled', 'Cancelled')
