@@ -203,7 +203,8 @@ describe('getLastAgentSetup and the recommended account', () => {
     })
     useAccountPolicyStore.setState({ useRecommendedAccount: false })
     try {
-      const { claudeProfileId: _dropped, ...rest } = remembered
+      const rest: Partial<typeof remembered> = { ...remembered }
+      delete rest.claudeProfileId
       expect(getLastAgentSetup('acme')).toEqual(rest)
       // A label that no longer resolves still names one: the launch says so.
       expect(getLastAgentSetup('gone')).toEqual(rest)
