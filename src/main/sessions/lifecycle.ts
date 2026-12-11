@@ -19,7 +19,7 @@ import {
 } from '../pty-manager'
 import { workspaceManager } from '../workspace-manager'
 import { claudeAccountsManager } from '../claude-accounts'
-import { matchWorkspaceAccount } from '../../shared/workspace-types'
+import { matchWorkspaceAccount, workspaceAccountRefusal } from '../../shared/workspace-types'
 import * as titleGenerator from '../title-generator'
 import { clearState as clearAgentState } from '../agent-state-manager'
 import { sessionWindows } from './windows'
@@ -99,16 +99,21 @@ export function trackInput(id: string, data: string): void {
 
 /** A Claude spawn that names no account and resumes nothing (`adoptSessionId`:
  *  a Resume or a record keeps what it had) takes the account its workspace
- *  names (PRDCT-6183), by the exact label, one account. A label that no
- *  longer resolves leaves the spawn as it was, and says why in one line. */
+ *  names (PRDCT-6183), by the exact label, one account. Strict: an account
+ *  holding no sign-in is used all the same (the session shows that account's
+ *  own sign-in message), and a label that no longer resolves throws the
+ *  refusal sentence, so the spawn rejects rather than starting on another
+ *  project's sign-in. */
 export function withWorkspaceAccount(
   options: PtySpawnOptions | undefined,
   workspaceId: string | undefined,
   facts: {
     claudeAccountOf: (workspaceId: string) => string | undefined
-    accounts: () => readonly { id: string; label: string; hasToken?: boolean }[]
+    workspaceName: (workspaceId: string) => string | undefined
+    accounts: () => readonly { id: string; label: string }[]
   } = {
     claudeAccountOf: (id) => workspaceManager.claudeAccountOf(id),
+    workspaceName: (id) => workspaceManager.nameOf(id),
     accounts: () => claudeAccountsManager.list()
   }
 ): PtySpawnOptions | undefined {
@@ -118,18 +123,10 @@ export function withWorkspaceAccount(
   const label = facts.claudeAccountOf(workspaceId)
   if (label === undefined) return options
   const match = matchWorkspaceAccount(facts.accounts(), label)
-  const why = !match.ok
-    ? match.why === 'none'
-      ? 'which is no account here'
-      : `which ${match.count} accounts carry`
-    : match.account.hasToken === false
-      ? 'which holds no sign-in'
-      : null
-  if (!match.ok || why !== null) {
-    console.warn(
-      `[accounts] The workspace ${workspaceId} names the Claude account "${label}", ${why}: the session starts as it would without it.`
+  if (!match.ok) {
+    throw new Error(
+      workspaceAccountRefusal(facts.workspaceName(workspaceId) ?? workspaceId, label, match)
     )
-    return options
   }
   return {
     ...options,

@@ -72,7 +72,8 @@ vi.mock('./session-manager', () => ({
 vi.mock('../workspace-manager', () => ({
   workspaceManager: {
     getLastActiveWorkspaceId: () => mocks.lastWorkspace(),
-    claudeAccountOf: (id: string) => mocks.workspaceAccount(id)
+    claudeAccountOf: (id: string) => mocks.workspaceAccount(id),
+    nameOf: (id: string) => (id === 'ws-1' ? 'Client A' : undefined)
   }
 }))
 vi.mock('../claude-accounts', () => ({
@@ -184,9 +185,11 @@ describe("a workspace's Claude account fills a spawn that picked none (PRDCT-618
     list = accounts
   ): {
     claudeAccountOf: () => string | undefined
+    workspaceName: (id: string) => string | undefined
     accounts: () => typeof accounts
   } => ({
     claudeAccountOf: (): string | undefined => label,
+    workspaceName: (id) => (id === 'ws-1' ? 'Client A' : undefined),
     accounts: () => list
   })
   it('a Claude spawn naming no account takes the one its workspace names', () => {
@@ -223,24 +226,38 @@ describe("a workspace's Claude account fills a spawn that picked none (PRDCT-618
     expect(withWorkspaceAccount(options, undefined, facts('Build login'))).toBe(options)
     expect(withWorkspaceAccount(options, 'ws-1', facts(undefined))).toBe(options)
   })
-  it('a label that no longer resolves starts the session as before, and says why', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  it('a label that no longer resolves refuses the spawn in one sentence, never another account', () => {
     const options = { claudeMode: true }
     // Renamed or removed.
-    expect(withWorkspaceAccount(options, 'ws-1', facts('Gone login'))).toBe(options)
+    expect(() => withWorkspaceAccount(options, 'ws-1', facts('Gone login'))).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
     // Now on two accounts.
     const twice = [...accounts, { id: 'acct-twin', label: 'Build login', hasToken: true }]
-    expect(withWorkspaceAccount(options, 'ws-1', facts('Build login', twice))).toBe(options)
+    expect(() => withWorkspaceAccount(options, 'ws-1', facts('Build login', twice))).toThrow(
+      'The workspace "Client A" names the Claude account "Build login", which 2 accounts carry: rename one in Clave, then start again.'
+    )
     // Matched by its exact label only.
-    expect(withWorkspaceAccount(options, 'ws-1', facts('build login'))).toBe(options)
-    // An account holding no sign-in would fail the spawn.
-    const signedOut = [{ id: 'acct-build', label: 'Build login', hasToken: false }]
-    expect(withWorkspaceAccount(options, 'ws-1', facts('Build login', signedOut))).toBe(options)
-    expect(warn).toHaveBeenCalledTimes(4)
-    expect(warn.mock.calls[0][0]).toContain('ws-1')
-    expect(warn.mock.calls[0][0]).toContain('"Gone login"')
-    expect(warn.mock.calls[1][0]).toContain('2 accounts')
-    warn.mockRestore()
+    expect(() => withWorkspaceAccount(options, 'ws-1', facts('build login'))).toThrow(
+      '"build login", which is no account of this machine'
+    )
+    // A workspace the registry has no name for is named by its id.
+    expect(() => withWorkspaceAccount(options, 'ws-9', facts('Gone login'))).toThrow(
+      'The workspace "ws-9" names'
+    )
+  })
+  it('an account holding no sign-in is used all the same: the session shows its own sign-in message', () => {
+    const signedOut = [
+      { id: 'default', label: 'Default', hasToken: true },
+      { id: 'acct-build', label: 'Build login', hasToken: false }
+    ]
+    expect(
+      withWorkspaceAccount({ claudeMode: true }, 'ws-1', facts('Build login', signedOut))
+    ).toEqual({
+      claudeMode: true,
+      claudeProfileId: 'acct-build',
+      claudeProfileLabel: 'Build login'
+    })
   })
   it("spawnSession runs a server window's launch with no pick on the workspace's account, before the title reads it", async () => {
     const id = `life-${++sequence}`
@@ -255,6 +272,15 @@ describe("a workspace's Claude account fills a spawn that picked none (PRDCT-618
       claudeProfileLabel: 'Build login'
     })
     expect(mocks.scheduleTitle.mock.calls[0][4]).toMatchObject({ claudeProfileId: 'acct-build' })
+  })
+  it('spawnSession rejects with the sentence when the label no longer resolves, and spawns nothing', async () => {
+    windows()
+    mocks.workspaceAccount.mockReturnValue('Gone login')
+    mocks.claudeAccounts = accounts
+    await expect(spawnSession('w1', '/work/app', {})).rejects.toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine'
+    )
+    expect(mocks.spawn).not.toHaveBeenCalled()
   })
   it('spawnSession keeps an explicit account and a resumed one', async () => {
     windows()
