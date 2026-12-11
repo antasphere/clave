@@ -27,9 +27,10 @@ export interface Workspace {
   key?: string
   /** The Claude account the workspace's sessions run on when none is picked
    *  (PRDCT-6183): the account's LABEL, which travels between machines where
-   *  an id does not. Optional, `isClaudeAccountLabel`; a label that no
-   *  longer names exactly one account is skipped at launch, never a failed
-   *  one. Registry only, never a `.clave` field. */
+   *  an id does not. Optional, `isClaudeAccountLabel`. Strict: never rotated
+   *  away or replaced by the recommendation, and a label that no longer
+   *  names exactly one account refuses the start (`workspaceAccountRefusal`).
+   *  Registry only, never a `.clave` field. */
   claudeAccount?: string
 }
 
@@ -75,6 +76,26 @@ export function matchWorkspaceAccount<A extends { id: string; label: string }>(
   return named.length === 0
     ? { ok: false, why: 'none' }
     : { ok: false, why: 'many', count: named.length }
+}
+
+/** Whether a start's failure is that refusal (`workspaceAccountRefusal`),
+ *  so a window says the server's own sentence rather than a generic one. */
+export const isWorkspaceAccountRefusal = (text: string): boolean =>
+  /^The workspace ".*" names the Claude account ".*", which /.test(text)
+
+/** The one sentence of a start refused because the workspace's label no
+ *  longer names exactly one account (PRDCT-6183): the workspace's account is
+ *  strict, so the start never falls back to Default or to another account.
+ *  `workspace` is the workspace's name, or its id when the caller has none.
+ *  Every path words it here: the spawn, both MCP servers, routines, a window. */
+export function workspaceAccountRefusal(
+  workspace: string,
+  label: string,
+  match: { why: 'none' } | { why: 'many'; count: number }
+): string {
+  return match.why === 'none'
+    ? `The workspace "${workspace}" names the Claude account "${label}", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).`
+    : `The workspace "${workspace}" names the Claude account "${label}", which ${match.count} accounts carry: rename one in Clave, then start again.`
 }
 
 /** The sentences of a refused add (PRDCT-5822), one per reason, plain

@@ -516,6 +516,13 @@ export class WorkspaceManager {
     return isClaudeAccountLabel(label) ? label : undefined
   }
 
+  /** A workspace's display name, or undefined for an unknown one: what a
+   *  refused start names (PRDCT-6183, `workspaceAccountRefusal`). */
+  nameOf(workspaceId: string | null | undefined): string | undefined {
+    if (!workspaceId) return undefined
+    return this.load().workspaces.find((w) => w.id === workspaceId)?.name
+  }
+
   isRegistered(workspaceId: string): boolean {
     return this.load().workspaces.some((w) => w.id === workspaceId)
   }
