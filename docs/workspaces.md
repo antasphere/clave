@@ -91,7 +91,9 @@ is a session's own field).
   are unchanged.
 - **What wins over it:** any explicit pick: the window's account picker, a remembered
   pick, a tool's `account` argument, a routine's `account`, a `.clave` session's
-  `account`. An account named explicitly (a label or an id) wins, whoever names it: that
+  `account` (except in a server's pinned group opened from this Mac's window, which does
+  not read that label, as before: its sessions run on the workspace's account). An
+  account named explicitly (a label or an id) wins, whoever names it: that
   is how sessions are spread over accounts on a shared machine. A remembered pick whose
   account no longer exists counts as nothing picked, and the agent button does not replay
   the Claude account a past launch in that workspace went out on (a remembered pick may
@@ -106,7 +108,10 @@ is a session's own field).
   moves it from the tab's menu.
 - **With "Use the recommended account":** with it on, a `.clave` label is not read, and
   such a session runs on the workspace's account; with it off, a label named explicitly
-  wins (a person's pick, an agent's label, a `.clave` label).
+  wins (a person's pick, an agent's label, a `.clave` label). This holds on both roads,
+  the window's pinned groups and a group opened through an agent's tools, in a workspace
+  that names an account; in a workspace that names none, the tools road still reads the
+  label, as before.
 - **Strict:** it is the account of every session and routine started in that
   workspace with nothing picked, and no other. One project's work never runs on
   another project's sign-in. So:
@@ -115,9 +120,11 @@ is a session's own field).
     does not replace it. An account holding no sign-in is used too, and shows its own
     sign-in message.
   - **Automatic switching never moves such a session.** At a limit, the account policy
-    (automatic or propose) offers it no other account, only its model rungs; only a
+    (automatic or propose) offers it no other account, only its model rung and the move
+    to another harness (which a person accepts; it is never taken automatically); only a
     person's pick from the tab's menu, or an account named explicitly to
-    `clave_switch_account`, moves it.
+    `clave_switch_account`, moves it. A tab moved to Claude from another harness lands
+    on the workspace's account, or is refused with the sentence below.
   - **A pinned group follows the workspace's account.** A session pinned while on the
     workspace's account is saved with no `account`, so it starts on whatever account
     the workspace names when the group opens, even after the workspace's account was
@@ -126,7 +133,10 @@ is a session's own field).
     and when that label no longer resolves either, it is refused with the sentence
     below, never started on `Default`. Pins saved before this version carry the
     workspace's label explicitly, so they do not follow a later change of the
-    workspace's account: save the group again to make it follow.
+    workspace's account: save the group again to make it follow. So does a tab that
+    still runs on the old account when its group is pinned after the workspace's
+    account was changed (`clave workspace add --account`): it is saved with the old
+    label; save the group again once the tab has restarted on the new account.
   - **A label that no longer resolves** (the account renamed or removed, or its label
     now on two accounts) refuses the start, never falling back to `Default` or to
     another account, in one sentence naming the workspace and the label: "The
