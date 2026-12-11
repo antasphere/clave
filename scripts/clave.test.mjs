@@ -1,12 +1,24 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- plain JS test helpers */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs, run } from './clave.mjs'
+import { normalizeServerUrl, parseArgs, run } from './clave.mjs'
 
 // The `clave` command (PRDCT-5824) against fake servers: plain `node:http`
 // listeners that record every call and answer canned JSON, so what goes out
@@ -72,7 +84,7 @@ function writeDiscovery(dataDir, contents) {
 /** The command in-process, its streams captured. */
 async function cli(
   argv,
-  { stdin = '', home, platform = 'linux', env = {}, cwd = '/work/here' } = {}
+  { stdin = '', home, platform = 'linux', env = {}, cwd = '/work/here', io = {} } = {}
 ) {
   let stdout = ''
   let stderr = ''
@@ -84,7 +96,8 @@ async function cli(
     stdinIsTTY: false,
     readStdin: async () => stdin,
     out: (t) => (stdout += t),
-    err: (t) => (stderr += t)
+    err: (t) => (stderr += t),
+    ...io
   })
   return {
     code,
@@ -776,6 +789,546 @@ describe('discovery', () => {
     expect(refused.stderr).toContain('No Clave server answers on this machine')
     expect(app.calls).toEqual([])
     rmSync(home, { recursive: true, force: true })
+  })
+})
+
+describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)', () => {
+  const NAME = 'Build box'
+  const ADDRESS = 'http://203.0.113.10:43127'
+  let data
+  let inbox
+  let fakeApps
+  beforeEach(() => {
+    data = mkdtempSync(path.join(os.tmpdir(), 'clave-cli-app-'))
+    inbox = path.join(data, 'server-inbox')
+    fakeApps = []
+  })
+  afterEach(() => {
+    for (const app of fakeApps) app.stop()
+    rmSync(data, { recursive: true, force: true })
+  })
+
+  const requests = () =>
+    existsSync(inbox) ? readdirSync(inbox).filter((f) => f.endsWith('.request.json')) : []
+  const readRequest = (f) => JSON.parse(readFileSync(path.join(inbox, f), 'utf8'))
+  const quick = { resultWaitMs: 2_000, resultPollMs: 10 }
+  const app = (running) => ({ dataDir: data, running })
+
+  /** A running app as the command sees it: `app.json` with a live pid (this
+   *  test's), and each request taken, deleted and answered by `answer`. */
+  function fakeApp(answer) {
+    mkdirSync(inbox, { recursive: true, mode: 0o700 })
+    writeFileSync(
+      path.join(inbox, 'app.json'),
+      JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })
+    )
+    const taken = []
+    const timer = setInterval(() => {
+      for (const f of requests()) {
+        const file = path.join(inbox, f)
+        const body = readRequest(f)
+        unlinkSync(file)
+        taken.push(body)
+        if (!answer) continue
+        const id = f.slice(0, -'.request.json'.length)
+        writeFileSync(path.join(inbox, `${id}.result.json`), JSON.stringify(answer(body)), {
+          mode: 0o600
+        })
+      }
+    }, 10)
+    const running = { taken, stop: () => clearInterval(timer) }
+    fakeApps.push(running)
+    return running
+  }
+  const saved = (id, name, url, enabled = true) => ({ id, name, url, enabled })
+  function writeConnections(connections) {
+    writeFileSync(
+      path.join(data, 'server-connections.json'),
+      JSON.stringify({ v: 1, connections }),
+      { mode: 0o600 }
+    )
+  }
+
+  describe('parsing', () => {
+    it('reads the three verbs', () => {
+      expect(parseArgs(['server', 'add', NAME, '--url', ADDRESS, '--json'])).toMatchObject({
+        verb: 'server add',
+        value: NAME,
+        url: ADDRESS,
+        json: true
+      })
+      expect(parseArgs(['server', 'list', '--data-dir', '/d'])).toMatchObject({
+        verb: 'server list',
+        dataDir: '/d'
+      })
+      expect(parseArgs(['server', 'rm', NAME])).toMatchObject({ verb: 'server rm', value: NAME })
+    })
+
+    it.each([
+      [['server'], 'clave server takes add, list or rm.'],
+      [['server', 'remove', 'x'], 'clave server takes add, list or rm.'],
+      [['server', 'add'], 'clave server add takes one argument, the name.'],
+      [['server', 'add', NAME], 'clave server add needs --url <address>.'],
+      [['server', 'add', NAME, '--url'], '--url needs a value.'],
+      [['server', 'list', 'extra'], 'clave server list takes no argument.'],
+      [['server', 'rm', NAME, '--url', ADDRESS], '--url is for clave server add only.'],
+      [['workspace', 'add', '.', '--url', ADDRESS], '--url is for clave server add only.'],
+      [
+        ['server', 'add', NAME, '--url', ADDRESS, '--key', 'k'],
+        '--key is for clave workspace add only.'
+      ],
+      [['server', 'add', NAME, '--url', ADDRESS, '--token', SECRET], 'Unknown option --token.']
+    ])('refuses %j as usage (exit 2)', async (argv, sentence) => {
+      const result = await cli([...argv, '--json'])
+      expect(result.code).toBe(2)
+      expect(result.json).toEqual({ ok: false, error: sentence })
+      expect(result.stdout + result.stderr).not.toContain('RECOGNIZABLE')
+    })
+  })
+
+  describe('which app', () => {
+    it('refuses a data folder that does not exist, naming it', async () => {
+      const missing = path.join(data, 'nope')
+      const result = await cli(['server', 'list', '--data-dir', missing, '--json'])
+      expect(result.code).toBe(1)
+      expect(result.json).toEqual({
+        ok: false,
+        error: `No Clave app data at ${missing}: open the Clave app once on this computer, or name its data folder with --data-dir.`
+      })
+    })
+
+    it("takes the app's default folder, never CLAVE_DATA_DIR, and never asks a server", async () => {
+      const home = mkdtempSync(path.join(os.tmpdir(), 'clave-cli-home-'))
+      try {
+        const appDir = path.join(home, 'Library', 'Application Support', 'Clave')
+        // CLAVE_DATA_DIR names a daemon's folder that answers: the server verbs ignore it.
+        const viaEnv = await cli(['server', 'list', '--json'], {
+          home,
+          platform: 'darwin',
+          env: { CLAVE_DATA_DIR: dir }
+        })
+        expect(viaEnv.code).toBe(1)
+        expect(viaEnv.json.error).toContain(`No Clave app data at ${appDir}:`)
+        mkdirSync(appDir, { recursive: true })
+        const found = await cli(['server', 'list', '--json'], {
+          home,
+          platform: 'darwin',
+          env: { CLAVE_DATA_DIR: dir }
+        })
+        expect(found.json).toEqual({
+          ok: true,
+          app: { dataDir: appDir, running: false },
+          servers: [],
+          queued: []
+        })
+        expect(found.stderr).toBe('')
+        expect(fake.calls).toEqual([])
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+  })
+
+  describe('server add', () => {
+    it('queues the request for a closed app: 0700 inbox, 0600 file, the token on disk only', async () => {
+      const result = await cli(
+        [
+          'server',
+          'add',
+          `  ${NAME} `,
+          '--url',
+          '203.0.113.10:43127',
+          '--data-dir',
+          data,
+          '--json'
+        ],
+        { stdin: `${SECRET}\n` }
+      )
+      expect(result.code).toBe(0)
+      expect(result.json).toEqual({
+        ok: true,
+        app: app(false),
+        queued: true,
+        server: { name: NAME, url: ADDRESS }
+      })
+      expect(result.stdout + result.stderr).not.toContain(SECRET)
+      expect(statSync(inbox).mode & 0o777).toBe(0o700)
+      const files = requests()
+      expect(files).toHaveLength(1)
+      expect(files[0]).toMatch(/^[0-9a-f]{32}\.request\.json$/)
+      expect(statSync(path.join(inbox, files[0])).mode & 0o777).toBe(0o600)
+      const request = readRequest(files[0])
+      expect(request).toEqual({
+        v: 1,
+        op: 'add',
+        name: NAME,
+        url: ADDRESS,
+        token: SECRET,
+        at: expect.any(String)
+      })
+      expect(Date.now() - Date.parse(request.at)).toBeLessThan(60_000)
+      expect(readdirSync(inbox).filter((f) => f.endsWith('.tmp'))).toEqual([])
+    })
+
+    it('says in words where the token waits', async () => {
+      const result = await cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data], {
+        stdin: SECRET
+      })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe(
+        `Queued for the Clave app (${data}): it adds ${NAME} when it next starts. Until then the token waits in ${path.join(inbox, requests()[0])}, readable by you only.\n`
+      )
+    })
+
+    it('waits for a running app and reports what it saved', async () => {
+      const running = fakeApp((body) => ({
+        v: 1,
+        ok: true,
+        op: body.op,
+        created: true,
+        server: { id: 'server-1', name: body.name, url: body.url, enabled: true }
+      }))
+      const result = await cli(
+        ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
+        { stdin: SECRET, io: quick }
+      )
+      expect(result.code).toBe(0)
+      expect(result.json).toEqual({
+        ok: true,
+        app: app(true),
+        queued: false,
+        created: true,
+        server: { id: 'server-1', name: NAME, url: ADDRESS, enabled: true }
+      })
+      expect(running.taken).toHaveLength(1)
+      expect(running.taken[0].token).toBe(SECRET)
+      // The result is read once and deleted.
+      expect(readdirSync(inbox).filter((f) => f.endsWith('.result.json'))).toEqual([])
+      expect(result.stdout + result.stderr).not.toContain(SECRET)
+      fakeApps.pop().stop()
+      fakeApp(() => ({
+        v: 1,
+        ok: true,
+        op: 'add',
+        created: false,
+        server: saved('server-1', NAME, ADDRESS)
+      }))
+      const again = await cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data], {
+        stdin: SECRET,
+        io: quick
+      })
+      expect(again.stdout).toBe(
+        `Replaced the address and token of the server ${NAME} (${ADDRESS}) in the Clave app (${data}).\n`
+      )
+    })
+
+    it("exits 1 with the app's refusal, the token scrubbed", async () => {
+      fakeApp(() => ({ v: 1, ok: false, op: 'add', error: `The app refused ${SECRET}` }))
+      const result = await cli(
+        ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
+        { stdin: SECRET, io: quick }
+      )
+      expect(result.code).toBe(1)
+      expect(result.json).toEqual({ ok: false, error: 'The app refused [the token].' })
+      expect(result.stderr).toBe('The app refused [the token].\n')
+      expect(result.stdout + result.stderr).not.toContain(SECRET)
+    })
+
+    it('reports queued when a running app does not answer in time', async () => {
+      fakeApp(null)
+      const result = await cli(
+        ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
+        { stdin: SECRET, io: { resultWaitMs: 100, resultPollMs: 10 } }
+      )
+      expect(result.code).toBe(0)
+      expect(result.json).toMatchObject({ queued: true, app: app(true) })
+    })
+
+    it('takes a dead pid in app.json as a closed app', async () => {
+      mkdirSync(inbox, { recursive: true, mode: 0o700 })
+      writeFileSync(path.join(inbox, 'app.json'), JSON.stringify({ pid: 2 ** 30, startedAt: 'x' }))
+      const result = await cli(
+        ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
+        { stdin: SECRET, io: { resultWaitMs: 10_000, resultPollMs: 10 } }
+      )
+      expect(result.json).toMatchObject({ queued: true, app: app(false) })
+    })
+
+    it('replaces a queued request for the same name: the latest wins', async () => {
+      const first = { stdin: SECRET }
+      await cli(
+        ['server', 'add', NAME, '--url', 'http://198.51.100.1:1', '--data-dir', data],
+        first
+      )
+      await cli(['server', 'add', 'Other box', '--url', ADDRESS, '--data-dir', data], first)
+      await cli(['server', 'add', ` ${NAME}`, '--url', ADDRESS, '--data-dir', data], {
+        stdin: 'second-token-0123456789'
+      })
+      const queued = requests().map(readRequest)
+      expect(queued.map((r) => [r.name, r.url, r.token]).sort()).toEqual([
+        [NAME, ADDRESS, 'second-token-0123456789'],
+        ['Other box', ADDRESS, SECRET]
+      ])
+    })
+
+    it.each([
+      [
+        'file:///etc/passwd',
+        'Enter a valid Clave server base address without credentials, path, query or fragment.'
+      ],
+      [
+        'http://user:pw@host:1',
+        'Enter a valid Clave server base address without credentials, path, query or fragment.'
+      ],
+      [
+        'http://host:1/path',
+        'Enter a valid Clave server base address without credentials, path, query or fragment.'
+      ],
+      [
+        'http://host:1/?a=b',
+        'Enter a valid Clave server base address without credentials, path, query or fragment.'
+      ],
+      [
+        'http://host:1/#frag',
+        'Enter a valid Clave server base address without credentials, path, query or fragment.'
+      ],
+      [
+        'http://',
+        'Enter a valid Clave server base address without credentials, path, query or fragment.'
+      ]
+    ])('refuses the address %s (exit 1), writing nothing', async (url, sentence) => {
+      const result = await cli(
+        ['server', 'add', NAME, '--url', url, '--data-dir', data, '--json'],
+        {
+          stdin: SECRET
+        }
+      )
+      expect(result.code).toBe(1)
+      expect(result.json).toEqual({ ok: false, error: sentence })
+      expect(existsSync(inbox)).toBe(false)
+    })
+
+    it('queues the origin of an address: a bare host:port gets http://, a trailing slash goes', () => {
+      expect(normalizeServerUrl('203.0.113.10:43127')).toBe(ADDRESS)
+      expect(normalizeServerUrl('https://box.example.test/')).toBe('https://box.example.test')
+      expect(normalizeServerUrl('HTTP://Box.Example.Test:8080')).toBe(
+        'http://box.example.test:8080'
+      )
+    })
+
+    it('refuses a bad name or token (exit 1), writing nothing', async () => {
+      const cases = [
+        [
+          ['server', 'add', '   ', '--url', ADDRESS],
+          SECRET,
+          'Enter a server name of at most 120 characters.'
+        ],
+        [
+          ['server', 'add', 'x'.repeat(121), '--url', ADDRESS],
+          SECRET,
+          'Enter a server name of at most 120 characters.'
+        ],
+        [['server', 'add', NAME, '--url', ADDRESS], '\n  \n', 'No server token on stdin.'],
+        [
+          ['server', 'add', NAME, '--url', ADDRESS],
+          'x'.repeat(8193),
+          'Enter a valid bearer token of at most 8192 characters.'
+        ],
+        [
+          ['server', 'add', NAME, '--url', ADDRESS],
+          `${SECRET}\nsecond line`,
+          'Enter a valid bearer token of at most 8192 characters.'
+        ]
+      ]
+      for (const [argv, stdin, sentence] of cases) {
+        const result = await cli([...argv, '--data-dir', data, '--json'], { stdin })
+        expect(result.code).toBe(1)
+        expect(result.json).toEqual({ ok: false, error: sentence })
+        expect(result.stdout + result.stderr).not.toContain(SECRET)
+      }
+      expect(existsSync(inbox)).toBe(false)
+    })
+
+    it('refuses an inbox that is a link', async () => {
+      const elsewhere = path.join(data, 'elsewhere')
+      mkdirSync(elsewhere)
+      symlinkSync(elsewhere, inbox)
+      const result = await cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data], {
+        stdin: SECRET
+      })
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('is a link or not a folder of yours')
+      expect(readdirSync(elsewhere)).toEqual([])
+    })
+
+    it('as a real process: the token never in its streams, the request queued', async () => {
+      const result = await spawnCli(
+        ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
+        SECRET
+      )
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, queued: true })
+      expect(result.stdout + result.stderr).not.toContain('RECOGNIZABLE')
+      expect(requests().map(readRequest)[0].token).toBe(SECRET)
+    })
+  })
+
+  describe('server rm', () => {
+    it('drops a queued request, and says so', async () => {
+      await cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data], { stdin: SECRET })
+      const result = await cli(['server', 'rm', NAME, '--data-dir', data, '--json'])
+      expect(result.code).toBe(0)
+      expect(result.json).toEqual({
+        ok: true,
+        app: app(false),
+        queued: false,
+        dequeued: 1,
+        server: { name: NAME }
+      })
+      expect(requests()).toEqual([])
+      await cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data], { stdin: SECRET })
+      expect((await cli(['server', 'rm', NAME, '--data-dir', data])).stdout).toBe(
+        `Removed "${NAME}" from the queue of the Clave app (${data}).\n`
+      )
+    })
+
+    it('queues the removal of a saved server for a closed app', async () => {
+      writeConnections([{ ...saved('server-1', NAME, ADDRESS), credentialRef: 'sealed' }])
+      const result = await cli(['server', 'rm', NAME, '--data-dir', data, '--json'])
+      expect(result.code).toBe(0)
+      expect(result.json).toEqual({
+        ok: true,
+        app: app(false),
+        queued: true,
+        dequeued: 0,
+        server: { name: NAME }
+      })
+      expect(requests().map(readRequest)).toEqual([
+        { v: 1, op: 'remove', name: NAME, at: expect.any(String) }
+      ])
+      expect((await cli(['server', 'rm', NAME, '--data-dir', data])).stdout).toBe(
+        `Queued for the Clave app (${data}): it removes ${NAME} when it next starts.\n`
+      )
+    })
+
+    it('removes a saved server through a running app', async () => {
+      writeConnections([{ ...saved('server-1', NAME, ADDRESS), credentialRef: 'sealed' }])
+      const running = fakeApp((body) => ({
+        v: 1,
+        ok: true,
+        op: body.op,
+        server: saved('server-1', NAME, ADDRESS)
+      }))
+      const result = await cli(['server', 'rm', NAME, '--data-dir', data, '--json'], { io: quick })
+      expect(result.code).toBe(0)
+      expect(result.json).toEqual({
+        ok: true,
+        app: app(true),
+        queued: false,
+        dequeued: 0,
+        server: saved('server-1', NAME, ADDRESS)
+      })
+      expect(running.taken).toEqual([{ v: 1, op: 'remove', name: NAME, at: expect.any(String) }])
+    })
+
+    it('refuses a name neither saved nor queued (exit 1)', async () => {
+      writeConnections([{ ...saved('server-1', 'Other box', ADDRESS), credentialRef: 'sealed' }])
+      const result = await cli(['server', 'rm', 'Nobody', '--data-dir', data, '--json'])
+      expect(result.code).toBe(1)
+      expect(result.json).toEqual({
+        ok: false,
+        error: `No server named "Nobody" in the Clave app (${data}).`
+      })
+      expect(requests()).toEqual([])
+    })
+  })
+
+  describe('server list', () => {
+    it('lists the saved servers and the queue, never a credential or a token', async () => {
+      writeConnections([
+        {
+          ...saved('server-1', NAME, ADDRESS),
+          credentialRef: 'SENTINEL-CREDENTIAL-REF',
+          extra: 'SENTINEL-EXTRA'
+        },
+        {
+          ...saved('server-2', 'Spare box', 'https://box.example.test', false),
+          credentialRef: 'SENTINEL-CREDENTIAL-REF'
+        }
+      ])
+      await cli(['server', 'add', 'Next box', '--url', '198.51.100.9:1', '--data-dir', data], {
+        stdin: SECRET
+      })
+      const [file] = requests()
+      const request = readRequest(file)
+      const threeHours = new Date(Date.now() - 3 * 3600_000 - 5_000).toISOString()
+      writeFileSync(path.join(inbox, file), JSON.stringify({ ...request, at: threeHours }), {
+        mode: 0o600
+      })
+      const result = await cli(['server', 'list', '--data-dir', data, '--json'])
+      expect(result.code).toBe(0)
+      expect(result.json).toEqual({
+        ok: true,
+        app: app(false),
+        servers: [
+          saved('server-1', NAME, ADDRESS),
+          saved('server-2', 'Spare box', 'https://box.example.test', false)
+        ],
+        queued: [
+          {
+            name: 'Next box',
+            op: 'add',
+            url: 'http://198.51.100.9:1',
+            queuedAt: threeHours,
+            ageSeconds: expect.any(Number)
+          }
+        ]
+      })
+      expect(result.json.queued[0].ageSeconds).toBeGreaterThanOrEqual(3 * 3600)
+      const words = await cli(['server', 'list', '--data-dir', data])
+      expect(words.stdout).toBe(
+        [
+          `Servers of the Clave app (${data}):`,
+          `server-1  ${NAME}  ${ADDRESS}  enabled`,
+          'server-2  Spare box  https://box.example.test  disconnected',
+          'queued add  Next box  http://198.51.100.9:1  queued 3 h ago',
+          ''
+        ].join('\n')
+      )
+      for (const out of [result, words]) {
+        expect(out.stdout + out.stderr).not.toContain('SENTINEL')
+        expect(out.stdout + out.stderr).not.toContain(SECRET)
+      }
+    })
+
+    it('answers an empty list with no document and no inbox, creating neither', async () => {
+      const result = await cli(['server', 'list', '--data-dir', data, '--json'])
+      expect(result.json).toEqual({ ok: true, app: app(false), servers: [], queued: [] })
+      expect((await cli(['server', 'list', '--data-dir', data])).stdout).toBe(
+        `No server is saved in the Clave app (${data}).\n`
+      )
+      expect(existsSync(inbox)).toBe(false)
+    })
+
+    it('refuses a document it cannot read', async () => {
+      writeFileSync(path.join(data, 'server-connections.json'), '{bad')
+      const result = await cli(['server', 'list', '--data-dir', data])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toBe(
+        `${path.join(data, 'server-connections.json')} could not be read.\n`
+      )
+    })
+  })
+
+  it('deletes the results and half files an hour old, and keeps the fresh ones', async () => {
+    mkdirSync(inbox, { recursive: true, mode: 0o700 })
+    const old = new Date(Date.now() - 2 * 3600_000)
+    const names = ['a.result.json', 'b.tmp', 'c.result.json', 'd.tmp']
+    for (const name of names) writeFileSync(path.join(inbox, name), '{}', { mode: 0o600 })
+    utimesSync(path.join(inbox, 'a.result.json'), old, old)
+    utimesSync(path.join(inbox, 'b.tmp'), old, old)
+    await cli(['server', 'list', '--data-dir', data])
+    expect(readdirSync(inbox).sort()).toEqual(['c.result.json', 'd.tmp'])
   })
 })
 
