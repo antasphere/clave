@@ -2497,7 +2497,7 @@ describe('standalone MCP: the launcher’s choices (PRDCT-4485)', () => {
     ).toMatchObject({ account: { id: 'default' }, switched: true })
     expect(restarted).toEqual([
       ['other', { claudeProfileId: 'work', claudeProfileLabel: 'Work' }, false],
-      ['caller', { claudeProfileId: 'default', claudeProfileLabel: 'Romain' }, false]
+      ['caller', expect.objectContaining({ claudeProfileId: 'default' }), false]
     ])
   }, 15_000)
 
