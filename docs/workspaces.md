@@ -9,8 +9,8 @@ connected server, and a script calling the server's API.
 
 `POST /workspaces/add` (`addWorkspace` in `@clave/contract/settings`, the typed
 client's `api.settings.workspaces.add(input, origin?)`) takes `rootDir`, and
-optionally `key`, `name`, `profileFile` and `origin` (the window key of a window
-that asks; a script leaves it out). The server:
+optionally `key`, `claudeAccount`, `name`, `profileFile` and `origin` (the window
+key of a window that asks; a script leaves it out). The server:
 
 - resolves the root to its real path in the case the disk stores it (so a link to a
   registered root, or the same folder typed in another case on a case-insensitive
@@ -18,15 +18,21 @@ that asks; a script leaves it out). The server:
   the disk (`too-broad`) or a path that is not a folder on its disk (`not-a-folder`);
 - answers a root already registered as that workspace, `created: false`, without
   writing anything; when that workspace has no key yet and a key is given, the key
-  is written on it;
+  is written on it, and a `claudeAccount` given that differs from the one it names
+  replaces it (below);
 - refuses a root inside another workspace or holding one (`overlap`);
 - checks the key (below) and refuses one that names another root (`key-taken`) or
   differs from the root's own or the profile's (`key-mismatch`);
+- checks the Claude account's label (below) and refuses a malformed one
+  (`invalid-account`), the machine's own login (`default-account`), one that names
+  no Claude account of the server (`unknown-account`) or several (`ambiguous-account`);
 - mints the id, names the workspace after its folder unless a name is given, trusts
   the root for its `.clave` files as a folder the person picked, and tells every
   window (`workspaces.state_changed`, its `origin` the asking window, or null).
 
-The answer is `{ ok: true, created, workspace, workspaces, pins, revision, instance }`,
+The answer is `{ ok: true, created, accountChanged, workspace, workspaces, pins, revision, instance }`
+(`accountChanged` true when the add replaced the Claude account of a root already
+registered, absent from a server released before the field),
 the state as the add left it, which a window folds like a change; or
 `{ ok: false, reason, message }`, the message one plain sentence a window shows as it
 is (Settings, the toolbar's workspace menu and onboarding show it where the add was
@@ -52,6 +58,51 @@ top level is not an object or whose `key` is not a string is refused (`invalid-p
 a profile that is not strict JSON carries no key, and the add goes on. A key given that differs from the profile's is refused
 (`key-mismatch`). Saving a `.clave` file from the app keeps a top-level `key` the file
 already carries; the key is a registry hint, never a group field.
+
+## The workspace's Claude account
+
+A workspace may name the Claude account its sessions run on (PRDCT-6183): its
+`claudeAccount`, the account's **label** as `clave account list` shows it, since a
+label travels between machines and an id does not. It is what a server with no
+Claude login of its own (a project machine) needs: a session opened there with no
+account picked would otherwise run on the machine's own login, which it does not have.
+It lives in the workspace registry only, never in a `.clave` file (where `account`
+is a session's own field).
+
+- **Setting it:** `clave workspace add <dir> --account <label>` (or the API's
+  `claudeAccount`), the same command a provisioning script already runs, safe to run
+  twice: on a new folder it is stored, on a folder already registered a different
+  label replaces the one stored (`accountChanged: true`) and every window hears the
+  change. The label must name exactly one Claude account of that server, matched
+  exactly (case-sensitive), and is never `Default`; otherwise the add is refused with
+  a sentence the server words, such as "No Claude account is labelled "Build login"
+  on this server: add it first (clave account add)." or "2 Claude accounts are
+  labelled "Build login": rename one in Clave, then run this again." Not blank, 120
+  characters at most, no control character. There is no setting for it in the window
+  yet.
+- **Where it is used:** wherever a Claude session or a routine starts in that
+  workspace with **no account picked**: a window's new tab (Cmd+N, the launcher, a
+  pinned group), a window's launch on a server that names no account, the agents'
+  `clave_open_session` on both MCP servers, a handover's successor, a pinned group
+  opened through the tools, and a routine naming no `account`. `clave_launch_options`
+  suggests that account when it knows the caller's workspace, so what it suggests is
+  what an open lands on. Claude only: Codex and the other harnesses are unchanged.
+- **What wins over it:** any explicit pick: the window's account picker, a remembered
+  pick, a tool's `account` argument, a routine's `account`, a `.clave` session's
+  `account`. `account: "any"` asks for the pool's pick and gets it. A Resume, or a tab
+  restored from its record, keeps the account it had.
+- **Limits:** it takes the place of the machine-wide selected account and follows the
+  same rule: kept while it has headroom, the next account along when it is at its
+  limit, and the recommendation instead when "Use the recommended account" is on.
+- **The fallback:** a label that no longer resolves (the account renamed, removed, or
+  its label now on two accounts), or an account holding no sign-in, never fails a
+  launch: the launch goes on as it would without it, and the server logs one line
+  naming the workspace and why.
+
+A server released before the field drops it (its contract does not know it), and so
+does an older app writing the server's list back, as for the key; `clave workspace add
+--account` refuses such a server as too old rather than reporting an account it did not
+keep.
 
 ## Pairing on a key
 
