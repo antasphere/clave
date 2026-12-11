@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { useAccountPolicyStore } from './account-policy-store'
+import { workspaceNamesClaudeAccount } from '../lib/workspace-account'
 import { isValidModelName } from '../../../shared/model-name'
 import { chatProfileSource } from '../../../shared/agent-launch'
 import { CHAT_PROFILE_IDS } from '../../../shared/open-session-modes'
@@ -165,6 +166,16 @@ export function getLastAgentSetup(workspaceId: string | null): AgentSetup {
     if (rest.connectionId) delete rest.model
     delete rest.connectionId
     delete rest.connectionLabel
+    return rest
+  }
+  // In a workspace of this Mac that names a Claude account (PRDCT-6183), the
+  // remembered Claude account is not replayed either: onboarding remembers
+  // the first account with a token as if it were picked, and a remembered
+  // pick may predate the workspace's account. Only a person's pick for THIS
+  // launch moves a session off the workspace's account. The rest replays.
+  if (setup.claudeProfileId !== undefined && workspaceNamesClaudeAccount(workspaceId)) {
+    const rest = { ...setup }
+    delete rest.claudeProfileId
     return rest
   }
   return setup

@@ -21,6 +21,8 @@ import {
   type AgentKind
 } from './launch-prefs'
 import { useAccountPolicyStore } from './account-policy-store'
+import { useWorkspaceStore } from './workspace-store'
+import { useClaudeProfileStore } from './claude-profile-store'
 
 const KINDS: AgentKind[] = ['claude', 'claude-agents', 'antigravity', 'codex']
 
@@ -169,6 +171,54 @@ describe('getLastAgentSetup and the recommended account', () => {
     // The stored memory is untouched: turning the setting off brings it back.
     expect(useLaunchPrefsStore.getState().byWorkspace.ws).toEqual(remembered)
     useAccountPolicyStore.setState({ useRecommendedAccount: false })
+  })
+
+  it('drops the remembered Claude account in a workspace naming one, and keeps it in one naming none (PRDCT-6183)', () => {
+    const profiles = useClaudeProfileStore.getState().profiles
+    const workspace = (id: string, claudeAccount?: string): Record<string, unknown> => ({
+      id,
+      name: id,
+      rootDir: `/work/${id}`,
+      profileFile: null,
+      createdAt: 1,
+      ...(claudeAccount !== undefined && { claudeAccount })
+    })
+    useClaudeProfileStore.setState({
+      profiles: [...profiles, { ...profiles[0], id: 'build', label: 'Build login', hasToken: true }]
+    })
+    useWorkspaceStore.setState({
+      workspaces: [
+        workspace('acme', 'Build login'),
+        workspace('gone', 'Gone login'),
+        workspace('bare')
+      ] as never
+    })
+    useLaunchPrefsStore.setState({
+      byWorkspace: {
+        acme: remembered,
+        gone: remembered,
+        bare: remembered,
+        cx: { kind: 'codex', dangerousMode: false, codexAccountId: 'a' }
+      }
+    })
+    useAccountPolicyStore.setState({ useRecommendedAccount: false })
+    try {
+      const { claudeProfileId: _dropped, ...rest } = remembered
+      expect(getLastAgentSetup('acme')).toEqual(rest)
+      // A label that no longer resolves still names one: the launch says so.
+      expect(getLastAgentSetup('gone')).toEqual(rest)
+      expect(getLastAgentSetup('bare')).toEqual(remembered)
+      expect(getLastAgentSetup('cx')).toEqual({
+        kind: 'codex',
+        dangerousMode: false,
+        codexAccountId: 'a'
+      })
+      // The stored memory is untouched.
+      expect(useLaunchPrefsStore.getState().byWorkspace.acme).toEqual(remembered)
+    } finally {
+      useWorkspaceStore.setState({ workspaces: [] })
+      useClaudeProfileStore.setState({ profiles })
+    }
   })
 
   it("drops a Pi or OpenCode setup's catalogue model with its connection: the model belongs to it (PRDCT-4496)", () => {

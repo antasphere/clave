@@ -1,4 +1,5 @@
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
+import { workspaceClaudeAccountId, workspaceNamesClaudeAccount } from './workspace-account'
 import { ownerOf } from './fleet-identity'
 import { serverSettingsReady } from '../store/server-settings-state'
 import { getWorkspaceById, workspaceServer } from '../store/workspace-store'
@@ -62,38 +63,14 @@ export function sessionAccountId(session: Session, provider: AccountProvider): s
   return sessionAccountIdOf(session, provider)
 }
 
+// The account a workspace of this Mac names (PRDCT-6183) lives in a module
+// of its own, which the launch memory (`launch-prefs.ts`) reads without this
+// one's stores; re-exported here for the launch and the tools.
+export { workspaceClaudeAccountId, workspaceNamesClaudeAccount }
+
 /** This Mac's pool, for a launch on this Mac. */
 function poolAccounts(provider: AccountProvider): PoolAccount[] {
   return poolOf(ownerAccountView(LOCAL_SERVER_ID, provider))
-}
-
-/** The id of the Claude account a workspace of this Mac names for its
- *  sessions (PRDCT-6183), by the exact label, one account; undefined when it
- *  names none (or is a server's: that server's spawn applies its own).
- *  Strict: a label that no longer resolves throws the refusal sentence, so
- *  the launch fails as any failed launch does, never on another account. */
-export function workspaceClaudeAccountId(
-  workspaceId: string | null | undefined
-): string | undefined {
-  if (!workspaceId || workspaceServer(workspaceId) !== null) return undefined
-  const workspace = getWorkspaceById(workspaceId)
-  const label = workspace?.claudeAccount
-  if (!isClaudeAccountLabel(label)) return undefined
-  const match = matchWorkspaceAccount(useClaudeProfileStore.getState().profiles, label)
-  if (match.ok) return match.account.id
-  throw new Error(workspaceAccountRefusal(workspace?.name ?? workspaceId, label, match))
-}
-
-/** Whether a workspace of this Mac names a Claude account (PRDCT-6183),
- *  whether or not its label still resolves: what holds its sessions on that
- *  account against everything but a person's pick (the policy at a limit,
- *  `any`, a saved label that is gone). */
-export function workspaceNamesClaudeAccount(workspaceId: string | null | undefined): boolean {
-  try {
-    return workspaceClaudeAccountId(workspaceId) !== undefined
-  } catch {
-    return true
-  }
 }
 
 /** A Claude session the policy never moves at a limit (PRDCT-6183): one of a
