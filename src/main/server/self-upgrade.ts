@@ -39,6 +39,7 @@ import {
   closeSync,
   constants,
   copyFileSync,
+  existsSync,
   fstatSync,
   mkdirSync,
   openSync,
@@ -48,7 +49,7 @@ import {
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { CapabilityUnavailable } from '@clave/contract/errors'
-import { NOT_SCRIPT_INSTALLED } from '@clave/contract/release-version'
+import { CONTAINER_RUN, NOT_SCRIPT_INSTALLED } from '@clave/contract/release-version'
 import {
   InvalidUpgradeVersion,
   isReleaseVersion,
@@ -64,6 +65,8 @@ import type { SessionManager } from '../sessions/session-manager'
 export const UPGRADE_IDLE_MS = 60_000
 /** The sentence a Mac shows for a daemon started by hand or by another installer. */
 export { NOT_SCRIPT_INSTALLED }
+/** The sentence a Mac shows for a daemon a container runs, which a new image upgrades. */
+export { CONTAINER_RUN }
 /** `install-server.sh`'s own rule for `--name`. */
 const SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
 
@@ -88,13 +91,31 @@ export interface InstallFacts {
   readonly ref: string
 }
 
-/** What `install-server.sh` told the daemon of its install, or why there is nothing to tell. */
-export function readInstallFacts(argv: readonly string[]): InstallFacts | { reason: string } {
+/** The files a container runtime leaves at the root of a container: Docker's, then Podman's. */
+const CONTAINER_MARKERS = ['/.dockerenv', '/run/.containerenv'] as const
+
+/** Whether this daemon runs in a container (PRDCT-6182): its `--container`
+ *  flag, or a file Docker or Podman leaves in every container. */
+export function runsInContainer(
+  argv: readonly string[],
+  exists: (file: string) => boolean = existsSync
+): boolean {
+  return argv.includes('--container') || CONTAINER_MARKERS.some((file) => exists(file))
+}
+
+/** What `install-server.sh` told the daemon of its install, or why there is
+ *  nothing to tell: a daemon it did not install that runs in a container is
+ *  upgraded by a new image, any other one by installing it with the script.
+ *  `inContainer` is read once, at boot. */
+export function readInstallFacts(
+  argv: readonly string[],
+  inContainer: boolean = runsInContainer(argv)
+): InstallFacts | { reason: string } {
   const name = flag(argv, 'install-name')
   const script = flag(argv, 'install-script')
   const ref = flag(argv, 'install-ref')
   if (!name || !script || !ref || !SERVICE_NAME.test(name) || !isAbsolute(script))
-    return { reason: NOT_SCRIPT_INSTALLED }
+    return { reason: inContainer ? CONTAINER_RUN : NOT_SCRIPT_INSTALLED }
   return { name, script, ref }
 }
 

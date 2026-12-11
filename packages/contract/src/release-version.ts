@@ -23,6 +23,11 @@ export function isReleaseVersion(value: unknown): value is string {
  *  the one unsupported server a Mac can still help, with the script's command. */
 export const NOT_SCRIPT_INSTALLED = 'not installed by install-server.sh'
 
+/** The reason a daemon gives when it runs in a container the script did not
+ *  install it in (PRDCT-6182): a new release there is a new image, so a Mac
+ *  gives it no command to run. */
+export const CONTAINER_RUN = 'runs in a container: upgrade it by building a new image'
+
 /** Whether `ref` is a release tag (`v<semver>`), the only ref a Mac follows. */
 export function isReleaseTag(ref: unknown): ref is string {
   return typeof ref === 'string' && ref.startsWith('v') && isReleaseVersion(ref.slice(1))

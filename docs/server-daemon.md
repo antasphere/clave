@@ -21,6 +21,8 @@ Replace the address with this machine's address. Omitting `--host` binds loopbac
 
 `--server-name NAME` gives the server its own name, what a `.clave` routine's `server` field names it by (PRDCT-4149): without it the server answers to `CLAVE_SERVER_NAME` from its environment, else to the first label of the machine's hostname (the domain a network appends, `.local` or `.home`, dropped). The name is reported in the server's info, so a connected Mac knows whose routines it lists. A routine pinned to another name is listed by this server and never run here.
 
+`--container` says the daemon runs in a container (PRDCT-6182). A daemon also counts as one when `/.dockerenv` (Docker) or `/run/.containerenv` (Podman) exists, read once at start. A daemon `install-server.sh` did not install (no `--install-name`, `--install-script` and `--install-ref`) and that runs in a container reports that it cannot upgrade itself because a new release there is a new image: a Mac's Servers page says "This server does not upgrade from the Mac: runs in a container: upgrade it by building a new image", and gives no command to run on the server. Without a container, the same daemon is offered the script's command, which installs it as a service. See [server-install.md](server-install.md#in-a-container).
+
 `--daemon` forbids `--parent`. The existing app-owned child mode, without `--daemon`, retains its parent watchdog and launch handshake. A daemon reports its address and server ID on stdout, with no token. Diagnostics go to stderr. SIGTERM/SIGINT stop this server and its owned processes. Closing or intentionally disconnecting a client does neither.
 
 ## Credentials and recovery
