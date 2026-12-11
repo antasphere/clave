@@ -299,6 +299,50 @@ describe('launchOptionsInput', () => {
     expect(suggested('ws-other')).toBe('default')
     expect(suggested()).toBe('default')
   })
+  it("is strict: the workspace's account at its limit is still the one suggested, and a label that no longer resolves is said, with nothing suggested", () => {
+    const full = { kind: 'weekly_all', scope: null, usedPercentage: 100, severity: 'critical' }
+    const launch = (label: string): ReturnType<typeof standaloneLaunchFacts> =>
+      standaloneLaunchFacts(
+        deps({
+          facts: {
+            ...facts,
+            accounts: (provider) =>
+              provider === 'claude'
+                ? [
+                    { id: 'default', label: 'Default', usable: true },
+                    {
+                      id: 'build',
+                      label: 'Build login',
+                      usable: false,
+                      usage: { tightest: full, windows: [full] }
+                    }
+                  ]
+                : [],
+            useRecommendedAccount: () => true,
+            workspaceClaudeAccount: (id) => (id === 'ws-acme' ? label : undefined),
+            workspaceName: (id) => (id === 'ws-acme' ? 'Client A' : undefined)
+          }
+        })
+      )
+    const claude = (label: string): ReturnType<typeof launchOptions>['harnesses'][number] =>
+      launchOptions(
+        launchOptionsInput(launch(label), undefined, {}, undefined, null, 'ws-acme')
+      ).harnesses.find((h) => h.id === 'claude')!
+    const atLimit = claude('Build login')
+    expect(atLimit.connections.filter((c) => c.suggested).map((c) => c.id)).toEqual(['build'])
+    expect(atLimit.connectionNote).toBeNull()
+    const gone = claude('Gone login')
+    expect(gone.connections.some((c) => c.suggested)).toBe(false)
+    expect(gone.connectionNote).toBe(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+    // Codex has its own pool: the Claude account's refusal is not its note.
+    const codex = launchOptions(
+      launchOptionsInput(launch('Gone login'), undefined, {}, undefined, null, 'ws-acme')
+    ).harnesses.find((h) => h.id === 'codex')
+    expect(codex).toBeDefined()
+    expect(String(codex?.connectionNote)).not.toContain('Gone login')
+  })
   it('maps detection’s statuses to presence, and none when there are no statuses', async () => {
     const launch = standaloneLaunchFacts(deps())
     const statuses = [
