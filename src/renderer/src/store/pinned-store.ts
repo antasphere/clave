@@ -3,7 +3,12 @@ import { resourceKey, parseResourceKey } from '@clave/contract/fleet'
 import { isRemoteKey } from '../lib/fleet-identity'
 import { launchSession } from '../lib/launch-session'
 import type { AgentSetup } from './launch-prefs'
-import { resolveAccountRef, type AccountProvider } from '../lib/switch-account'
+import {
+  resolveAccountRef,
+  workspaceClaudeAccountId,
+  workspaceNamesClaudeAccount,
+  type AccountProvider
+} from '../lib/switch-account'
 import { rememberedLaunchModel } from '../lib/launch-model'
 import type { PinnedGroupRoutine } from './session-types'
 import { getClaudeProfile } from './claude-profile-store'
@@ -30,23 +35,31 @@ import { antigravitySettingField } from '../lib/antigravity-setting-field'
 type SerializedPin = NonNullable<ClaveFileWriteData['groups']>[number]
 
 /** The `.clave` account field of a live session: its account's LABEL when it
- *  is not the Default (the file is shared between machines, ids are not). */
-function pinnedAccountField(s: {
-  claudeMode?: boolean
-  claudeAgentsMode?: boolean
-  codexMode?: boolean
-  claudeProfileId?: string
-  claudeProfileLabel?: string
-  codexAccountId?: string
-  codexAccountLabel?: string
-}): { account?: string } {
+ *  is not the Default (the file is shared between machines, ids are not).
+ *  Not when it is the account its workspace names (PRDCT-6183, `ofWorkspace`):
+ *  that one is no pick, and the pin follows the workspace's account. */
+function pinnedAccountField(
+  s: {
+    claudeMode?: boolean
+    claudeAgentsMode?: boolean
+    codexMode?: boolean
+    claudeProfileId?: string
+    claudeProfileLabel?: string
+    codexAccountId?: string
+    codexAccountLabel?: string
+  },
+  ofWorkspace?: string
+): { account?: string } {
   if (s.codexMode) {
     return s.codexAccountId && s.codexAccountId !== 'default' && s.codexAccountLabel
       ? { account: s.codexAccountLabel }
       : {}
   }
   if (s.claudeMode || s.claudeAgentsMode) {
-    return s.claudeProfileId && s.claudeProfileId !== 'default' && s.claudeProfileLabel
+    return s.claudeProfileId &&
+      s.claudeProfileId !== 'default' &&
+      s.claudeProfileId !== ofWorkspace &&
+      s.claudeProfileLabel
       ? { account: s.claudeProfileLabel }
       : {}
   }
@@ -101,6 +114,22 @@ function resolvePinnedAccount(
   try {
     account = resolveAccountRef(provider, ref, model, workspaceId)
   } catch {
+    // In a workspace naming a Claude account (PRDCT-6183), a saved label that
+    // is no account any more counts as nothing named: the workspace's
+    // account, or its refusal, never the Default.
+    if (provider === 'claude' && workspaceNamesClaudeAccount(workspaceId)) {
+      try {
+        account = resolveAccountRef(provider, undefined, model, workspaceId)
+      } catch (err) {
+        void window.electronAPI?.showNotification?.({
+          title: groupName,
+          body: err instanceof Error ? err.message : String(err),
+          sessionId: ''
+        })
+        throw err
+      }
+      return { claudeProfileId: account.id, claudeProfileLabel: account.label }
+    }
     account = provider === 'codex' ? getCodexAccount('default') : getClaudeProfile('default')
     void window.electronAPI?.showNotification?.({
       title: groupName,
@@ -1011,7 +1040,11 @@ export function blueprintFromGroup(
   group: SessionGroup,
   sessions: Session[],
   pins: PinnedGroup[],
-  workspaceRoot: string | null
+  workspaceRoot: string | null,
+  /** The id of the Claude account the group's workspace names (PRDCT-6183):
+   *  a tab on it is saved with no `account`, so the pin follows the
+   *  workspace's account. */
+  workspaceAccountId?: string
 ): Pick<
   PinnedGroup,
   'name' | 'cwd' | 'color' | 'prompt' | 'sessions' | 'terminals' | 'workspaceRoot'
@@ -1038,7 +1071,7 @@ export function blueprintFromGroup(
     // the `+` of the stamped group, never the tab the stamp opens.
     ...(group.prompt ? { prompt: group.prompt } : {}),
     ...(atRoot ? { rootSession: true } : {}),
-    ...(agent ? pinnedAccountField(agent) : {})
+    ...(agent ? pinnedAccountField(agent, workspaceAccountId) : {})
   }
   return {
     name: group.name,
@@ -1157,11 +1190,18 @@ export function pinGroupFromCurrent(
   // stays unstamped, as before, until saved pins have a place there.
   const workspaceId = group.workspaceId ?? getActiveWorkspaceId()
   const workspace = workspaceServer(workspaceId) ? undefined : getWorkspaceById(workspaceId)
+  let ofWorkspace: string | undefined
+  try {
+    ofWorkspace = workspaceClaudeAccountId(workspace?.id)
+  } catch {
+    // A label that no longer resolves names no account a tab can be on.
+  }
   const blueprint = blueprintFromGroup(
     group,
     sessions,
     usePinnedStore.getState().pinnedGroups,
-    workspace?.rootDir ?? null
+    workspace?.rootDir ?? null,
+    ofWorkspace
   )
   if (!blueprint) return null
 
