@@ -701,15 +701,18 @@ function unreadRefusals(dir) {
   return refusals.sort((a, b) => a.mtimeMs - b.mtimeMs || a.file.localeCompare(b.file))
 }
 
-/** A new command for a name settles what the app refused for it before. */
-function clearRefusals(dir, name) {
-  for (const refusal of unreadRefusals(dir)) if (refusal.name === name) unlinkQuietly(refusal.file)
+/** A new command for a name settles what the app refused for it before:
+ *  the refusals of that name old enough that no command still waits on them. */
+function clearRefusals(dir, name, now, io) {
+  const waited = io.resultWaitMs + io.takenWaitMs
+  for (const refusal of unreadRefusals(dir))
+    if (refusal.name === name && now - refusal.mtimeMs > waited) unlinkQuietly(refusal.file)
 }
 
 /** Takes a queued request back: deleted, then answered as withdrawn, so a
  *  command still waiting on it says so instead of « queued ». False when the
  *  app took it first. */
-function withdraw(dir, queued, error) {
+export function withdraw(dir, queued, error) {
   try {
     unlinkSync(queued.file)
   } catch {
@@ -861,7 +864,7 @@ async function serverAdd(args, io) {
   try {
     const dir = inboxDir(dataDir, true)
     housekeep(dir, Date.now())
-    clearRefusals(dir, name)
+    clearRefusals(dir, name, Date.now(), io)
     // The latest wins: an older request for the same name is withdrawn first,
     // and a command still waiting on it hears so.
     for (const queued of queuedRequests(dir))
@@ -933,7 +936,7 @@ async function serverRm(args, io) {
   let dir = inboxDir(dataDir, false)
   if (dir) {
     housekeep(dir, Date.now())
-    clearRefusals(dir, name)
+    clearRefusals(dir, name, Date.now(), io)
   }
   let dequeued = 0
   for (const queued of dir ? queuedRequests(dir) : [])

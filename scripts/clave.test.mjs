@@ -18,7 +18,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { normalizeServerUrl, parseArgs, run } from './clave.mjs'
+import { normalizeServerUrl, parseArgs, run, withdraw } from './clave.mjs'
 
 // The `clave` command (PRDCT-5824) against fake servers: plain `node:http`
 // listeners that record every call and answer canned JSON, so what goes out
@@ -1504,6 +1504,41 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
     utimesSync(path.join(inbox, 'b.tmp'), old, old)
     await cli(['server', 'list', '--data-dir', data])
     expect(readdirSync(inbox).sort()).toEqual(['c.result.json', 'd.tmp'])
+  })
+
+  it('clears only the refusals of the name a command names, and none a command may still wait on', async () => {
+    writeConnections([{ ...saved('server-1', NAME, ADDRESS), credentialRef: 'sealed' }])
+    const twoHours = new Date(Date.now() - 2 * 3600_000)
+    const refusal = (name) => ({ v: 1, ok: false, op: 'add', name, error: 'Refused.' })
+    writeResult('a'.repeat(32), refusal(NAME), twoHours)
+    writeResult('b'.repeat(32), refusal('Other box'), twoHours)
+    // Fresh: a command for that name may still be polling for it.
+    writeResult('c'.repeat(32), refusal(NAME))
+    const rm = await cli(['server', 'rm', NAME, '--data-dir', data, '--json'])
+    expect(rm.json).toMatchObject({ ok: true, queued: true })
+    const listed = (await cli(['server', 'list', '--data-dir', data, '--json'])).json.refused
+    expect(listed.map((r) => [r.name, r.ageSeconds < 60])).toEqual([
+      ['Other box', false],
+      [NAME, true]
+    ])
+  })
+
+  it('withdraws nothing the app took first: no answer written, nothing counted', () => {
+    mkdirSync(inbox, { recursive: true, mode: 0o700 })
+    const id = 'd'.repeat(32)
+    const gone = { file: path.join(inbox, `${id}.request.json`), op: 'add', name: NAME }
+    expect(withdraw(inbox, gone, 'replaced')).toBe(false)
+    expect(existsSync(path.join(inbox, `${id}.result.json`))).toBe(false)
+    writeFileSync(gone.file, '{}', { mode: 0o600 })
+    expect(withdraw(inbox, gone, 'replaced')).toBe(true)
+    expect(JSON.parse(readFileSync(path.join(inbox, `${id}.result.json`), 'utf8'))).toEqual({
+      v: 1,
+      ok: false,
+      op: 'add',
+      name: NAME,
+      withdrawn: true,
+      error: 'replaced'
+    })
   })
 
   it('keeps an unread refusal a week, not an hour', async () => {
