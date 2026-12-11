@@ -66,21 +66,6 @@ export function connectionOfWorkspace(
   return named && 'account' in named ? { id: named.account.id } : named
 }
 
-/** The id of the account a workspace names, in a launch naming none
- *  (PRDCT-6183): Claude only, by the exact label, one account. Strict: a
- *  label that no longer resolves throws the refusal sentence, so the launch
- *  fails rather than starting on another account. */
-export function workspaceAccountId(
-  facts: AccountFacts,
-  provider: AccountProvider,
-  workspaceId: string | null | undefined
-): string | undefined {
-  const named = workspaceAccountOf(facts, provider, workspaceId)
-  if (named === undefined) return undefined
-  if ('refusal' in named) throw new Error(named.refusal)
-  return named.account.id
-}
-
 export const poolOf = (accounts: ServedPoolAccount[]): PoolAccount[] =>
   accounts.map((a) => ({ id: a.id, usable: a.usable, ...(a.fallback ? { fallback: true } : {}) }))
 
@@ -136,8 +121,9 @@ export function accountForLaunch(
 
 /** The renderer's `resolveAccountRef`: an id, a label, or "any" for the
  *  pool's pick; an unknown name errors with the names that exist. Nothing
- *  named in a workspace naming a Claude account starts on that one
- *  (PRDCT-6183); `any` asks for the pool's pick, and gets it. */
+ *  named, or `any`, in a workspace naming a Claude account starts on that
+ *  one (PRDCT-6183): `any` is not a pick. An id or a label named explicitly
+ *  still wins, whoever names it. */
 export function resolveAccountRef(
   facts: AccountFacts,
   provider: AccountProvider,
@@ -145,8 +131,7 @@ export function resolveAccountRef(
   model?: string,
   workspaceId?: string | null
 ): ServedPoolAccount {
-  if (!ref) return accountForLaunch(facts, provider, model, workspaceId)
-  if (ref === 'any') return accountForLaunch(facts, provider, model)
+  if (!ref || ref === 'any') return accountForLaunch(facts, provider, model, workspaceId)
   const accounts = facts.accounts(provider)
   const byId = accounts.find((a) => a.id === ref)
   if (byId) return byId

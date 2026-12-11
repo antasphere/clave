@@ -46,7 +46,14 @@ import { accountPoolsOf, launchOptions, poolsOf } from '../../shared/launch-opti
 import { firstPoolOf, isAccountPoolId } from '../../shared/connection'
 import { pickAccount } from '../../shared/account-pool'
 import { accountRefusal, openFormOf, resolveLaunch, type LaunchRequest } from '../routines/launch'
-import { poolOf, resolveAccountRef, spawnFieldsOf, usageOf } from './served-accounts'
+import {
+  poolOf,
+  resolveAccountRef,
+  spawnFieldsOf,
+  usageOf,
+  workspaceAccountOf
+} from './served-accounts'
+import { workspaceAccountStays } from '../../shared/workspace-types'
 import { modeOf as recordModeOf } from './served-core'
 import { providerConnectionLeft } from '../../shared/provider-connection-pick'
 import {
@@ -265,7 +272,7 @@ export const LAUNCH_OPTIONS_DESCRIPTION =
 export const LIST_DESCRIPTION =
   'List the tabs this server owns, including stopped records: each with its harness (mode), model, launch profile and, on a harness with a connection pool, its connection ({ id, label, exhausted }); nestedUnder names the tab it is shown under, parentId the tab "parent" reaches from it (the tab that opened it, else the tab it is nested under); style is the writing style a tab was opened with, absent for none. A tab with a reading carries projects ({ status, names: [{ name, share }] }), the projects Jev read it works on with their shares. limit is the limit its CLI reported and no turn has served since ({ scope, resetsAt }), null when none is open.'
 export const SWITCH_ACCOUNT_DESCRIPTION =
-  'Move a tab to another connection (a subscription or a key of its harness\'s pool) when the one it runs on is about to hit its limit, or when asked: the same tab, its agent restarted on the other connection with the conversation resumed. Tabs on a harness with a connection pool only. "mine" moves your own tab (your process restarts; finish what you are writing first). The connection is an id, an exact name, or "any" for whichever connection of the pool has headroom. This server switches at once when its switch mode is automatic (accountSwitchMode in its preferences.json, read when it starts; propose is the default, and a setting from the Mac\'s server pages is PRDCT-3318) and refuses when it is propose, since a server has no window to propose to. A pin set from the Mac window lives in that window and is not visible here: this tool cannot honour it (PRDCT-4508).'
+  'Move a tab to another connection (a subscription or a key of its harness\'s pool) when the one it runs on is about to hit its limit, or when asked: the same tab, its agent restarted on the other connection with the conversation resumed. Tabs on a harness with a connection pool only. "mine" moves your own tab (your process restarts; finish what you are writing first). The connection is an id, an exact name, or "any" for whichever connection of the pool has headroom. In a workspace that names a Claude account, "any" gets that account: it is not a pick. An account named explicitly (a label or an id) still wins, whoever names it. This server switches at once when its switch mode is automatic (accountSwitchMode in its preferences.json, read when it starts; propose is the default, and a setting from the Mac\'s server pages is PRDCT-3318) and refuses when it is propose, since a server has no window to propose to. A pin set from the Mac window lives in that window and is not visible here: this tool cannot honour it (PRDCT-4508).'
 export const OPEN_SESSION_DESCRIPTION = `Open a new tab on this server: an agent of one of its harnesses (${HARNESSES.map((h) => h.name).join(', ')}) or a plain terminal, in an absolute directory. ${CHAT_HARNESSES} open in Clave's CHAT VIEW (the conversation interface with message bubbles and a composer) or in the terminal: omit chat to open the way this server's launcher does (its interaction mode), chat: true forces a chat view, chat: false the terminal. Optionally a model, a connection (account), a launch profile, a name, a first prompt and a group; clave_launch_options lists what this machine can launch. With resume, the new tab continues a PAST conversation by its id. Returns the new sessionId; the tab is linked to its caller, so clave_list reports its parentId and clave_send_to_session and clave_read_session reach it.`
 export const SWITCH_PROPOSE_REFUSAL =
   'This server\'s switch mode is "propose", and a server has no window to propose to: move the tab from the Mac window, or set accountSwitchMode to "automatic" in the server\'s preferences.json, read when the server starts (a setting for it from the Mac\'s server pages is PRDCT-3318).'
@@ -929,7 +936,7 @@ function buildServer(
           .max(128)
           .optional()
           .describe(
-            `Connection the new tab runs on (a subscription or a key of its harness's pool): an id or its exact name ("default" is the machine login), or "any" for whichever connection of the pool has headroom for the model. Harnesses with a connection pool only (${POOLED_HARNESSES}). Omit to follow this server's settings: the selected connection, or the recommended one when enabled, moved along the pool when exhausted. On ${PI_NAME} and ${HARNESS_BY_ID.opencode.name}, a stored provider connection by its label or its id, or "any" for the first one with a key; omitted, they run on the login inside the harness. Unknown names error with the list. clave_list reports each tab's connection.`
+            `Connection the new tab runs on (a subscription or a key of its harness's pool): an id or its exact name ("default" is the machine login), or "any" for whichever connection of the pool has headroom for the model. In a workspace that names a Claude account, "any" gets that account: it is not a pick. An account named explicitly (a label or an id) still wins, whoever names it. Harnesses with a connection pool only (${POOLED_HARNESSES}). Omit to follow this server's settings: the selected connection, or the recommended one when enabled, moved along the pool when exhausted. On ${PI_NAME} and ${HARNESS_BY_ID.opencode.name}, a stored provider connection by its label or its id, or "any" for the first one with a key; omitted, they run on the login inside the harness. Unknown names error with the list. clave_list reports each tab's connection.`
           ),
         permissionMode: z
           .enum(SPAWN_PERMISSION_MODES)
@@ -1207,7 +1214,7 @@ function buildServer(
             .min(1)
             .max(128)
             .describe(
-              'Connection id, exact name, or "any" for the pool\'s next connection with headroom'
+              'Connection id, exact name, or "any" for the pool\'s next connection with headroom (in a workspace that names a Claude account, "any" gets that account: it is not a pick)'
             )
         }
       },
@@ -1225,8 +1232,29 @@ function buildServer(
           )
         const current =
           (pool === 'codex' ? record?.codexAccountId : record?.claudeProfileId) ?? 'default'
+        // `any` on a Claude tab of a workspace naming a Claude account is that
+        // account (PRDCT-6183): `any` is not a pick. Already on it, the tab
+        // stays and the answer says why; an account named explicitly moves it.
+        const workspaceId = record?.workspaceId || undefined
+        const named =
+          args.account === 'any' ? workspaceAccountOf(launch, pool, workspaceId) : undefined
+        if (named && 'refusal' in named) throw new Error(named.refusal)
         let target: { id: string; label: string }
-        if (args.account === 'any') {
+        if (named) {
+          target = named.account
+          if (target.id === current)
+            return text({
+              sessionId: id,
+              account: { id: target.id, label: target.label },
+              resumed: false,
+              switched: false,
+              proposed: false,
+              reason: workspaceAccountStays(
+                (workspaceId && launch.workspaceName?.(workspaceId)) || workspaceId || '',
+                target.label
+              )
+            })
+        } else if (args.account === 'any') {
           const accounts = launch.accounts(pool)
           const next = pickAccount({
             accounts: poolOf(accounts),

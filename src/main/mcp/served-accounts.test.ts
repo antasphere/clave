@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   accountForLaunch,
   resolveAccountRef,
-  workspaceAccountId,
+  workspaceAccountOf,
   type AccountFacts
 } from './served-accounts'
 import type { ServedPoolAccount } from './served-core'
@@ -93,7 +93,7 @@ describe("a workspace's Claude account, where nothing is picked", () => {
     ).toBe('default')
     expect(resolveAccountRef(named('Build login'), 'claude', undefined).id).toBe('default')
   })
-  it('an explicit account wins over it, and "any" is the pool\'s pick', () => {
+  it('an explicit account wins over it; "any" is not a pick and stays on it (PRDCT-6183, F4)', () => {
     expect(
       resolveAccountRef(named('Build login'), 'claude', 'Spare', undefined, 'ws-acme').id
     ).toBe('spare')
@@ -101,8 +101,16 @@ describe("a workspace's Claude account, where nothing is picked", () => {
       resolveAccountRef(named('Build login'), 'claude', 'default', undefined, 'ws-acme').id
     ).toBe('default')
     expect(resolveAccountRef(named('Build login'), 'claude', 'any', undefined, 'ws-acme').id).toBe(
+      'build'
+    )
+    // Out of such a workspace, `any` is the pool's pick as before.
+    expect(resolveAccountRef(named('Build login'), 'claude', 'any', undefined, 'ws-other').id).toBe(
       'default'
     )
+    // `any` in a workspace whose label no longer resolves is refused too.
+    expect(() =>
+      resolveAccountRef(named('Gone login'), 'claude', 'any', undefined, 'ws-acme')
+    ).toThrow('names the Claude account "Gone login"')
   })
   it('is Claude only: a Codex launch in that workspace keeps its own selection', () => {
     expect(
@@ -154,25 +162,26 @@ describe("a workspace's Claude account, where nothing is picked", () => {
     expect(
       accountForLaunch({ ...recommending, selectedAccountId: () => 'build' }, 'claude').id
     ).not.toBe('build')
-    // `any` asks for the pool's pick, and gets it, even in that workspace.
-    expect(resolveAccountRef(recommending, 'claude', 'any', undefined, 'ws-acme').id).not.toBe(
-      'build'
-    )
+    // `any` is not a pick: it stays on the workspace's account at its limit too.
+    expect(resolveAccountRef(recommending, 'claude', 'any', undefined, 'ws-acme').id).toBe('build')
     // An explicit ref still wins.
     expect(resolveAccountRef(recommending, 'claude', 'Spare', undefined, 'ws-acme').id).toBe(
       'spare'
     )
   })
-  it('workspaceAccountId answers the id, nothing, or the refusal', () => {
-    expect(workspaceAccountId(named('Build login'), 'claude', 'ws-acme')).toBe('build')
-    expect(workspaceAccountId(named(undefined), 'claude', 'ws-acme')).toBeUndefined()
-    expect(workspaceAccountId(named('Build login'), 'claude', null)).toBeUndefined()
-    expect(workspaceAccountId(named('Build login'), 'codex', 'ws-acme')).toBeUndefined()
-    expect(() => workspaceAccountId(named('Gone login'), 'claude', 'ws-acme')).toThrow(
-      'names the Claude account "Gone login"'
-    )
+  it('workspaceAccountOf answers the account, nothing, or the refusal', () => {
+    expect(workspaceAccountOf(named('Build login'), 'claude', 'ws-acme')).toMatchObject({
+      account: { id: 'build' }
+    })
+    expect(workspaceAccountOf(named(undefined), 'claude', 'ws-acme')).toBeUndefined()
+    expect(workspaceAccountOf(named('Build login'), 'claude', null)).toBeUndefined()
+    expect(workspaceAccountOf(named('Build login'), 'codex', 'ws-acme')).toBeUndefined()
+    expect(workspaceAccountOf(named('Gone login'), 'claude', 'ws-acme')).toEqual({
+      refusal:
+        'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    })
     expect(
-      workspaceAccountId(
+      workspaceAccountOf(
         { accounts: () => pool, selectedAccountId: () => undefined },
         'claude',
         'ws-acme'

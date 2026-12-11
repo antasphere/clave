@@ -337,12 +337,18 @@ const STATUSES = [
   { id: 'pi', installed: true, currentVersion: '0.9.2', lastCheckedAt: NOW - HOUR },
   { id: 'opencode', installed: true, currentVersion: '2.0.1', lastCheckedAt: NOW - HOUR }
 ] as AgentUpdateStatus[]
-function launchFake(state: LaunchState): ReturnType<typeof standaloneLaunchFacts> {
+function launchFake(
+  state: LaunchState,
+  /** The machine's workspaces naming a Claude account, by id (PRDCT-6183). */
+  workspaces: Readonly<Record<string, { name: string; claudeAccount: string }>> = {}
+): ReturnType<typeof standaloneLaunchFacts> {
   return standaloneLaunchFacts({
     facts: {
       preferences: () => LAUNCH_PREFS,
       accounts: (pool) => (pool === 'codex' ? CODEX_CONNECTIONS : CLAUDE_CONNECTIONS),
-      selectedAccountId: () => 'default'
+      selectedAccountId: () => 'default',
+      workspaceClaudeAccount: (id) => workspaces[id]?.claudeAccount,
+      workspaceName: (id) => workspaces[id]?.name
     },
     detection: {
       detect: async () => {
@@ -2403,6 +2409,57 @@ describe('standalone MCP: the launcher’s choices (PRDCT-4485)', () => {
     })
     expect(restarted).toEqual([
       ['caller', { claudeProfileId: 'work', claudeProfileLabel: 'Work' }, false]
+    ])
+  }, 15_000)
+
+  it('clave_switch_account: in a workspace naming a Claude account, "any" stays on it and an account named explicitly moves the tab (PRDCT-6183)', async () => {
+    const restarted: unknown[][] = []
+    const launchState: LaunchState = {
+      interactionMode: 'chat',
+      switchMode: 'automatic',
+      detectFails: null
+    }
+    const { client, sessions } = await sessionFixture({
+      records: [
+        { ...caller, workspaceId: 'ws-build', claudeProfileId: 'work' },
+        { ...caller, id: 'other', workspaceId: 'ws-build', claudeProfileId: 'default' }
+      ],
+      options: {
+        launch: launchFake(launchState, {
+          'ws-build': { name: 'Build', claudeAccount: 'Work' }
+        })
+      },
+      host: {
+        restart: async (...args) => {
+          restarted.push(args)
+          return { id: String(args[0]), alive: true, resumed: true } as never
+        }
+      }
+    })
+    expect(
+      payload(await call(client, 'clave_switch_account', { sessionId: 'mine', account: 'any' }))
+    ).toEqual({
+      sessionId: 'caller',
+      account: { id: 'work', label: 'Work' },
+      resumed: false,
+      switched: false,
+      proposed: false,
+      reason:
+        'The workspace "Build" names the Claude account "Work": "any" stays on it. Name another account to move this tab.'
+    })
+    expect(restarted).toHaveLength(0)
+    // A tab of the workspace on another account: "any" brings it back.
+    sessions.set('other', { ...sessions.get('caller')!, id: 'other' })
+    expect(
+      payload(await call(client, 'clave_switch_account', { sessionId: 'other', account: 'any' }))
+    ).toMatchObject({ account: { id: 'work' }, switched: true })
+    // An account named explicitly still wins.
+    expect(
+      payload(await call(client, 'clave_switch_account', { sessionId: 'mine', account: 'default' }))
+    ).toMatchObject({ account: { id: 'default' }, switched: true })
+    expect(restarted).toEqual([
+      ['other', { claudeProfileId: 'work', claudeProfileLabel: 'Work' }, false],
+      ['caller', { claudeProfileId: 'default', claudeProfileLabel: 'Romain' }, false]
     ])
   }, 15_000)
 

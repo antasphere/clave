@@ -134,8 +134,14 @@ describe('resolveLaunch', () => {
     expect(r.ok && r.account).toBe('Antasphere')
     const explicit = resolveLaunch(routine({ account: 'Default' }), named)
     expect(explicit.ok && explicit.spawn.claudeProfileId).toBe('default')
+    // `any` is not a pick: in such a workspace it stays on its account (F4).
     const pooled = resolveLaunch(routine({ account: 'any' }), named)
-    expect(pooled.ok && pooled.spawn.claudeProfileId).toBe('default')
+    expect(pooled.ok && pooled.spawn.claudeProfileId).toBe('acc-2')
+    const pooledElsewhere = resolveLaunch(
+      { ...routine({ account: 'any' }), workspaceId: 'other' },
+      named
+    )
+    expect(pooledElsewhere.ok && pooledElsewhere.spawn.claudeProfileId).toBe('default')
     // A routine of another workspace keeps the selection.
     const elsewhere = resolveLaunch({ ...routine({}), workspaceId: 'other' }, named)
     expect(elsewhere.ok && elsewhere.spawn.claudeProfileId).toBe('default')

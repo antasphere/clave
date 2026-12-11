@@ -46,8 +46,10 @@ import {
   poolOf,
   resolveAccountRef as resolveAccountRefFrom,
   spawnFieldsOf,
-  usageOf
+  usageOf,
+  workspaceAccountOf
 } from './served-accounts'
+import { workspaceAccountStays } from '../../shared/workspace-types'
 import {
   openStyleField,
   resolveProfileRef,
@@ -367,8 +369,31 @@ async function switchAccount(ctx: Ctx, _key: string, p: Payload): Promise<unknow
   const current =
     (provider === 'codex' ? record?.codexAccountId : record?.claudeProfileId) ?? 'default'
   const accountRef = str(p.account) ?? ''
+  const workspaceId =
+    record?.workspaceId ?? (ctx.win ? ctx.shell.workspaceOfWindow(ctx.win.id) : null)
+  // `any` on a Claude tab of a workspace naming a Claude account is that
+  // account (PRDCT-6183): `any` is not a pick. Already on it, the tab stays
+  // and the agent is told why; an account named explicitly still moves it.
+  const named =
+    accountRef === 'any' ? workspaceAccountOf(ctx.shell, provider, workspaceId) : undefined
+  if (named && 'refusal' in named) throw new Error(named.refusal)
   let target: { id: string; label: string }
-  if (accountRef === 'any') {
+  if (named) {
+    target = named.account
+    if (target.id === current) {
+      return {
+        sessionId: session.id,
+        account: { id: target.id, label: target.label },
+        resumed: false,
+        switched: false,
+        proposed: false,
+        reason: workspaceAccountStays(
+          (workspaceId && ctx.shell.workspaceName?.(workspaceId)) || workspaceId || '',
+          target.label
+        )
+      }
+    }
+  } else if (accountRef === 'any') {
     const accounts = ctx.shell.accounts(provider)
     const next = pickAccount({
       accounts: poolOf(accounts),
@@ -400,8 +425,6 @@ async function switchAccount(ctx: Ctx, _key: string, p: Payload): Promise<unknow
   if (own.pinned) {
     throw new Error('This tab is pinned to its account; the user can unpin it from the tab menu')
   }
-  const workspaceId =
-    record?.workspaceId ?? (ctx.win ? ctx.shell.workspaceOfWindow(ctx.win.id) : null)
   const mode = own.mode ?? ctx.shell.switchMode(workspaceId)
   // A proposal is something the person sees: the window's.
   if (mode === 'propose') return NOT_SERVED
@@ -843,6 +866,18 @@ function pinnedAccountFields(
   try {
     account = resolveAccountRef(ctx, provider, session.account, model, workspaceId)
   } catch {
+    // In a workspace naming a Claude account (PRDCT-6183), a saved label that
+    // is no account any more counts as nothing named: the workspace's
+    // account, or its refusal, never the Default.
+    if (workspaceAccountOf(ctx.shell, provider, workspaceId) !== undefined) {
+      try {
+        account = resolveAccountRef(ctx, provider, undefined, model, workspaceId)
+      } catch (error) {
+        ctx.shell.notify(groupName, error instanceof Error ? error.message : String(error))
+        throw error
+      }
+      return spawnFieldsOf(provider, account)
+    }
     const fallback = ctx.shell.accounts(provider).find((a) => a.id === 'default')
     account = fallback ?? { id: 'default', label: 'Default' }
     ctx.shell.notify(
