@@ -86,22 +86,33 @@ is a session's own field).
   `clave_open_session` on both MCP servers, a handover's successor, a pinned group
   opened through the tools, and a routine naming no `account`. `clave_launch_options`
   suggests that account when it knows the caller's workspace, so what it suggests is
-  what an open lands on. Claude only: Codex and the other harnesses are unchanged.
+  what an open lands on (or says, as the Claude harness's `connectionNote`, the
+  sentence such an open is refused with). Claude only: Codex and the other harnesses
+  are unchanged.
 - **What wins over it:** any explicit pick: the window's account picker, a remembered
   pick, a tool's `account` argument, a routine's `account`, a `.clave` session's
   `account`. `account: "any"` asks for the pool's pick and gets it. A Resume, or a tab
   restored from its record, keeps the account it had.
-- **Limits:** it takes the place of the machine-wide selected account and follows the
-  same rule: kept while it has headroom, the next account along when it is at its
-  limit, and the recommendation instead when "Use the recommended account" is on.
+- **Strict:** it is the account of every session and routine started in that
+  workspace with nothing picked, and no other. One project's work never runs on
+  another project's sign-in. So:
+  - **At its limit**, the session runs on it all the same and shows that account's own
+    limit message: no rotation to another account, and "Use the recommended account"
+    does not replace it. An account holding no sign-in is used too, and shows its own
+    sign-in message.
+  - **A label that no longer resolves** (the account renamed or removed, or its label
+    now on two accounts) refuses the start, never falling back to `Default` or to
+    another account, in one sentence naming the workspace and the label: "The
+    workspace "Client A" names the Claude account "Build login", which is no account
+    of this machine: add it (clave account add) or name another (clave workspace add
+    --account)." or "… which 2 accounts carry: rename one in Clave, then start again."
+    A window says it in its launch notice, an agent's open gets it as the tool's
+    error, a pinned group's notification says it for the session it held back, and a
+    routine's run fails with it (creating such a routine is refused with it too).
 - **Not the machine's single account:** a server whose only Claude account is the
   project's does not treat it as its own login. `Default` stays the machine's own
   login, and the workspace names the account. So adding a second account later never
   changes where a workspace's sessions run.
-- **The fallback:** a label that no longer resolves (the account renamed, removed, or
-  its label now on two accounts), or an account holding no sign-in, never fails a
-  launch: the launch goes on as it would without it, and the server logs one line
-  naming the workspace and why.
 
 A server released before the field drops it (its contract does not know it), and so
 does an older app writing the server's list back, as for the key; `clave workspace add

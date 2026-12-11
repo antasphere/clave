@@ -593,7 +593,7 @@ A profile `.clave` (the file a workspace is registered with, e.g. `.clave/worksp
 - **Top level only.** It is a hint for the registry, not a group field: a `key` inside a group means nothing. Clave keeps a top-level `key` when it saves the file, and never writes one itself.
 - **Refusals:** a file whose `key` is not a valid key is refused at the add; so is a different key given with the add (`--key` of `clave workspace add`, or the API's `key`). So is a profile file that cannot be read, whose top level is not an object, or whose `key` is not a string. A profile that is not strict JSON is read as carrying no key.
 - Put the same key in the profile on every machine that checks the tree out (commit it), and the copies find each other.
-- **Not the workspace's Claude account.** The Claude account a server's workspace runs its sessions on when none is picked is set on the registry with `clave workspace add <dir> --account <label>`, never in a `.clave` file: a top-level `account` means nothing there (a session's own `account` is unchanged).
+- **Not the workspace's Claude account.** The Claude account a server's workspace runs its sessions on when none is picked is set on the registry with `clave workspace add <dir> --account <label>`, never in a `.clave` file: a top-level `account` means nothing there (a session's own `account` is unchanged). That account is strict: a session naming no `account` runs on it even at its limit, and a label that no longer resolves refuses the session rather than falling back to Default.
 
 ## Routines: agent sessions Clave runs on a schedule
 
