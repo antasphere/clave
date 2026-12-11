@@ -1406,7 +1406,8 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       expect(result.code).toBe(1)
       expect(result.json).toEqual({
         ok: false,
-        error: `No server named "Nobody" in the Clave app (${data}).`
+        error: `No server named "Nobody" in the Clave app (${data}).`,
+        reason: 'not-found'
       })
       expect(requests()).toEqual([])
     })

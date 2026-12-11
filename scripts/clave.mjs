@@ -85,7 +85,8 @@ const DEFAULT_ACCOUNT_ID = 'default'
 /** A failure the command explains in one sentence and exits on. */
 export class Refusal extends Error {
   /** `reason`, for `clave server`: what a script tells apart without reading
-   *  the sentence (`refused`, `withdrawn`, `unanswered`, `no-app-data`). */
+   *  the sentence (`refused`, `withdrawn`, `unanswered`, `no-app-data`,
+   *  `not-found`). */
   constructor(message, code = 1, reason = undefined) {
     super(message)
     this.code = code
@@ -970,7 +971,8 @@ async function serverRm(args, io) {
       dequeued++
   const saved = savedServers(dataDir).some((s) => s.name === name)
   if (!saved) {
-    if (dequeued === 0) throw new Refusal(`No server named "${name}" in ${appOf(dataDir)}.`)
+    if (dequeued === 0)
+      throw new Refusal(`No server named "${name}" in ${appOf(dataDir)}.`, 1, 'not-found')
     return {
       app: { dataDir, running: appRunning(dir) },
       json: { queued: false, dequeued, server: { name } },
