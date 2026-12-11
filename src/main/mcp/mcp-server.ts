@@ -628,6 +628,8 @@ const servedShell: ServedShell<NonNullable<BrowserWindowLike>> = {
           return { ...connection, ...poolAccountOf(connection) }
         }),
   useRecommendedAccount: () => getPreference('useRecommendedAccount') === true,
+  // The Claude account a workspace names for its sessions (PRDCT-6183).
+  workspaceClaudeAccount: (workspaceId) => workspaceManager.claudeAccountOf(workspaceId),
   selectedAccountId: (provider) => {
     const raw = getPreference(
       provider === 'codex' ? 'selectedCodexAccountId' : 'selectedClaudeProfileId'

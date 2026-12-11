@@ -438,7 +438,7 @@ async function launchSessionNow(input: LaunchRequest): Promise<string | null> {
       : undefined
   ])
   const profile = isClaudeSession
-    ? accountForLaunch('claude', req.setup?.claudeProfileId, claudeModel)
+    ? accountForLaunch('claude', req.setup?.claudeProfileId, claudeModel, launchWorkspaceId)
     : null
   const codexAccount = modes.codexMode
     ? accountForLaunch('codex', req.setup?.codexAccountId, codexModel)

@@ -296,7 +296,15 @@ export function resolveLaunch(routine: LaunchRequest, facts: LaunchFacts): Resol
       // the account is judged for that one, never on the shared caps alone.
       const model =
         modes.model ?? facts.launchModel?.(pool, launchProfileId, routine.workspaceId ?? undefined)
-      const resolved = resolveAccountRef(facts, pool, p.account, model)
+      // Nothing named in a workspace naming a Claude account: that account
+      // (PRDCT-6183), in the selected one's place.
+      const resolved = resolveAccountRef(
+        facts,
+        pool,
+        p.account,
+        model,
+        routine.workspaceId ?? undefined
+      )
       accountFields = spawnFieldsOf(pool, resolved)
       account = resolved.label
     } catch (error) {

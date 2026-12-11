@@ -59,7 +59,8 @@ function resolvePinnedAccount(
   session: PinnedGroupSession,
   groupName: string,
   pinOtherProvider: boolean,
-  model: string | undefined
+  model: string | undefined,
+  workspaceId?: string | null
 ): {
   claudeProfileId?: string
   claudeProfileLabel?: string
@@ -80,7 +81,7 @@ function resolvePinnedAccount(
   const ref = useAccountPolicyStore.getState().useRecommendedAccount ? undefined : session.account
   let account: { id: string; label: string }
   try {
-    account = resolveAccountRef(provider, ref, model)
+    account = resolveAccountRef(provider, ref, model, workspaceId)
   } catch {
     account = provider === 'codex' ? getCodexAccount('default') : getClaudeProfile('default')
     void window.electronAPI?.showNotification?.({
@@ -1293,7 +1294,8 @@ async function spawnPinnedGroup(
         session,
         pg.name,
         !!pinOtherProvider,
-        session.codexMode ? launchModels.codex : launchModels.claude
+        session.codexMode ? launchModels.codex : launchModels.claude,
+        pg.workspaceId
       )
       const sessionInfo = await window.electronAPI.spawnSession(spawnCwd, {
         claudeMode: pinOtherProvider ? false : session.claudeMode,

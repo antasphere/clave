@@ -38,6 +38,9 @@ export interface FactsManagers {
   readonly providerConnections?: {
     forHarness(harnessId: string): readonly ProviderConnectionView[]
   }
+  /** The Claude account a workspace names (PRDCT-6183,
+   *  `workspaceManager.claudeAccountOf`); absent, no workspace names one. */
+  readonly workspaceClaudeAccount?: (workspaceId: string) => string | undefined
 }
 
 const summaryOf = (read: unknown): ServedPoolAccount['usage'] =>
@@ -94,6 +97,9 @@ export function launchFactsFromManagers(m: FactsManagers): LaunchFacts {
       )
       return typeof raw === 'string' && raw ? raw : undefined
     },
-    useRecommendedAccount: () => m.preference?.('useRecommendedAccount') === true
+    useRecommendedAccount: () => m.preference?.('useRecommendedAccount') === true,
+    ...(m.workspaceClaudeAccount
+      ? { workspaceClaudeAccount: (id: string) => m.workspaceClaudeAccount!(id) }
+      : {})
   }
 }

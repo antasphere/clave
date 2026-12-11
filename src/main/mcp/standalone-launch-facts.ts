@@ -48,6 +48,7 @@ import type { PiStartModel } from '../../shared/pi-start-model'
 import type { HarnessDetection } from '../agent-updates/standalone-detection'
 import { openProfileIdFor, type LaunchFacts } from '../routines/launch'
 import type { AccountProvider, AccountSwitchMode, ServedAccount } from './served-core'
+import { workspaceAccountId } from './served-accounts'
 import { antigravityLaunchModels } from '../../shared/antigravity'
 import { ANTIGRAVITY_LISTING_BUDGET_MS, withinBudget } from '../../shared/within-budget'
 import { writingStylesView } from '../writing-styles/source'
@@ -126,6 +127,9 @@ export function standaloneLaunchFacts(deps: StandaloneLaunchDeps): StandaloneLau
     selectedAccountId: (provider) => facts.selectedAccountId(provider),
     ...(facts.useRecommendedAccount
       ? { useRecommendedAccount: () => facts.useRecommendedAccount!() }
+      : {}),
+    ...(facts.workspaceClaudeAccount
+      ? { workspaceClaudeAccount: (id: string) => facts.workspaceClaudeAccount!(id) }
       : {}),
     preferences: () => facts.preferences(),
     ...(facts.launchModel ? { launchModel: facts.launchModel } : {}),
@@ -231,7 +235,8 @@ export function launchOptionsInput(
   statuses: ReadonlyArray<AgentUpdateStatus> | undefined,
   models: Partial<Record<HarnessId, readonly LaunchModel[] | 'unavailable'>>,
   piStarts?: ReadonlyMap<string, PiStartModel>,
-  harnessUsage?: Pick<HarnessUsageView, 'rows'> | null
+  harnessUsage?: Pick<HarnessUsageView, 'rows'> | null,
+  workspaceId?: string
 ): LaunchOptionsInput {
   return {
     // PRDCT-4551: what each connection's tabs used today.
@@ -263,8 +268,12 @@ export function launchOptionsInput(
     // (PRDCT-4496); an account pool its accounts.
     connections: (pool, harness) =>
       isAccountPoolId(pool) ? facts.accounts(pool) : (facts.providerPool?.(pool, harness) ?? []),
+    // The caller's workspace naming a Claude account (PRDCT-6183) suggests
+    // that one, as an open naming none lands on it.
     selectedConnectionId: (pool) =>
-      isAccountPoolId(pool) ? facts.selectedAccountId(pool) : undefined,
+      isAccountPoolId(pool)
+        ? (workspaceAccountId(facts, pool, workspaceId) ?? facts.selectedAccountId(pool))
+        : undefined,
     preferRecommended: facts.useRecommendedAccount?.() ?? false,
     launchModel: (pool, profileId) =>
       isAccountPoolId(pool as ConnectionPoolId)

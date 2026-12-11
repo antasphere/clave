@@ -708,7 +708,14 @@ function buildServer(
         // PRDCT-4551: what each connection's tabs used today.
         const harnessUsage = await launch.harnessUsage?.().catch(() => null)
         const answer = launchOptions(
-          launchOptionsInput(launch, statuses, models, piStarts, harnessUsage)
+          launchOptionsInput(
+            launch,
+            statuses,
+            models,
+            piStarts,
+            harnessUsage,
+            callerWorkspace(sessionId)
+          )
         )
         return text(warnings.length > 0 ? { ...answer, warnings } : answer)
       }

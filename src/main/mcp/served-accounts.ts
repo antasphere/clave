@@ -4,7 +4,9 @@
  * don't fork"): a named account is honoured by id or by label; `any` or
  * nothing follows the launch setting (the recommendation, or the selected
  * account while it has headroom, else the next one along); an unknown name
- * errors with the names that exist. Over the facts a process can state
+ * errors with the names that exist. Nothing named in a workspace that names
+ * a Claude account (PRDCT-6183) starts on that account in the selection's
+ * place. Over the facts a process can state
  * (`AccountFacts`): the shell's MCP facts object in Electron main, the
  * standalone entry's settings source otherwise.
  */
@@ -12,6 +14,7 @@ import type { AccountOverride } from '@clave/contract/sessions'
 import type { PoolAccount } from '../../shared/account-pool'
 import { suggestedConnection } from '../../shared/launch-options'
 import { usageSummaryForModel } from '../../shared/usage-summary'
+import { matchWorkspaceAccount } from '../../shared/workspace-types'
 import type { AccountProvider, ServedPoolAccount } from './served-core'
 
 export interface AccountFacts {
@@ -21,6 +24,30 @@ export interface AccountFacts {
   selectedAccountId(provider: AccountProvider): string | undefined
   /** Opt in to the menu recommendation for implicit new-session accounts. */
   useRecommendedAccount?(): boolean
+  /** The label of the Claude account a workspace names for its sessions
+   *  (PRDCT-6183, the workspace manager's `claudeAccountOf`), undefined when
+   *  it names none; absent in a process with no workspace registry. */
+  workspaceClaudeAccount?(workspaceId: string): string | undefined
+}
+
+/** The id of the account a workspace names, in a launch naming none
+ *  (PRDCT-6183): Claude only, by the exact label, one account. A label
+ *  that no longer resolves (renamed, removed, now on two accounts) is never
+ *  a failed launch: it goes on as before, and the process says why. */
+export function workspaceAccountId(
+  facts: AccountFacts,
+  provider: AccountProvider,
+  workspaceId: string | null | undefined
+): string | undefined {
+  if (provider !== 'claude' || !workspaceId) return undefined
+  const label = facts.workspaceClaudeAccount?.(workspaceId)
+  if (label === undefined) return undefined
+  const match = matchWorkspaceAccount(facts.accounts('claude'), label)
+  if (match.ok) return match.account.id
+  console.warn(
+    `[accounts] The workspace ${workspaceId} names the Claude account "${label}", ${match.why === 'none' ? 'which is no account here' : `which ${match.count} accounts carry`}: the launch takes the usual pick.`
+  )
+  return undefined
 }
 
 export const poolOf = (accounts: ServedPoolAccount[]): PoolAccount[] =>
@@ -41,11 +68,14 @@ export const usageOf = (
 /** The renderer's `accountForLaunch`: a named account is honoured; with none
  *  named, follow the launch setting: the recommendation, or the selected
  *  one while it has headroom, else the next along. `model` is the model
- *  the launch will run: a Claude account is judged for that model's caps. */
+ *  the launch will run: a Claude account is judged for that model's caps.
+ *  With a `workspaceId` naming a Claude account (PRDCT-6183), that account
+ *  takes the selected one's place, under the same rotation. */
 export function accountForLaunch(
   facts: AccountFacts,
   provider: AccountProvider,
-  model?: string
+  model?: string,
+  workspaceId?: string | null
 ): ServedPoolAccount {
   const accounts = facts.accounts(provider)
   // The rule lives once, in the shared module clave_launch_options answers
@@ -57,7 +87,7 @@ export function accountForLaunch(
   // or profile is judged on what it names here, and may land elsewhere.
   const id = suggestedConnection(
     accounts,
-    facts.selectedAccountId(provider),
+    workspaceAccountId(facts, provider, workspaceId) ?? facts.selectedAccountId(provider),
     facts.useRecommendedAccount?.() ?? false,
     model
   )
@@ -65,14 +95,18 @@ export function accountForLaunch(
 }
 
 /** The renderer's `resolveAccountRef`: an id, a label, or "any" for the
- *  pool's pick; an unknown name errors with the names that exist. */
+ *  pool's pick; an unknown name errors with the names that exist. Nothing
+ *  named in a workspace naming a Claude account starts on that one
+ *  (PRDCT-6183); `any` asks for the pool's pick, and gets it. */
 export function resolveAccountRef(
   facts: AccountFacts,
   provider: AccountProvider,
   ref: string | undefined,
-  model?: string
+  model?: string,
+  workspaceId?: string | null
 ): ServedPoolAccount {
-  if (!ref || ref === 'any') return accountForLaunch(facts, provider, model)
+  if (!ref) return accountForLaunch(facts, provider, model, workspaceId)
+  if (ref === 'any') return accountForLaunch(facts, provider, model)
   const accounts = facts.accounts(provider)
   const byId = accounts.find((a) => a.id === ref)
   if (byId) return byId

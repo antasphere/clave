@@ -342,8 +342,9 @@ const resolveAccountRef = (
   ctx: Ctx,
   provider: AccountProvider,
   ref: string | undefined,
-  model?: string
-): ServedPoolAccount => resolveAccountRefFrom(ctx.shell, provider, ref, model)
+  model?: string,
+  workspaceId?: string | null
+): ServedPoolAccount => resolveAccountRefFrom(ctx.shell, provider, ref, model, workspaceId)
 
 const providerOf = (ctx: Ctx, session: Session): AccountProvider | null => {
   const mode = modeOfSession(ctx, session)
@@ -583,7 +584,7 @@ async function openSession(ctx: Ctx, key: string, payload: Payload): Promise<unk
       ? ctx.shell.launchModel?.(pooled, launchProfileId, workspaceId)
       : undefined)
   const accountFields = pooled
-    ? spawnFieldsOf(pooled, resolveAccountRef(ctx, pooled, accountRef, judgedModel))
+    ? spawnFieldsOf(pooled, resolveAccountRef(ctx, pooled, accountRef, judgedModel, workspaceId))
     : {}
   // The writing style, passed untouched: the spawn resolves it (PRDCT-5166).
   const styleField = openStyleField(mode, str(p.style))
@@ -828,7 +829,7 @@ function pinnedAccountFields(
     : ctx.shell.launchModel?.(provider, undefined, workspaceId)
   let account: { id: string; label: string }
   try {
-    account = resolveAccountRef(ctx, provider, session.account, model)
+    account = resolveAccountRef(ctx, provider, session.account, model, workspaceId)
   } catch {
     const fallback = ctx.shell.accounts(provider).find((a) => a.id === 'default')
     account = fallback ?? { id: 'default', label: 'Default' }
