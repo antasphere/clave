@@ -101,7 +101,9 @@ is a session's own field).
   such a workspace it gets the workspace's account (a routine's, an agent's open, and
   `clave_switch_account`, on a server's tab too, where a tab already on it stays and the
   answer's `reason` says why). A Resume, or a tab restored from its record, keeps the
-  account it had.
+  account it had. A tab cloned, resumed or restored keeps its source's account, so a tab
+  that predates the workspace's account (on `Default`, say) stays there until a person
+  moves it from the tab's menu.
 - **With "Use the recommended account":** with it on, a `.clave` label is not read, and
   such a session runs on the workspace's account; with it off, a label named explicitly
   wins (a person's pick, an agent's label, a `.clave` label).
