@@ -67,3 +67,38 @@ describe('the provider half of a launch source', () => {
     expect(serverLaunchSource('s1', 'Box', SETTINGS).usageLine('c1')).toBeNull()
   })
 })
+
+describe("this Mac's connections in a workspace naming a Claude account (PRDCT-6183)", () => {
+  it("suggest the workspace's account, where a plain launch lands", async () => {
+    const { useClaudeProfileStore } = await import('../store/claude-profile-store')
+    const { useWorkspaceStore } = await import('../store/workspace-store')
+    const profiles = useClaudeProfileStore.getState().profiles
+    useClaudeProfileStore.setState({
+      profiles: [...profiles, { ...profiles[0], id: 'build', label: 'Build login', hasToken: true }]
+    })
+    useWorkspaceStore.setState({
+      workspaces: [
+        {
+          id: 'acme',
+          name: 'acme',
+          rootDir: '/work/acme',
+          profileFile: null,
+          createdAt: 1,
+          claudeAccount: 'Build login'
+        }
+      ]
+    })
+    try {
+      const suggested = (workspaceId: string | null): string[] =>
+        localLaunchSource(workspaceId)
+          .connections('claude', undefined)
+          .filter((c) => c.suggested)
+          .map((c) => c.id)
+      expect(suggested('acme')).toEqual(['build'])
+      expect(suggested(null)).toEqual(['default'])
+    } finally {
+      useWorkspaceStore.setState({ workspaces: [] })
+      useClaudeProfileStore.setState({ profiles })
+    }
+  })
+})

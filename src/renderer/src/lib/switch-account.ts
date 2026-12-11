@@ -316,7 +316,8 @@ export interface ModelConnection {
 export function connectionsForModel(
   provider: AccountProvider,
   model: string | undefined,
-  owner: string = LOCAL_SERVER_ID
+  owner: string = LOCAL_SERVER_ID,
+  workspaceId?: string | null
 ): ModelConnection[] {
   const view = ownerAccountView(owner, provider)
   const pool = poolOf(view)
@@ -324,7 +325,19 @@ export function connectionsForModel(
   const open = (a: PoolAccount): boolean =>
     a.usable && (a.fallback === true || !isExhausted(usage[a.id]))
   let suggestedId: string | undefined
-  if (owner === LOCAL_SERVER_ID) {
+  // A workspace of this Mac naming a Claude account (PRDCT-6183): a launch
+  // naming none lands on that account, at its limit too, so it is the one
+  // suggested; a label that no longer resolves suggests none (the launch is
+  // refused, its notice says why).
+  const held =
+    owner === LOCAL_SERVER_ID && provider === 'claude' && workspaceNamesClaudeAccount(workspaceId)
+  if (held) {
+    try {
+      suggestedId = workspaceClaudeAccountId(workspaceId)
+    } catch {
+      suggestedId = undefined
+    }
+  } else if (owner === LOCAL_SERVER_ID) {
     const pick =
       provider === 'codex'
         ? accountForLaunch('codex', undefined, model)

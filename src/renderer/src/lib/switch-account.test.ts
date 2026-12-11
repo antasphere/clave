@@ -13,7 +13,7 @@ import {
 import { useCodexAccountStore } from '../store/codex-account-store'
 import { useClaudeProfileStore } from '../store/claude-profile-store'
 import { useWorkspaceStore } from '../store/workspace-store'
-import { resourceKey } from '@clave/contract/fleet'
+import { LOCAL_SERVER_ID, resourceKey } from '@clave/contract/fleet'
 import {
   sessionAccountExhausted,
   sessionAccountUsage,
@@ -277,6 +277,20 @@ describe("the window's launch in a workspace naming a Claude account", () => {
       { ...spare, label: 'Spare login' }
     ])
     expect(accountForLaunch('claude', 'build', undefined, 'acme').id).toBe('build')
+  })
+  it("the launcher suggests the workspace's account, at its limit too; none when its label is gone; elsewhere as before", () => {
+    setUp('Build login')
+    useClaudeAccountsUsage.setState({ byAccount: { build: summary } })
+    const suggested = (workspaceId?: string): string[] =>
+      connectionsForModel('claude', 'claude-fable-5', LOCAL_SERVER_ID, workspaceId)
+        .filter((c) => c.suggested)
+        .map((c) => c.id)
+    // Its Fable week spent, "Build login" is still where a plain launch goes.
+    expect(suggested('acme')).toEqual(['build'])
+    expect(suggested('bare')).toEqual(suggested())
+    expect(suggested('bare')).not.toContain('build')
+    setUp('Gone login')
+    expect(suggested('acme')).toEqual([])
   })
   it("a pin saved with no account follows the workspace's account when it changes", () => {
     setUp('Build login')
