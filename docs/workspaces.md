@@ -94,6 +94,10 @@ is a session's own field).
 - **Limits:** it takes the place of the machine-wide selected account and follows the
   same rule: kept while it has headroom, the next account along when it is at its
   limit, and the recommendation instead when "Use the recommended account" is on.
+- **Not the machine's single account:** a server whose only Claude account is the
+  project's does not treat it as its own login. `Default` stays the machine's own
+  login, and the workspace names the account. So adding a second account later never
+  changes where a workspace's sessions run.
 - **The fallback:** a label that no longer resolves (the account renamed, removed, or
   its label now on two accounts), or an account holding no sign-in, never fails a
   launch: the launch goes on as it would without it, and the server logs one line
@@ -102,7 +106,8 @@ is a session's own field).
 A server released before the field drops it (its contract does not know it), and so
 does an older app writing the server's list back, as for the key; `clave workspace add
 --account` refuses such a server as too old rather than reporting an account it did not
-keep.
+keep. That server has still registered the folder, with no account: a script treats
+the exit 1 as a failure, and updates the server before it runs the command again.
 
 ## Pairing on a key
 
