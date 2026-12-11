@@ -1,13 +1,12 @@
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
-import { workspaceClaudeAccountId, workspaceNamesClaudeAccount } from './workspace-account'
+import {
+  serverWorkspaceAccount,
+  serverWorkspaceNamesClaudeAccount,
+  workspaceClaudeAccountId,
+  workspaceNamesClaudeAccount
+} from './workspace-account'
 import { ownerOf } from './fleet-identity'
 import { serverSettingsReady } from '../store/server-settings-state'
-import { getWorkspaceById, workspaceServer } from '../store/workspace-store'
-import {
-  isClaudeAccountLabel,
-  matchWorkspaceAccount,
-  workspaceAccountRefusal
-} from '../../../shared/workspace-types'
 import { useAccountPolicyStore } from '../store/account-policy-store'
 import { useSessionStore, type Session } from '../store/session-store'
 import {
@@ -205,23 +204,6 @@ export function resolveAccountRef(
   throw new Error(`Unknown Claude account "${ref}". Available: ${names}`)
 }
 
-/** The account a server's workspace names (PRDCT-6183), matched in that
- *  server's own accounts by the exact label, one account; undefined when the
- *  workspace is not a server's or names none. A label that no longer
- *  resolves there throws the workspace's refusal sentence. */
-function serverWorkspaceAccount<A extends { id: string; label: string }>(
-  workspaceId: string | null | undefined,
-  accounts: readonly A[]
-): A | undefined {
-  if (!workspaceId || workspaceServer(workspaceId) === null) return undefined
-  const workspace = getWorkspaceById(workspaceId)
-  const label = workspace?.claudeAccount
-  if (!isClaudeAccountLabel(label)) return undefined
-  const match = matchWorkspaceAccount(accounts, label)
-  if (match.ok) return match.account
-  throw new Error(workspaceAccountRefusal(workspace?.name ?? workspaceId, label, match))
-}
-
 /** An account an agent names for a session's move: an id, a label, or "any"
  *  for the pool's next account, all in the tab's OWNER's list (a server tab
  *  moves among that server's accounts). Throws with the names that exist. */
@@ -331,9 +313,22 @@ export function connectionsForModel(
   // refused, its notice says why).
   const held =
     owner === LOCAL_SERVER_ID && provider === 'claude' && workspaceNamesClaudeAccount(workspaceId)
+  // The same on a server (the project machine's case): a workspace of THAT
+  // server naming a Claude account suggests that server's account of the
+  // label, matched in its own list, at its limit too; none when it is gone.
+  const heldOnServer =
+    owner !== LOCAL_SERVER_ID &&
+    provider === 'claude' &&
+    serverWorkspaceNamesClaudeAccount(workspaceId, owner)
   if (held) {
     try {
       suggestedId = workspaceClaudeAccountId(workspaceId)
+    } catch {
+      suggestedId = undefined
+    }
+  } else if (heldOnServer) {
+    try {
+      suggestedId = serverWorkspaceAccount(workspaceId, view.accounts)?.id
     } catch {
       suggestedId = undefined
     }

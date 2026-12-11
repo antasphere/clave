@@ -34,3 +34,43 @@ export function workspaceNamesClaudeAccount(workspaceId: string | null | undefin
     return true
   }
 }
+
+/** The account a server's workspace names (PRDCT-6183), matched in that
+ *  server's own accounts by the exact label, one account; undefined when the
+ *  workspace is not a server's or names none. A label that no longer
+ *  resolves there throws the workspace's refusal sentence. */
+export function serverWorkspaceAccount<A extends { id: string; label: string }>(
+  workspaceId: string | null | undefined,
+  accounts: readonly A[]
+): A | undefined {
+  if (!workspaceId || workspaceServer(workspaceId) === null) return undefined
+  const workspace = getWorkspaceById(workspaceId)
+  const label = workspace?.claudeAccount
+  if (!isClaudeAccountLabel(label)) return undefined
+  const match = matchWorkspaceAccount(accounts, label)
+  if (match.ok) return match.account
+  throw new Error(workspaceAccountRefusal(workspace?.name ?? workspaceId, label, match))
+}
+
+/** Whether a workspace of a server (of `owner`, when given) names a Claude
+ *  account (PRDCT-6183): its label is set, whether or not it resolves in that
+ *  server's list, so no list of the server is needed to say so. */
+export function serverWorkspaceNamesClaudeAccount(
+  workspaceId: string | null | undefined,
+  owner?: string
+): boolean {
+  if (!workspaceId) return false
+  const server = workspaceServer(workspaceId)
+  if (server === null || (owner !== undefined && server !== owner)) return false
+  return isClaudeAccountLabel(getWorkspaceById(workspaceId)?.claudeAccount)
+}
+
+/** Whether a workspace names a Claude account, this Mac's or a server's: what
+ *  the launch memory reads (`getLastAgentSetup`), so a remembered account is
+ *  never replayed over it. `workspaceNamesClaudeAccount` stays this Mac's
+ *  alone for its other readers (the policy hold, the pinned groups, triage). */
+export function workspaceNamesClaudeAccountAnywhere(
+  workspaceId: string | null | undefined
+): boolean {
+  return workspaceNamesClaudeAccount(workspaceId) || serverWorkspaceNamesClaudeAccount(workspaceId)
+}

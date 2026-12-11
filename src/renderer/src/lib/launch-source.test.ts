@@ -3,7 +3,7 @@
  * connection until lane B's store lands (PRDCT-4426), and the catalogue and
  * usage lines read from the machine's own entry of the models-catalog store.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The module reaches the stores, which read the browser's storage at import.
 vi.hoisted(() => {
@@ -17,7 +17,7 @@ vi.hoisted(() => {
   })
 })
 
-import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
+import { LOCAL_SERVER_ID, resourceKey } from '@clave/contract/fleet'
 import type { ModelsCatalogView } from '@clave/contract/settings/models-catalog-view'
 import { localLaunchSource, serverLaunchSource } from './launch-source'
 import {
@@ -25,7 +25,7 @@ import {
   ensureUsageLine,
   resetModelsCatalogStores
 } from '../store/models-catalog-store'
-import type { ServerSettings } from '../store/server-settings-store'
+import { useServerSettingsStore, type ServerSettings } from '../store/server-settings-store'
 
 const VIEW: ModelsCatalogView = { fetchedAt: 1, stale: false, providers: [] }
 const SETTINGS = {
@@ -100,5 +100,91 @@ describe("this Mac's connections in a workspace naming a Claude account (PRDCT-6
       useWorkspaceStore.setState({ workspaces: [] })
       useClaudeProfileStore.setState({ profiles })
     }
+  })
+})
+
+describe("a server's connections in a workspace of that server naming a Claude account (PRDCT-6183)", () => {
+  const remote = (id: string): string => resourceKey('workspace', 'srv', id)
+  const account = (id: string, label: string): ServerSettings['claude'][number] =>
+    ({
+      id,
+      label,
+      hasToken: true,
+      tokenSetAt: null,
+      tokenExpiresAt: null,
+      tokenInvalid: false
+    }) as ServerSettings['claude'][number]
+  const spent = {
+    status: 'ready',
+    error: null,
+    windows: [],
+    tightest: {
+      key: 'all',
+      label: 'Overall',
+      kind: 'weekly_all',
+      scope: null,
+      usedPercentage: 100,
+      severity: 'critical',
+      resetsAt: null
+    }
+  }
+  const settings = {
+    ...SETTINGS,
+    claude: [
+      { ...account('default', 'Default'), hasToken: false },
+      account('srv-build', 'Build login'),
+      account('srv-other', 'Other login')
+    ],
+    listed: { claude: true, codex: true },
+    // "Build login" is spent: the server pool's own pick is another.
+    usage: { claude: { 'srv-build': { ...spent, windows: [spent.tightest] } }, codex: {} }
+  } as unknown as ServerSettings
+  const suggested = (workspaceId: string | null): string[] =>
+    serverLaunchSource('srv', 'Box', settings, workspaceId)
+      .connections('claude', undefined)
+      .filter((c) => c.suggested)
+      .map((c) => c.id)
+  afterEach(async () => {
+    const { useWorkspaceStore } = await import('../store/workspace-store')
+    useWorkspaceStore.setState({ workspaces: [], serverWorkspaces: {} })
+    useServerSettingsStore.setState({ byServer: {} })
+  })
+  const setUp = async (): Promise<void> => {
+    const { useWorkspaceStore } = await import('../store/workspace-store')
+    useServerSettingsStore.setState({ byServer: { srv: settings } })
+    const ws = (id: string, claudeAccount?: string): Record<string, unknown> => ({
+      id: remote(id),
+      name: id,
+      rootDir: `/work/${id}`,
+      profileFile: null,
+      createdAt: 1,
+      ...(claudeAccount !== undefined && { claudeAccount })
+    })
+    useWorkspaceStore.setState({
+      serverWorkspaces: {
+        srv: [ws('acme', 'Build login'), ws('gone', 'Gone login'), ws('bare')] as never
+      }
+    })
+  }
+
+  it("suggest that server's account of the label, at its limit too; none when it is gone", async () => {
+    await setUp()
+    expect(suggested(remote('acme'))).toEqual(['srv-build'])
+    expect(suggested(remote('gone'))).toEqual([])
+  })
+
+  it("suggest the server pool's pick, as before, in a server workspace naming none", async () => {
+    await setUp()
+    const pick = suggested(null)
+    expect(pick).not.toContain('srv-build')
+    expect(suggested(remote('bare'))).toEqual(pick)
+    // Another server's menu, the workspace being this server's: its own pick.
+    useServerSettingsStore.setState({ byServer: { srv: settings, other: settings } })
+    const elsewhere = (workspaceId: string | null): string[] =>
+      serverLaunchSource('other', 'Other box', settings, workspaceId)
+        .connections('claude', undefined)
+        .filter((c) => c.suggested)
+        .map((c) => c.id)
+    expect(elsewhere(remote('acme'))).toEqual(elsewhere(null))
   })
 })

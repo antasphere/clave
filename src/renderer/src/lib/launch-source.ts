@@ -166,7 +166,10 @@ export function localLaunchSource(workspaceId: string | null): LaunchSource {
 export function serverLaunchSource(
   serverId: string,
   name: string,
-  settings: ServerSettings
+  settings: ServerSettings,
+  /** The workspace the launch is for: one of this server naming a Claude
+   *  account is what its connections suggest (PRDCT-6183). */
+  workspaceId: string | null = null
 ): LaunchSource {
   const preferences = settings.profiles ?? DEFAULT_LAUNCH_PROFILE_PREFERENCES
   const accounts = (family: PooledFamily): LaunchAccount[] =>
@@ -186,7 +189,7 @@ export function serverLaunchSource(
     selectedAccountId: (family) => accounts(family)[0]?.id ?? null,
     chatProfileId: (family) =>
       chatDefaultFor(preferences, family, null) ?? CHAT_PROFILE_IDS[family],
-    connections: (family, model) => connectionsForModel(family, model, serverId),
+    connections: (family, model) => connectionsForModel(family, model, serverId, workspaceId),
     providerConnections: (harness) => machineProviderConnections(serverId, harness),
     catalog: () => catalogOf(serverId),
     usageLine: (connectionId) => usageLineTextFor(serverId, connectionId),

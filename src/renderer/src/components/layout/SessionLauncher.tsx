@@ -304,7 +304,12 @@ export function SessionLauncher({ onRemoteLaunch }: SessionLauncherProps): React
   const sourceFor = (serverId: string): LaunchSource =>
     serverId === LOCAL_SERVER_ID
       ? localLaunchSource(activeWorkspaceId)
-      : serverLaunchSource(serverId, serverName(serverId), serverSettingsFor(serverId))
+      : serverLaunchSource(
+          serverId,
+          serverName(serverId),
+          serverSettingsFor(serverId),
+          activeWorkspaceId
+        )
   const serverSettingsFor = (serverId: string): Parameters<typeof serverLaunchSource>[2] =>
     serverSettings[serverId] ?? {
       status: 'idle',

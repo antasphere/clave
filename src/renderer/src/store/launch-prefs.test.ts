@@ -11,6 +11,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
+import { resourceKey } from '@clave/contract/fleet'
 import {
   agentAcceptsPrompt,
   agentSetupToModes,
@@ -219,6 +220,35 @@ describe('getLastAgentSetup and the recommended account', () => {
     } finally {
       useWorkspaceStore.setState({ workspaces: [] })
       useClaudeProfileStore.setState({ profiles })
+    }
+  })
+
+  it("drops the remembered Claude account in a server's workspace naming one, and keeps it in one naming none (PRDCT-6183)", () => {
+    const remote = (id: string): string => resourceKey('workspace', 'srv', id)
+    const workspace = (id: string, claudeAccount?: string): Record<string, unknown> => ({
+      id: remote(id),
+      name: id,
+      rootDir: `/work/${id}`,
+      profileFile: null,
+      createdAt: 1,
+      ...(claudeAccount !== undefined && { claudeAccount })
+    })
+    // No list of the server's accounts is read: the label set is enough.
+    useWorkspaceStore.setState({
+      serverWorkspaces: {
+        srv: [workspace('acme', 'Build login'), workspace('bare')] as never
+      }
+    })
+    const onServer = { kind: 'claude' as const, dangerousMode: false, claudeProfileId: 'srv-other' }
+    useLaunchPrefsStore.setState({
+      byWorkspace: { [remote('acme')]: onServer, [remote('bare')]: onServer }
+    })
+    useAccountPolicyStore.setState({ useRecommendedAccount: false })
+    try {
+      expect(getLastAgentSetup(remote('acme'))).toEqual({ kind: 'claude', dangerousMode: false })
+      expect(getLastAgentSetup(remote('bare'))).toEqual(onServer)
+    } finally {
+      useWorkspaceStore.setState({ serverWorkspaces: {} })
     }
   })
 
