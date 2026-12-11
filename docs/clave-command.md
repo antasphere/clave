@@ -69,20 +69,23 @@ clave server list
 clave server rm "Build box"
 ```
 
+**On a Mac or Linux.** On Windows the three commands refuse (`clave server is not served on Windows yet: add the server in the Clave app, Settings → Servers.`, exit 1): add the server by hand there.
+
 **Which app.** `--data-dir <dir>` names the app's data folder; without it, the app's default one: `~/Library/Application Support/Clave` on a Mac, `$XDG_CONFIG_HOME/Clave` (or `~/.config/Clave`) elsewhere. The stable app and a beta share that folder, so there is one. `CLAVE_DATA_DIR` is ignored here: on a server install it names the daemon's folder, not an app's. A folder that does not exist is refused (`No Clave app data at <dir>: open the Clave app once on this computer, or name its data folder with --data-dir.`). These commands never call a server: every answer names the app's folder instead.
 
 **What is checked before anything is written**, the rules of the app's own settings: the name is trimmed, 1 to 120 characters, with no control character; the address is `http` or `https` with a host and nothing else (no credentials, no path, no query, no fragment), a bare `host:port` taking `http://`, and the origin is what is saved; the token is read from stdin, trimmed, refused empty, at most 8192 characters with no control character.
 
-**The inbox.** The app seals each token with the computer's own encryption, which only the app can use, so the command never saves anything itself: it writes a request into `<app data>/server-inbox/` (a folder only you can read, created `0700`; a link or a folder of another user is refused), each request a file of its own, readable by you only (`0600`), written whole. The app takes every request in the folder, deletes the file at once, before saving, saves the server through its own settings and writes a result without the token.
+**The inbox.** The app seals each token with the computer's own encryption, which only the app can use, so the command never saves anything itself: it writes a request into `<app data>/server-inbox/` (a folder only you can read, created `0700`; a link or a folder of another user is refused), each request a file of its own, readable by you only (`0600`), written whole. The app takes the requests one at a time, oldest first: it deletes the file, before saving, saves the server through its own settings and writes a result without the token, then takes the next one. Requests the app has not taken yet stay on disk, so they are not lost if the app quits in the middle.
 
 - **The app is running** (`server-inbox/app.json` names a live process): it takes the request at once, the command waits for its answer (up to 20 seconds) and reports it. The window shows the new server without a restart.
-- **The app is closed**, or it did not answer in time: the command exits 0 and says the request is queued: `Queued for the Clave app (<dataDir>): it adds <name> when it next starts. Until then the token waits in <file>, readable by you only.` The token stays on disk, in the app's data folder, until the app starts.
+- **The app is closed**, or it has not taken the request after 20 seconds: the command exits 0 and says the request is queued: `Queued for the Clave app (<dataDir>): it adds <name> when it next starts. Until then the token waits in <file>, readable by you only.` The token stays on disk, in the app's data folder, until the app starts.
+- **The app took the request but has not answered after 20 seconds** (its first save can wait on the computer's keychain prompt): the command waits up to two minutes more. If no answer comes, it exits 1 (`The Clave app (<dataDir>) took the request for <name> but did not answer: run clave server list to see whether it was done.`). It never says a request is queued once the request has left the inbox.
 
-The same name again replaces the address and the token of the saved server, and connects it again if it was disconnected; a queued request for a name is replaced by the next one for that name. Two saved servers with the same name are refused as ambiguous: rename one in Settings → Servers.
+The same name again replaces the address and the token of the saved server, and connects it again if it was disconnected; a queued request for a name is replaced by the next one for that name. A command still waiting on the replaced request exits 1 and says so (`A newer clave server add for "<name>" replaced this request: …`). Two saved servers with the same name are refused as ambiguous: rename one in Settings → Servers.
 
-**`server list`** lists the saved servers (`id`, `name`, `url`, `enabled`, never a token or anything else of the saved document) and the requests still queued (`name`, `op`, `url`, `queuedAt`, `ageSeconds`). **`server rm <name>`** drops the queued requests for that name, then removes the saved server through the app (at once when it runs, at its next start otherwise); a name neither saved nor queued is refused (`No server named "<name>" in the Clave app (<dataDir>).`).
+**`server list`** lists the saved servers (`id`, `name`, `url`, `enabled`, never a token or anything else of the saved document) and the requests still queued (`name`, `op`, `url`, `queuedAt`, `ageSeconds`). It also lists what the app refused while nobody waited, for example a request queued for a closed app and refused at its start (`refused`: `name`, `op`, `error`, `refusedAt`, `ageSeconds`). A refusal stays listed for a week, or until the next `server add` or `server rm` for that name. **`server rm <name>`** withdraws the queued requests for that name (a command still waiting on one exits 1 and says so), then removes the saved server through the app (at once when it runs, at its next start otherwise); a name neither saved nor queued is refused (`No server named "<name>" in the Clave app (<dataDir>).`).
 
-Any of the three deletes the results and half-written files of the inbox an hour old or more (a command that stopped waiting never read its result).
+Any of the three deletes the results and half-written files of the inbox once they are an hour old (a command that stopped waiting never read its result). An unread refusal is kept for a week.
 
 ## Exit codes and errors
 
@@ -106,7 +109,7 @@ One object on one line of stdout; stderr may still carry the sentences above. `s
 The `server` verbs answer `app` (`{ "dataDir", "running": bool }`) where the others answer `server`:
 
 - `server add`: `{ "ok": true, "app", "queued": false, "created": bool, "server": { "id", "name", "url", "enabled" } }` when the app took it, `{ "ok": true, "app", "queued": true, "server": { "name", "url" } }` when it waits for the app
-- `server list`: `{ "ok": true, "app", "servers": [ { "id", "name", "url", "enabled" } ], "queued": [ { "name", "op": "add" | "remove", "url": string | null, "queuedAt", "ageSeconds" } ] }`
+- `server list`: `{ "ok": true, "app", "servers": [ { "id", "name", "url", "enabled" } ], "queued": [ { "name", "op": "add" | "remove", "url": string | null, "queuedAt", "ageSeconds" } ], "refused": [ { "name", "op", "error", "refusedAt", "ageSeconds" } ] }`
 - `server rm`: `{ "ok": true, "app", "queued": bool, "dequeued": <queued requests dropped>, "server": { "id", "name", "url", "enabled" } }` when the app removed it, `"server": { "name" }` when the removal waits for the app or only queued requests were dropped
 - any refusal or usage error: `{ "ok": false, "error": "<the sentence>" }` on stdout, the same sentence on stderr, exit 1 or 2.
 

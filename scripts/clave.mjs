@@ -29,6 +29,7 @@
 // one object on stdout, 0 done, 1 refused (one sentence on stderr), 2 usage.
 import { randomBytes } from 'node:crypto'
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   chmodSync,
@@ -524,9 +525,15 @@ async function status(_args, call, _io, known) {
 
 /** How long a running app has to answer a request. */
 const RESULT_WAIT_MS = 20_000
+/** How much longer the command waits once the app took its request but has
+ *  not answered yet (the first save may wait on the OS keychain's prompt). */
+const TAKEN_WAIT_MS = 120_000
 const RESULT_POLL_MS = 200
 /** A result nobody read (a command that timed out), or a half-written file. */
 const STALE_MS = 60 * 60 * 1000
+/** A refusal nobody read (a queued request the app refused at its start):
+ *  kept for `server list` to show, a week. */
+const REFUSED_STALE_MS = 7 * 24 * 60 * 60 * 1000
 const INBOX = 'server-inbox'
 const REQUEST = '.request.json'
 const RESULT = '.result.json'
@@ -629,18 +636,102 @@ const unlinkQuietly = (file) => {
   }
 }
 
-/** Results nobody read and half-written files, an hour old or more. */
+/** A result file's content, or null when it cannot be read. */
+function readResultFile(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+/** A refusal the app wrote for a request nobody waits on any more: what
+ *  `server list` shows. A request a later command withdrew is not one. */
+const unreadRefusal = (result) =>
+  result !== null &&
+  result.ok === false &&
+  result.withdrawn !== true &&
+  typeof result.name === 'string' &&
+  typeof result.error === 'string'
+
+/** Results nobody read and half-written files, an hour old or more; an
+ *  unread refusal, a week old or more. */
 function housekeep(dir, now) {
   for (const entry of readdirSync(dir)) {
     if (!entry.endsWith(RESULT) && !entry.endsWith('.tmp')) continue
     const file = path.join(dir, entry)
     try {
       const stat = lstatSync(file)
-      if (stat.isFile() && now - stat.mtimeMs >= STALE_MS) unlinkSync(file)
+      if (!stat.isFile()) continue
+      const age = now - stat.mtimeMs
+      if (age < STALE_MS) continue
+      if (entry.endsWith(RESULT) && age < REFUSED_STALE_MS && unreadRefusal(readResultFile(file)))
+        continue
+      unlinkSync(file)
     } catch {
       // Gone meanwhile.
     }
   }
+}
+
+/** The refusals nobody read, oldest first. */
+function unreadRefusals(dir) {
+  const refusals = []
+  for (const entry of readdirSync(dir)) {
+    if (!entry.endsWith(RESULT)) continue
+    const file = path.join(dir, entry)
+    let stat
+    try {
+      stat = lstatSync(file)
+    } catch {
+      continue
+    }
+    if (!stat.isFile()) continue
+    const result = readResultFile(file)
+    if (!unreadRefusal(result)) continue
+    refusals.push({
+      file,
+      name: result.name,
+      op: result.op === 'remove' ? 'remove' : 'add',
+      error: result.error,
+      mtimeMs: stat.mtimeMs
+    })
+  }
+  return refusals.sort((a, b) => a.mtimeMs - b.mtimeMs || a.file.localeCompare(b.file))
+}
+
+/** A new command for a name settles what the app refused for it before. */
+function clearRefusals(dir, name) {
+  for (const refusal of unreadRefusals(dir)) if (refusal.name === name) unlinkQuietly(refusal.file)
+}
+
+/** Takes a queued request back: deleted, then answered as withdrawn, so a
+ *  command still waiting on it says so instead of « queued ». False when the
+ *  app took it first. */
+function withdraw(dir, queued, error) {
+  try {
+    unlinkSync(queued.file)
+  } catch {
+    return false
+  }
+  const id = path.basename(queued.file).slice(0, -REQUEST.length)
+  writeWhole(path.join(dir, `${id}${RESULT}`), {
+    v: 1,
+    ok: false,
+    op: queued.op,
+    name: queued.name,
+    withdrawn: true,
+    error
+  })
+  return true
+}
+
+/** Writes a file whole, owner-only: written beside, then renamed. */
+function writeWhole(file, value) {
+  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
+  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
+  renameSync(tmp, file)
 }
 
 /** The requests still waiting in the inbox, oldest first. */
@@ -734,11 +825,21 @@ async function awaitResult(dir, id, io) {
 const savedServerOut = (s) => ({ id: s.id, name: s.name, url: s.url, enabled: s.enabled === true })
 
 /** Sends one request and answers what came of it: the app's result, or
- *  `null` when it stays queued (the app closed, or no answer in time). */
+ *  `null` when it stays queued (the app closed, or no answer in time while
+ *  the request still waits in the inbox). A request the app took without
+ *  answering in time is a refusal: the command cannot say it was saved. */
 async function deliver(dir, request, io) {
   const { id, file } = writeRequest(dir, request)
   if (!appRunning(dir)) return { result: null, file }
-  const result = await awaitResult(dir, id, io)
+  let result = await awaitResult(dir, id, io)
+  if (!result && !existsSync(file)) {
+    // Taken (or withdrawn) meanwhile: its answer is on its way.
+    result = await awaitResult(dir, id, { ...io, resultWaitMs: io.takenWaitMs })
+    if (!result)
+      throw new Refusal(
+        `The Clave app (${path.dirname(dir)}) took the request for ${request.name} but did not answer: run clave server list to see whether it was done.`
+      )
+  }
   if (result && result.ok !== true)
     throw new Refusal(
       endSentence(
@@ -760,8 +861,16 @@ async function serverAdd(args, io) {
   try {
     const dir = inboxDir(dataDir, true)
     housekeep(dir, Date.now())
-    // The latest wins: an older request for the same name is dropped first.
-    for (const queued of queuedRequests(dir)) if (queued.name === name) unlinkQuietly(queued.file)
+    clearRefusals(dir, name)
+    // The latest wins: an older request for the same name is withdrawn first,
+    // and a command still waiting on it hears so.
+    for (const queued of queuedRequests(dir))
+      if (queued.name === name)
+        withdraw(
+          dir,
+          queued,
+          `A newer clave server add for "${name}" replaced this request: its address and token are the ones the app saves.`
+        )
     const { result, file } = await deliver(dir, { op: 'add', name, url, token }, io)
     const app = { dataDir, running: appRunning(dir) }
     if (!result)
@@ -822,13 +931,17 @@ async function serverRm(args, io) {
   const name = serverName(args.value)
   const dataDir = appDataDir(args, io)
   let dir = inboxDir(dataDir, false)
-  if (dir) housekeep(dir, Date.now())
+  if (dir) {
+    housekeep(dir, Date.now())
+    clearRefusals(dir, name)
+  }
   let dequeued = 0
   for (const queued of dir ? queuedRequests(dir) : [])
-    if (queued.name === name) {
-      unlinkQuietly(queued.file)
+    if (
+      queued.name === name &&
+      withdraw(dir, queued, `clave server rm "${name}" withdrew this request.`)
+    )
       dequeued++
-    }
   const saved = savedServers(dataDir).some((s) => s.name === name)
   if (!saved) {
     if (dequeued === 0) throw new Refusal(`No server named "${name}" in ${appOf(dataDir)}.`)
@@ -883,6 +996,13 @@ async function serverList(args, io) {
       ageSeconds: Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / 1000)) : null
     }
   })
+  const refused = (dir ? unreadRefusals(dir) : []).map((r) => ({
+    name: r.name,
+    op: r.op,
+    error: r.error,
+    refusedAt: new Date(r.mtimeMs).toISOString(),
+    ageSeconds: Math.max(0, Math.floor((now - r.mtimeMs) / 1000))
+  }))
   const lines = [
     ...servers.map(
       (s) => `${s.id}  ${s.name}  ${s.url ?? '-'}  ${s.enabled ? 'enabled' : 'disconnected'}`
@@ -890,11 +1010,12 @@ async function serverList(args, io) {
     ...queued.map(
       (q) =>
         `queued ${q.op}  ${q.name}${q.url ? `  ${q.url}` : ''}  ${q.ageSeconds === null ? 'queued' : `queued ${ageText(q.ageSeconds)} ago`}`
-    )
+    ),
+    ...refused.map((r) => `refused ${r.op}  ${r.name}  ${ageText(r.ageSeconds)} ago: ${r.error}`)
   ]
   return {
     app: { dataDir, running: appRunning(dir) },
-    json: { servers, queued },
+    json: { servers, queued, refused },
     text:
       lines.length === 0
         ? `No server is saved in ${appOf(dataDir)}.`
@@ -934,6 +1055,7 @@ function processIo() {
     err: (text) => process.stderr.write(text),
     fetch: globalThis.fetch,
     resultWaitMs: RESULT_WAIT_MS,
+    takenWaitMs: TAKEN_WAIT_MS,
     resultPollMs: RESULT_POLL_MS
   }
 }
@@ -954,6 +1076,12 @@ export async function run(argv, overrides = {}) {
       return 0
     }
     if (args.verb in SERVER_HANDLERS) {
+      // The inbox's checks (owner-only files, the app's data folder) are
+      // written for macOS and Linux (PRDCT-6217).
+      if (io.platform === 'win32')
+        throw new Refusal(
+          'clave server is not served on Windows yet: add the server in the Clave app, Settings → Servers.'
+        )
       const result = await SERVER_HANDLERS[args.verb](args, io)
       if (args.json) io.out(`${JSON.stringify({ ok: true, app: result.app, ...result.json })}\n`)
       else io.out(`${result.text}\n`)

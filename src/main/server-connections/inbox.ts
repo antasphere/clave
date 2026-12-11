@@ -8,8 +8,10 @@ import { normalizeServerUrl, type ServerConnectionRegistry } from './registry'
  * (scripts/clave.mjs) reaches this app's saved servers from a shell. A shell
  * process cannot seal a token with the OS encryption the app uses, so the
  * command drops a request file here and the app saves it through its own
- * registry: each request is deleted the moment it is read, before any save,
- * and answered by a result file that never carries the token.
+ * registry, one request at a time, oldest first: each one is deleted, then
+ * saved, then answered by a result file that never carries the token, before
+ * the next one is taken. A request not taken yet stays on disk, so a quit
+ * in the middle of a drain loses none of them.
  *
  * `app.json` says the app watches the inbox now (the command waits for a
  * result only then); a closed app takes the requests at its next start.
@@ -40,11 +42,12 @@ interface Taken {
   readonly id: string
   readonly file: string
   readonly at: string
-  readonly body: unknown
+  /** The file's content, or null when it is not a request of this user's. */
+  readonly content: string | null
 }
 type Result =
   | { v: 1; ok: true; op: Op; created?: boolean; server: SavedServerConnection }
-  | { v: 1; ok: false; op: Op | null; error: string }
+  | { v: 1; ok: false; op: Op | null; name?: string; error: string }
 
 const ownUid = (): number | undefined =>
   typeof process.getuid === 'function' ? process.getuid() : undefined
@@ -72,6 +75,9 @@ const ambiguous = (count: number, name: string): string =>
 export function startServerInbox(options: ServerInboxOptions): ServerInbox {
   const { dir, log } = options
   const idle: ServerInbox = { stop: () => undefined, settled: () => Promise.resolve() }
+  // The owner-only checks are written for macOS and Linux, and the command
+  // refuses on Windows (PRDCT-6217).
+  if (process.platform === 'win32') return idle
   const uid = ownUid()
   let stat: fs.Stats | null = null
   try {
@@ -93,9 +99,11 @@ export function startServerInbox(options: ServerInboxOptions): ServerInbox {
   const appFile = path.join(dir, 'app.json')
   writeWhole(appFile, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }))
 
-  /** Every request in the inbox, each read and deleted before anything is saved. */
-  const take = (): Taken[] => {
-    const taken: Taken[] = []
+  let stopped = false
+
+  /** Every request in the inbox, read but not deleted yet, oldest first. */
+  const peek = (): Taken[] => {
+    const found: Taken[] = []
     for (const entry of fs.readdirSync(dir)) {
       if (!entry.endsWith(REQUEST)) continue
       const file = path.join(dir, entry)
@@ -114,44 +122,60 @@ export function startServerInbox(options: ServerInboxOptions): ServerInbox {
       } catch {
         content = null
       }
-      try {
-        fs.unlinkSync(file)
-      } catch {
-        // Gone already: taken by another drain, or withdrawn by the command.
-        continue
-      }
-      if (content === null) {
-        log(`[server-inbox] skipped ${entry}: not a request file of this user's`)
-        continue
-      }
-      let body: unknown = null
-      try {
-        body = JSON.parse(content)
-      } catch {
-        body = null
-      }
-      const at = object(body) && typeof body.at === 'string' ? body.at : ''
-      taken.push({ id, file, at, body })
+      let at = ''
+      if (content !== null)
+        try {
+          const body: unknown = JSON.parse(content)
+          if (object(body) && typeof body.at === 'string') at = body.at
+        } catch {
+          // Unreadable: refused when taken.
+        }
+      found.push({ id, file, at, content })
     }
-    return taken.sort((a, b) => a.at.localeCompare(b.at) || a.file.localeCompare(b.file))
+    return found.sort((a, b) => a.at.localeCompare(b.at) || a.file.localeCompare(b.file))
   }
 
-  const handle = async (request: Taken): Promise<Result> => {
-    const body = request.body
+  /** Deletes one request before anything is done with it; its body, or
+   *  undefined when it is gone already or not a request of this user's. */
+  const take = (request: Taken): unknown => {
+    try {
+      fs.unlinkSync(request.file)
+    } catch {
+      // Gone already: taken by another drain, or withdrawn by the command.
+      return undefined
+    }
+    if (request.content === null) {
+      log(
+        `[server-inbox] skipped ${path.basename(request.file)}: not a request file of this user's`
+      )
+      return undefined
+    }
+    try {
+      return JSON.parse(request.content)
+    } catch {
+      return null
+    }
+  }
+
+  const handle = async (body: unknown): Promise<Result> => {
     const op: Op | null =
       object(body) && (body.op === 'add' || body.op === 'remove') ? body.op : null
     const token = object(body) && typeof body.token === 'string' ? body.token : ''
     const scrub = (message: string): string =>
       token ? message.split(token).join('[the token]') : message
+    const named =
+      object(body) && typeof body.name === 'string' && text(body.name.trim(), 120)
+        ? body.name.trim()
+        : undefined
     try {
       if (!object(body) || body.v !== 1 || !op) throw new Error('The request could not be read.')
       const name = typeof body.name === 'string' ? body.name.trim() : ''
       if (!text(name, 120)) throw new Error('Enter a server name of at most 120 characters.')
       const registry = options.registry()
-      const named = registry.list().filter((c) => c.name === name)
-      if (named.length > 1) throw new Error(ambiguous(named.length, name))
+      const same = registry.list().filter((c) => c.name === name)
+      if (same.length > 1) throw new Error(ambiguous(same.length, name))
       if (op === 'remove') {
-        const [existing] = named
+        const [existing] = same
         if (!existing) throw new Error(`No server named "${name}" in this Clave app.`)
         await registry.remove(existing.id)
         log(`[server-inbox] removed ${name}`)
@@ -160,7 +184,7 @@ export function startServerInbox(options: ServerInboxOptions): ServerInbox {
       const url = normalizeServerUrl(body.url)
       if (!text(body.token, 8192))
         throw new Error('Enter a valid bearer token of at most 8192 characters.')
-      const [existing] = named
+      const [existing] = same
       let server = await registry.save({
         ...(existing && { id: existing.id }),
         name,
@@ -173,13 +197,18 @@ export function startServerInbox(options: ServerInboxOptions): ServerInbox {
     } catch (error) {
       const message = scrub(error instanceof Error ? error.message : 'The request failed.')
       log(`[server-inbox] refused a request: ${message}`)
-      return { v: 1, ok: false, op, error: message }
+      return { v: 1, ok: false, op, ...(named && { name: named }), error: message }
     }
   }
 
   const drainOnce = async (): Promise<void> => {
-    for (const request of take()) {
-      const result = await handle(request)
+    for (const request of peek()) {
+      // A quit stops the drain between two requests: those not taken yet
+      // stay on disk for the next start.
+      if (stopped) return
+      const body = take(request)
+      if (body === undefined) continue
+      const result = await handle(body)
       try {
         writeWhole(path.join(dir, `${request.id}.result.json`), JSON.stringify(result))
       } catch {
@@ -189,7 +218,6 @@ export function startServerInbox(options: ServerInboxOptions): ServerInbox {
     }
   }
 
-  let stopped = false
   let running: Promise<void> | null = null
   let again = false
   const drain = (): Promise<void> => {

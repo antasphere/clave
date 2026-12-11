@@ -479,6 +479,22 @@ describe('desktop owner routing', () => {
     await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
     expect(endpointReads()).toBeGreaterThan(first)
   })
+  it('drops its connection when the server is turned off elsewhere, the stamp unchanged (PRDCT-6217)', async () => {
+    const endpointReads = (): number =>
+      mocks.invoke.mock.calls.filter(
+        ([channel, id]) => channel === 'server:fleet:endpoint' && id === 'a'
+      ).length
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    const first = endpointReads()
+    // Another window (or `clave server rm`'s neighbour) turns it off, then on.
+    mocks.disabled.add('a')
+    await api.fleetList()
+    mocks.disabled.delete('a')
+    await api.fleetList()
+    // The connection was torn down while it was off: this window connects again.
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    expect(endpointReads()).toBeGreaterThan(first)
+  })
   it('reads a timeline from its qualified owner, retaining cursor/positions and scoping session references', async () => {
     for (const owner of ['a', 'b']) {
       const page = await api.sessionsTimeline(resourceKey('session', owner, 'same'), 5, 20)

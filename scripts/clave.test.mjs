@@ -798,12 +798,17 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
   let data
   let inbox
   let fakeApps
+  let umask
   beforeEach(() => {
+    // The modes are checked under a permissive umask, so a file written
+    // without its own owner-only mode shows it (this machine may run 077).
+    umask = process.umask(0o022)
     data = mkdtempSync(path.join(os.tmpdir(), 'clave-cli-app-'))
     inbox = path.join(data, 'server-inbox')
     fakeApps = []
   })
   afterEach(() => {
+    process.umask(umask)
     for (const app of fakeApps) app.stop()
     rmSync(data, { recursive: true, force: true })
   })
@@ -811,7 +816,26 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
   const requests = () =>
     existsSync(inbox) ? readdirSync(inbox).filter((f) => f.endsWith('.request.json')) : []
   const readRequest = (f) => JSON.parse(readFileSync(path.join(inbox, f), 'utf8'))
-  const quick = { resultWaitMs: 2_000, resultPollMs: 10 }
+  const quick = { resultWaitMs: 2_000, takenWaitMs: 2_000, resultPollMs: 10 }
+  /** `app.json` naming a live process (this test's), and nobody taking anything. */
+  function appWatching() {
+    mkdirSync(inbox, { recursive: true, mode: 0o700 })
+    writeFileSync(
+      path.join(inbox, 'app.json'),
+      JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })
+    )
+  }
+  const waitFor = async (check) => {
+    for (let i = 0; i < 300 && !check(); i++) await new Promise((r) => setTimeout(r, 10))
+    expect(check()).toBe(true)
+  }
+  const writeResult = (id, body, mtime) => {
+    mkdirSync(inbox, { recursive: true, mode: 0o700 })
+    const file = path.join(inbox, `${id}.result.json`)
+    writeFileSync(file, JSON.stringify(body), { mode: 0o600 })
+    if (mtime) utimesSync(file, mtime, mtime)
+    return file
+  }
   const app = (running) => ({ dataDir: data, running })
 
   /** A running app as the command sees it: `app.json` with a live pid (this
@@ -919,7 +943,8 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
           ok: true,
           app: { dataDir: appDir, running: false },
           servers: [],
-          queued: []
+          queued: [],
+          refused: []
         })
         expect(found.stderr).toBe('')
         expect(fake.calls).toEqual([])
@@ -1034,14 +1059,87 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       expect(result.stdout + result.stderr).not.toContain(SECRET)
     })
 
-    it('reports queued when a running app does not answer in time', async () => {
-      fakeApp(null)
+    it('reports queued when a running app has not taken the request in time', async () => {
+      appWatching()
       const result = await cli(
         ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
-        { stdin: SECRET, io: { resultWaitMs: 100, resultPollMs: 10 } }
+        { stdin: SECRET, io: { resultWaitMs: 100, takenWaitMs: 100, resultPollMs: 10 } }
       )
       expect(result.code).toBe(0)
       expect(result.json).toMatchObject({ queued: true, app: app(true) })
+      expect(requests()).toHaveLength(1)
+    })
+
+    it('never says queued once the app took the request: it waits longer, then refuses', async () => {
+      fakeApp(null)
+      const result = await cli(
+        ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
+        { stdin: SECRET, io: { resultWaitMs: 100, takenWaitMs: 100, resultPollMs: 10 } }
+      )
+      expect(result.code).toBe(1)
+      expect(result.json).toEqual({
+        ok: false,
+        error: `The Clave app (${data}) took the request for ${NAME} but did not answer: run clave server list to see whether it was done.`
+      })
+      expect(result.stdout + result.stderr).not.toContain(SECRET)
+    })
+
+    it('reports a late answer from an app that took the request', async () => {
+      appWatching()
+      const late = setInterval(() => {
+        for (const f of requests()) {
+          unlinkSync(path.join(inbox, f))
+          const id = f.slice(0, -'.request.json'.length)
+          setTimeout(
+            () =>
+              writeResult(id, {
+                v: 1,
+                ok: true,
+                op: 'add',
+                created: true,
+                server: saved('server-1', NAME, ADDRESS)
+              }),
+            300
+          )
+        }
+      }, 10)
+      fakeApps.push({ stop: () => clearInterval(late) })
+      const result = await cli(
+        ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
+        { stdin: SECRET, io: { resultWaitMs: 100, takenWaitMs: 3_000, resultPollMs: 10 } }
+      )
+      expect(result.code).toBe(0)
+      expect(result.json).toMatchObject({ queued: false, created: true })
+    })
+
+    it('tells a command still waiting that a newer one for the same name replaced its request', async () => {
+      appWatching()
+      const first = cli(
+        ['server', 'add', NAME, '--url', 'http://198.51.100.1:1', '--data-dir', data, '--json'],
+        { stdin: SECRET, io: { resultWaitMs: 5_000, takenWaitMs: 5_000, resultPollMs: 10 } }
+      )
+      await waitFor(() => requests().length === 1)
+      const second = await cli(
+        ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'],
+        {
+          stdin: 'second-token-0123456789',
+          io: { resultWaitMs: 100, takenWaitMs: 100, resultPollMs: 10 }
+        }
+      )
+      expect(second.json).toMatchObject({ queued: true })
+      const replaced = await first
+      expect(replaced.code).toBe(1)
+      expect(replaced.json).toEqual({
+        ok: false,
+        error: `A newer clave server add for "${NAME}" replaced this request: its address and token are the ones the app saves.`
+      })
+      expect(
+        requests()
+          .map(readRequest)
+          .map((r) => r.url)
+      ).toEqual([ADDRESS])
+      // The answer was read by the command it was meant for: none left over.
+      expect(readdirSync(inbox).filter((f) => f.endsWith('.result.json'))).toEqual([])
     })
 
     it('takes a dead pid in app.json as a closed app', async () => {
@@ -1192,6 +1290,23 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       )
     })
 
+    it('tells a command still waiting that its request was withdrawn', async () => {
+      appWatching()
+      const waiting = cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data, '--json'], {
+        stdin: SECRET,
+        io: { resultWaitMs: 5_000, takenWaitMs: 5_000, resultPollMs: 10 }
+      })
+      await waitFor(() => requests().length === 1)
+      const rm = await cli(['server', 'rm', NAME, '--data-dir', data, '--json'])
+      expect(rm.json).toMatchObject({ ok: true, dequeued: 1 })
+      const withdrawn = await waiting
+      expect(withdrawn.code).toBe(1)
+      expect(withdrawn.json).toEqual({
+        ok: false,
+        error: `clave server rm "${NAME}" withdrew this request.`
+      })
+    })
+
     it('queues the removal of a saved server for a closed app', async () => {
       writeConnections([{ ...saved('server-1', NAME, ADDRESS), credentialRef: 'sealed' }])
       const result = await cli(['server', 'rm', NAME, '--data-dir', data, '--json'])
@@ -1282,7 +1397,8 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
             queuedAt: threeHours,
             ageSeconds: expect.any(Number)
           }
-        ]
+        ],
+        refused: []
       })
       expect(result.json.queued[0].ageSeconds).toBeGreaterThanOrEqual(3 * 3600)
       const words = await cli(['server', 'list', '--data-dir', data])
@@ -1301,9 +1417,68 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       }
     })
 
+    it('lists what the app refused while nobody waited, until a new command for that name', async () => {
+      const refusal = 'Secure credential storage is unavailable on this computer.'
+      const twoHours = new Date(Date.now() - 2 * 3600_000 - 5_000)
+      writeResult(
+        'a'.repeat(32),
+        { v: 1, ok: false, op: 'add', name: NAME, error: refusal },
+        twoHours
+      )
+      // A request a later command withdrew is not a refusal to show.
+      writeResult('b'.repeat(32), {
+        v: 1,
+        ok: false,
+        op: 'add',
+        name: 'Other box',
+        withdrawn: true,
+        error: 'replaced'
+      })
+      // An answer that was a success is not one either.
+      writeResult('c'.repeat(32), {
+        v: 1,
+        ok: true,
+        op: 'add',
+        server: saved('server-9', 'Third box', ADDRESS)
+      })
+      const result = await cli(['server', 'list', '--data-dir', data, '--json'])
+      expect(result.json).toEqual({
+        ok: true,
+        app: app(false),
+        servers: [],
+        queued: [],
+        refused: [
+          {
+            name: NAME,
+            op: 'add',
+            error: refusal,
+            refusedAt: expect.any(String),
+            ageSeconds: expect.any(Number)
+          }
+        ]
+      })
+      expect(result.json.refused[0].ageSeconds).toBeGreaterThanOrEqual(2 * 3600)
+      expect((await cli(['server', 'list', '--data-dir', data])).stdout).toBe(
+        [
+          `Servers of the Clave app (${data}):`,
+          `refused add  ${NAME}  2 h ago: ${refusal}`,
+          ''
+        ].join('\n')
+      )
+      // A new add for that name settles the old refusal.
+      await cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data], { stdin: SECRET })
+      expect((await cli(['server', 'list', '--data-dir', data, '--json'])).json.refused).toEqual([])
+    })
+
     it('answers an empty list with no document and no inbox, creating neither', async () => {
       const result = await cli(['server', 'list', '--data-dir', data, '--json'])
-      expect(result.json).toEqual({ ok: true, app: app(false), servers: [], queued: [] })
+      expect(result.json).toEqual({
+        ok: true,
+        app: app(false),
+        servers: [],
+        queued: [],
+        refused: []
+      })
       expect((await cli(['server', 'list', '--data-dir', data])).stdout).toBe(
         `No server is saved in the Clave app (${data}).\n`
       )
@@ -1329,6 +1504,35 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
     utimesSync(path.join(inbox, 'b.tmp'), old, old)
     await cli(['server', 'list', '--data-dir', data])
     expect(readdirSync(inbox).sort()).toEqual(['c.result.json', 'd.tmp'])
+  })
+
+  it('keeps an unread refusal a week, not an hour', async () => {
+    const refusal = { v: 1, ok: false, op: 'add', name: NAME, error: 'Refused.' }
+    const hours = new Date(Date.now() - 2 * 3600_000)
+    const days = new Date(Date.now() - 8 * 86_400_000)
+    writeResult('kept', refusal, hours)
+    writeResult('old', refusal, days)
+    writeResult('withdrawn', { ...refusal, withdrawn: true }, hours)
+    await cli(['server', 'list', '--data-dir', data])
+    expect(readdirSync(inbox).sort()).toEqual(['kept.result.json'])
+  })
+
+  it.each([
+    [['server', 'add', NAME, '--url', ADDRESS]],
+    [['server', 'list']],
+    [['server', 'rm', NAME]]
+  ])('refuses %j on Windows (exit 1), writing nothing', async (argv) => {
+    const result = await cli([...argv, '--data-dir', data, '--json'], {
+      stdin: SECRET,
+      platform: 'win32'
+    })
+    expect(result.code).toBe(1)
+    expect(result.json).toEqual({
+      ok: false,
+      error:
+        'clave server is not served on Windows yet: add the server in the Clave app, Settings → Servers.'
+    })
+    expect(existsSync(inbox)).toBe(false)
   })
 })
 

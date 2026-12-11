@@ -21,7 +21,11 @@ describe('the inbox of saved servers', () => {
   let changed: ReturnType<typeof vi.fn>
   let lines: string[]
   let inbox: ServerInbox | null
+  let umask: number
   beforeEach(() => {
+    // The modes are checked under a permissive umask, so a file written
+    // without its own owner-only mode shows it (this machine may run 077).
+    umask = process.umask(0o022)
     data = tempDataDir('clave-server-inbox-')
     dir = path.join(data, 'server-inbox')
     let n = 0
@@ -31,6 +35,8 @@ describe('the inbox of saved servers', () => {
     inbox = null
   })
   afterEach(() => {
+    process.umask(umask)
+    vi.restoreAllMocks()
     inbox?.stop()
     fs.rmSync(data, { recursive: true, force: true })
   })
@@ -44,9 +50,12 @@ describe('the inbox of saved servers', () => {
     }))
 
   /** A request as the command writes it: tmp, 0600, renamed. */
-  const drop = (body: Record<string, unknown>, at = new Date().toISOString()): string => {
+  const drop = (
+    body: Record<string, unknown>,
+    at = new Date().toISOString(),
+    id = randomBytes(16).toString('hex')
+  ): string => {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const id = randomBytes(16).toString('hex')
     const tmp = path.join(dir, `${id}.tmp`)
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, ...body, at }), { mode: 0o600 })
     fs.renameSync(tmp, path.join(dir, `${id}.request.json`))
@@ -130,8 +139,13 @@ describe('the inbox of saved servers', () => {
   })
 
   it('takes the requests oldest first', async () => {
-    drop(add('Order box', 'http://198.51.100.2:1'), '2026-01-01T00:00:02.000Z')
-    drop(add('Order box', 'http://198.51.100.1:1'), '2026-01-01T00:00:01.000Z')
+    // The folder lists the newer request first, whatever the file system's
+    // own order: only the sort by `at` saves the newer address last.
+    drop(add('Order box', 'http://198.51.100.2:1'), '2026-01-01T00:00:02.000Z', '0'.repeat(32))
+    drop(add('Order box', 'http://198.51.100.1:1'), '2026-01-01T00:00:01.000Z', 'f'.repeat(32))
+    const list = fs.readdirSync
+    vi.spyOn(fs, 'readdirSync').mockImplementation(((target: fs.PathLike) =>
+      (list(target) as string[]).sort()) as typeof fs.readdirSync)
     await start().settled()
     expect(registry.list()).toEqual([
       {
@@ -181,8 +195,8 @@ describe('the inbox of saved servers', () => {
     await start().settled()
     const sentence =
       '2 saved servers are named "Twin": rename one in Clave\'s settings, then run this again.'
-    expect(result(a)).toEqual({ v: 1, ok: false, op: 'add', error: sentence })
-    expect(result(r)).toEqual({ v: 1, ok: false, op: 'remove', error: sentence })
+    expect(result(a)).toEqual({ v: 1, ok: false, op: 'add', name: 'Twin', error: sentence })
+    expect(result(r)).toEqual({ v: 1, ok: false, op: 'remove', name: 'Twin', error: sentence })
     expect(registry.list()).toHaveLength(2)
     expect(changed).not.toHaveBeenCalled()
   })
@@ -201,6 +215,7 @@ describe('the inbox of saved servers', () => {
       v: 1,
       ok: false,
       op: 'remove',
+      name: 'Nobody',
       error: 'No server named "Nobody" in this Clave app.'
     })
     expect(registry.list()).toEqual([])
@@ -223,11 +238,17 @@ describe('the inbox of saved servers', () => {
       'Enter a valid Clave server base address without credentials, path, query or fragment.'
     )
     expect(result(ids[2]).error).toBe('Enter a valid bearer token of at most 8192 characters.')
-    expect(result(ids[3]).error).toBe('Enter a server name of at most 120 characters.')
+    expect(result(ids[3])).toEqual({
+      v: 1,
+      ok: false,
+      op: 'add',
+      error: 'Enter a server name of at most 120 characters.'
+    })
     expect(result(ids[4])).toEqual({
       v: 1,
       ok: false,
       op: null,
+      name: 'Box',
       error: 'The request could not be read.'
     })
     expect(registry.list()).toEqual([])
@@ -246,10 +267,35 @@ describe('the inbox of saved servers', () => {
       v: 1,
       ok: false,
       op: 'add',
+      name: 'Box',
       error: 'The disk refused [the token]'
     })
     expect(everything()).not.toContain(TOKEN)
     expect(changed).not.toHaveBeenCalled()
+  })
+
+  it('takes one request at a time: a stop during a save leaves the others on disk', async () => {
+    const save = registry.save.bind(registry)
+    let release: () => void = () => undefined
+    const held = new Promise<void>((done) => (release = done))
+    vi.spyOn(registry, 'save').mockImplementation(async (input) => {
+      await held
+      return save(input)
+    })
+    const first = drop(add('One', 'http://198.51.100.1:1'), '2026-01-01T00:00:01.000Z')
+    const second = drop(add('Two', 'http://198.51.100.2:1'), '2026-01-01T00:00:02.000Z')
+    const third = drop(add('Three', 'http://198.51.100.3:1'), '2026-01-01T00:00:03.000Z')
+    const running = start()
+    const waiting = (): string[] => fs.readdirSync(dir).filter((f) => f.endsWith('.request.json'))
+    await waitFor(() => !waiting().includes(`${first}.request.json`))
+    // The first is taken and its save waits: the two others are still on disk.
+    expect(waiting().sort()).toEqual([`${second}.request.json`, `${third}.request.json`].sort())
+    running.stop()
+    release()
+    await running.settled()
+    expect(registry.list().map((s) => s.name)).toEqual(['One'])
+    expect(result(first)).toMatchObject({ ok: true, server: { name: 'One' } })
+    expect(waiting().sort()).toEqual([`${second}.request.json`, `${third}.request.json`].sort())
   })
 
   it('skips and deletes a link, a folder, a file open to others and an oversized file', async () => {
