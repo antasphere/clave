@@ -84,9 +84,12 @@ const DEFAULT_ACCOUNT_ID = 'default'
 
 /** A failure the command explains in one sentence and exits on. */
 export class Refusal extends Error {
-  constructor(message, code = 1) {
+  /** `reason`, for `clave server`: what a script tells apart without reading
+   *  the sentence (`refused`, `withdrawn`, `unanswered`, `no-app-data`). */
+  constructor(message, code = 1, reason = undefined) {
     super(message)
     this.code = code
+    this.reason = reason
   }
 }
 
@@ -599,10 +602,24 @@ function appDataDir(args, io) {
   }
   if (!stat?.isDirectory())
     throw new Refusal(
-      `No Clave app data at ${dataDir}: open the Clave app once on this computer, or name its data folder with --data-dir.`
+      `No Clave app data at ${dataDir}: open the Clave app once on this computer, or name its data folder with --data-dir.`,
+      1,
+      'no-app-data'
+    )
+  // A folder that never held the app is refused, so a token is never left
+  // queued where no app will take it: the app's engine writes `Local State`
+  // at its first start, and the app's own files follow.
+  if (!APP_DATA_SIGNS.some((sign) => existsSync(path.join(dataDir, sign))))
+    throw new Refusal(
+      `${dataDir} is not a Clave app's data folder (it holds none of ${APP_DATA_SIGNS.join(', ')}): open the Clave app once on this computer, or name its data folder with --data-dir.`,
+      1,
+      'no-app-data'
     )
   return dataDir
 }
+
+/** What the app's data folder holds once the app has run there. */
+const APP_DATA_SIGNS = ['Local State', 'server-inbox', 'server-connections.json']
 
 /** `<dataDir>/server-inbox`, checked: a folder of this user's, not a link.
  *  Created 0700 when `create` and missing; null when missing otherwise. */
@@ -840,7 +857,9 @@ async function deliver(dir, request, io) {
     result = await awaitResult(dir, id, { ...io, resultWaitMs: io.takenWaitMs })
     if (!result)
       throw new Refusal(
-        `The Clave app (${path.dirname(dir)}) took the request for ${request.name} but did not answer: run clave server list to see whether it was done.`
+        `The Clave app (${path.dirname(dir)}) took the request for ${request.name} but did not answer: run clave server list to see whether it was done.`,
+        1,
+        'unanswered'
       )
   }
   if (result && result.ok !== true)
@@ -849,7 +868,9 @@ async function deliver(dir, request, io) {
         typeof result.error === 'string' && result.error
           ? result.error
           : 'The Clave app refused the request'
-      )
+      ),
+      1,
+      result.withdrawn === true ? 'withdrawn' : 'refused'
     )
   return { result, file }
 }
@@ -880,7 +901,9 @@ async function serverAdd(args, io) {
       return {
         app,
         json: { queued: true, server: { name, url } },
-        text: `Queued for ${appOf(dataDir)}: it adds ${name} when it next starts. Until then the token waits in ${file}, readable by you only.`
+        text: app.running
+          ? `Queued for ${appOf(dataDir)}: the app is running but has not taken the request yet (it may be waiting on an earlier one); it adds ${name} when it does. Until then the token waits in ${file}, readable by you only.`
+          : `Queued for ${appOf(dataDir)}: it adds ${name} when it next starts. Until then the token waits in ${file}, readable by you only.`
       }
     if (!result.server || typeof result.server.id !== 'string')
       throw new Refusal('The Clave app did not answer the server it saved.')
@@ -1107,7 +1130,8 @@ export async function run(argv, overrides = {}) {
     const refusal =
       error instanceof Refusal ? error : new Refusal(`clave: ${error?.message ?? 'failed'}`)
     if (wantsJson) {
-      io.out(`${JSON.stringify({ ok: false, error: refusal.message })}\n`)
+      const reason = refusal.reason ? { reason: refusal.reason } : {}
+      io.out(`${JSON.stringify({ ok: false, error: refusal.message, ...reason })}\n`)
       io.err(`${refusal.message}\n`)
     } else if (refusal.code === 2) io.err(`${refusal.message}\n\n${USAGE}\n`)
     else io.err(`${refusal.message}\n`)

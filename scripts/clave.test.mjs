@@ -804,6 +804,8 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
     // without its own owner-only mode shows it (this machine may run 077).
     umask = process.umask(0o022)
     data = mkdtempSync(path.join(os.tmpdir(), 'clave-cli-app-'))
+    // What the app's engine writes at its first start: the sign of an app's folder.
+    writeFileSync(path.join(data, 'Local State'), '{}')
     inbox = path.join(data, 'server-inbox')
     fakeApps = []
   })
@@ -917,8 +919,40 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       expect(result.code).toBe(1)
       expect(result.json).toEqual({
         ok: false,
-        error: `No Clave app data at ${missing}: open the Clave app once on this computer, or name its data folder with --data-dir.`
+        error: `No Clave app data at ${missing}: open the Clave app once on this computer, or name its data folder with --data-dir.`,
+        reason: 'no-app-data'
       })
+    })
+
+    it('refuses a folder the app never ran in, so no token waits where no app will take it', async () => {
+      const other = mkdtempSync(path.join(os.tmpdir(), 'clave-cli-other-'))
+      try {
+        const result = await cli(
+          ['server', 'add', NAME, '--url', ADDRESS, '--data-dir', other, '--json'],
+          { stdin: SECRET }
+        )
+        expect(result.code).toBe(1)
+        expect(result.json).toEqual({
+          ok: false,
+          error: `${other} is not a Clave app's data folder (it holds none of Local State, server-inbox, server-connections.json): open the Clave app once on this computer, or name its data folder with --data-dir.`,
+          reason: 'no-app-data'
+        })
+        expect(readdirSync(other)).toEqual([])
+        // Each sign alone is enough: the engine's file, the inbox, the saved servers.
+        for (const sign of ['server-inbox', 'server-connections.json']) {
+          const folder = mkdtempSync(path.join(os.tmpdir(), 'clave-cli-sign-'))
+          try {
+            if (sign === 'server-inbox') mkdirSync(path.join(folder, sign), { mode: 0o700 })
+            else writeFileSync(path.join(folder, sign), JSON.stringify({ v: 1, connections: [] }))
+            const listed = await cli(['server', 'list', '--data-dir', folder, '--json'])
+            expect(listed.code).toBe(0)
+          } finally {
+            rmSync(folder, { recursive: true, force: true })
+          }
+        }
+      } finally {
+        rmSync(other, { recursive: true, force: true })
+      }
     })
 
     it("takes the app's default folder, never CLAVE_DATA_DIR, and never asks a server", async () => {
@@ -934,6 +968,7 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
         expect(viaEnv.code).toBe(1)
         expect(viaEnv.json.error).toContain(`No Clave app data at ${appDir}:`)
         mkdirSync(appDir, { recursive: true })
+        writeFileSync(path.join(appDir, 'Local State'), '{}')
         const found = await cli(['server', 'list', '--json'], {
           home,
           platform: 'darwin',
@@ -1005,6 +1040,18 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       )
     })
 
+    it('says a running app has not taken it yet, never that it adds it when it next starts', async () => {
+      appWatching()
+      const result = await cli(['server', 'add', NAME, '--url', ADDRESS, '--data-dir', data], {
+        stdin: SECRET,
+        io: { resultWaitMs: 100, takenWaitMs: 100, resultPollMs: 10 }
+      })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe(
+        `Queued for the Clave app (${data}): the app is running but has not taken the request yet (it may be waiting on an earlier one); it adds ${NAME} when it does. Until then the token waits in ${path.join(inbox, requests()[0])}, readable by you only.\n`
+      )
+    })
+
     it('waits for a running app and reports what it saved', async () => {
       const running = fakeApp((body) => ({
         v: 1,
@@ -1054,7 +1101,11 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
         { stdin: SECRET, io: quick }
       )
       expect(result.code).toBe(1)
-      expect(result.json).toEqual({ ok: false, error: 'The app refused [the token].' })
+      expect(result.json).toEqual({
+        ok: false,
+        error: 'The app refused [the token].',
+        reason: 'refused'
+      })
       expect(result.stderr).toBe('The app refused [the token].\n')
       expect(result.stdout + result.stderr).not.toContain(SECRET)
     })
@@ -1079,7 +1130,8 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       expect(result.code).toBe(1)
       expect(result.json).toEqual({
         ok: false,
-        error: `The Clave app (${data}) took the request for ${NAME} but did not answer: run clave server list to see whether it was done.`
+        error: `The Clave app (${data}) took the request for ${NAME} but did not answer: run clave server list to see whether it was done.`,
+        reason: 'unanswered'
       })
       expect(result.stdout + result.stderr).not.toContain(SECRET)
     })
@@ -1131,7 +1183,8 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       expect(replaced.code).toBe(1)
       expect(replaced.json).toEqual({
         ok: false,
-        error: `A newer clave server add for "${NAME}" replaced this request: its address and token are the ones the app saves.`
+        error: `A newer clave server add for "${NAME}" replaced this request: its address and token are the ones the app saves.`,
+        reason: 'withdrawn'
       })
       expect(
         requests()
@@ -1303,7 +1356,8 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
       expect(withdrawn.code).toBe(1)
       expect(withdrawn.json).toEqual({
         ok: false,
-        error: `clave server rm "${NAME}" withdrew this request.`
+        error: `clave server rm "${NAME}" withdrew this request.`,
+        reason: 'withdrawn'
       })
     })
 
