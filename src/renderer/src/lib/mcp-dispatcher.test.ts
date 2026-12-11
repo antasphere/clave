@@ -1711,6 +1711,59 @@ describe('an agent switches the account of a tab of a workspace naming one', () 
     expect(switchAccount.switchSessionAccount).not.toHaveBeenCalled()
   })
 
+  it('"any" on a server tab of a server workspace naming its account stays too', async () => {
+    const remote = resourceKey('workspace', 'srv', 'acme')
+    const tab = resourceKey('session', 'srv', 'tab-1')
+    useWorkspaceStore.setState({
+      serverWorkspaces: {
+        srv: [
+          {
+            id: remote,
+            name: 'Client A',
+            rootDir: '/acme',
+            profileFile: null,
+            createdAt: 1,
+            claudeAccount: 'Spare login'
+          }
+        ]
+      }
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: tab,
+          name: 'Agent',
+          sessionType: 'local',
+          claudeMode: true,
+          alive: true,
+          workspaceId: remote,
+          accountSwitchMode: 'automatic',
+          claudeProfileId: 'srv-spare'
+        } as never
+      ]
+    })
+    // The server's own account of that label, as resolveSessionAccountRef finds it.
+    switchAccount.resolveSessionAccountRef.mockReturnValue({
+      id: 'srv-spare',
+      label: 'Spare login'
+    })
+    try {
+      const answer = await dispatch({ sessionId: tab, account: 'any' })
+      expect(answer).toMatchObject({
+        ok: true,
+        result: {
+          account: { id: 'srv-spare' },
+          switched: false,
+          reason:
+            'The workspace "Client A" names the Claude account "Spare login": "any" stays on it. Name another account to move this tab.'
+        }
+      })
+      expect(switchAccount.switchSessionAccount).not.toHaveBeenCalled()
+    } finally {
+      useWorkspaceStore.setState({ serverWorkspaces: {} })
+    }
+  })
+
   it('an explicit label still moves it', async () => {
     switchAccount.resolveSessionAccountRef.mockReturnValue({ id: 'acc-2', label: 'Second' })
     const answer = await dispatch({ sessionId: 'tab-acme', account: 'Second' })

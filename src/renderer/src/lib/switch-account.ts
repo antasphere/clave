@@ -228,6 +228,23 @@ export function resolveAccountRef(
   throw new Error(`Unknown Claude account "${ref}". Available: ${names}`)
 }
 
+/** The account a server's workspace names (PRDCT-6183), matched in that
+ *  server's own accounts by the exact label, one account; undefined when the
+ *  workspace is not a server's or names none. A label that no longer
+ *  resolves there throws the workspace's refusal sentence. */
+function serverWorkspaceAccount<A extends { id: string; label: string }>(
+  workspaceId: string | null | undefined,
+  accounts: readonly A[]
+): A | undefined {
+  if (!workspaceId || workspaceServer(workspaceId) === null) return undefined
+  const workspace = getWorkspaceById(workspaceId)
+  const label = workspace?.claudeAccount
+  if (!isClaudeAccountLabel(label)) return undefined
+  const match = matchWorkspaceAccount(accounts, label)
+  if (match.ok) return match.account
+  throw new Error(workspaceAccountRefusal(workspace?.name ?? workspaceId, label, match))
+}
+
 /** An account an agent names for a session's move: an id, a label, or "any"
  *  for the pool's next account, all in the tab's OWNER's list (a server tab
  *  moves among that server's accounts). Throws with the names that exist. */
@@ -245,6 +262,11 @@ export function resolveSessionAccountRef(
     const named = workspaceClaudeAccountId(session.workspaceId)
     const account = named !== undefined ? view.accounts.find((a) => a.id === named) : undefined
     if (account) return account
+    // A server's workspace: its label is matched in that server's own list,
+    // the one its spawn reads (`workspaceClaudeAccountId` leaves a server's
+    // workspace to it), by the same rule.
+    const onServer = serverWorkspaceAccount(session.workspaceId, view.accounts)
+    if (onServer) return onServer
   }
   if (ref === 'any') {
     const next = nextAccountFor(session)

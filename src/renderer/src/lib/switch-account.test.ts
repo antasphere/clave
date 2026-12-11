@@ -28,6 +28,7 @@ import {
   workspaceClaudeAccountId
 } from './switch-account'
 import { useSessionStore } from '../store/session-store'
+import { useServerSettingsStore, type ServerSettings } from '../store/server-settings-state'
 
 vi.mock('../store/session-store', () => ({ useSessionStore: {} }))
 
@@ -415,6 +416,88 @@ describe("the window's launch in a workspace naming a Claude account", () => {
       serverWorkspaces: { srv: [{ ...workspace(remote, 'Build login') }] as never }
     })
     expect(workspaceClaudeAccountId(remote)).toBeUndefined()
+  })
+})
+
+describe('an agent\'s "any" on a server tab of a server workspace naming a Claude account', () => {
+  const SERVER = 'srv'
+  const remote = resourceKey('workspace', SERVER, 'acme')
+  const week = (used: number): AccountUsageSummary => {
+    const w = { ...windows[0], usedPercentage: used }
+    return { status: 'ready', error: null, windows: [w], tightest: w }
+  }
+  const account = (id: string, label: string): ServerSettings['claude'][number] =>
+    ({
+      id,
+      label,
+      hasToken: true,
+      tokenSetAt: null,
+      tokenExpiresAt: null,
+      tokenInvalid: false
+    }) as ServerSettings['claude'][number]
+  const setUp = (claudeAccount: string | undefined): Session => {
+    useServerSettingsStore.setState({
+      byServer: {
+        [SERVER]: {
+          status: 'ready',
+          error: null,
+          claude: [
+            { ...account('default', 'Default'), hasToken: false },
+            account('srv-build', 'Build login'),
+            account('srv-spare', 'Spare login'),
+            account('srv-other', 'Other login')
+          ],
+          codex: [],
+          migrated: [],
+          profiles: { customProfiles: [] } as unknown as ServerSettings['profiles'],
+          listed: { claude: true, codex: true },
+          // The pool's next from "Build login" is "Other login", the most headroom.
+          usage: {
+            claude: { 'srv-build': week(97), 'srv-spare': week(90), 'srv-other': week(10) },
+            codex: {}
+          }
+        } as ServerSettings
+      }
+    })
+    useWorkspaceStore.setState({
+      workspaces: [],
+      serverWorkspaces: {
+        [SERVER]: [
+          {
+            id: remote,
+            name: 'Client A',
+            rootDir: '/work/acme',
+            profileFile: null,
+            createdAt: 1,
+            ...(claudeAccount !== undefined && { claudeAccount })
+          }
+        ]
+      }
+    })
+    return {
+      ...session('opus'),
+      id: resourceKey('session', SERVER, 'tab-1'),
+      workspaceId: remote,
+      claudeProfileId: 'srv-build'
+    } as Session
+  }
+  afterEach(() => {
+    useServerSettingsStore.setState({ byServer: {} })
+    useWorkspaceStore.setState({ workspaces: [], serverWorkspaces: {} })
+  })
+  it("gets the server's account of that label, not the pool's next", () => {
+    const tab = setUp('Spare login')
+    expect(resolveSessionAccountRef(tab, 'claude', 'any')).toMatchObject({ id: 'srv-spare' })
+  })
+  it('throws the refusal when the label is no account of that server', () => {
+    const tab = setUp('Gone login')
+    expect(() => resolveSessionAccountRef(tab, 'claude', 'any')).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+  })
+  it("a server workspace naming none goes to the pool's next, as before", () => {
+    const tab = setUp(undefined)
+    expect(resolveSessionAccountRef(tab, 'claude', 'any')).toMatchObject({ id: 'srv-other' })
   })
 })
 
