@@ -292,6 +292,15 @@ describe("the window's launch in a workspace naming a Claude account", () => {
     setUp('Gone login')
     expect(suggested('acme')).toEqual([])
   })
+  it("a Codex launch's suggestion ignores the workspace's Claude account", () => {
+    setUp('Build login')
+    const codex = (workspaceId?: string): string[] =>
+      connectionsForModel('codex', undefined, LOCAL_SERVER_ID, workspaceId)
+        .filter((c) => c.suggested)
+        .map((c) => c.id)
+    expect(codex('acme')).toEqual(codex())
+    expect(codex('acme')).toHaveLength(1)
+  })
   it("a pin saved with no account follows the workspace's account when it changes", () => {
     setUp('Build login')
     expect(resolveAccountRef('claude', undefined, undefined, 'acme').id).toBe('build')

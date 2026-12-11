@@ -191,7 +191,9 @@ describe('getLastAgentSetup and the recommended account', () => {
       workspaces: [
         workspace('acme', 'Build login'),
         workspace('gone', 'Gone login'),
-        workspace('bare')
+        workspace('bare'),
+        // A Codex setup in a workspace naming a Claude account keeps its account.
+        workspace('cx', 'Build login')
       ] as never
     })
     useLaunchPrefsStore.setState({
