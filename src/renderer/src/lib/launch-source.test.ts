@@ -173,6 +173,25 @@ describe("a server's connections in a workspace of that server naming a Claude a
     expect(suggested(remote('gone'))).toEqual([])
   })
 
+  it("leave a Codex launch's suggestion alone in a server workspace naming a Claude account", async () => {
+    await setUp()
+    const withCodex = {
+      ...settings,
+      codex: [
+        { id: 'default', label: 'Default', kind: 'chatgpt', hasCredential: true },
+        { id: 'k2', label: 'Second key', kind: 'apiKey', hasCredential: true }
+      ]
+    } as unknown as ServerSettings
+    useServerSettingsStore.setState({ byServer: { srv: withCodex } })
+    const codex = (workspaceId: string | null): string[] =>
+      serverLaunchSource('srv', 'Box', withCodex, workspaceId)
+        .connections('codex', undefined)
+        .filter((c) => c.suggested)
+        .map((c) => c.id)
+    expect(codex(null)).toHaveLength(1)
+    expect(codex(remote('acme'))).toEqual(codex(null))
+  })
+
   it("suggest the server pool's pick, as before, in a server workspace naming none", async () => {
     await setUp()
     const pick = suggested(null)

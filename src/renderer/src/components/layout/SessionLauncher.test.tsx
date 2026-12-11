@@ -290,6 +290,20 @@ describe("the agent button's account, in a workspace naming a Claude account (PR
     g.noSuggestion = true
     expect(agentTitle(render())).toContain('Gone login (not found)')
   })
+  it('says how many accounts carry the label when it is on more than one', () => {
+    const claude = g.accounts.claude
+    g.accounts.claude = [
+      { id: 'a1', label: 'Build login', title: 'Build login', headroom: null },
+      { id: 'a2', label: 'Build login', title: 'Build login', headroom: null }
+    ]
+    try {
+      g.claudeAccount = 'Build login'
+      g.noSuggestion = true
+      expect(agentTitle(render())).toContain('Build login (2 accounts)')
+    } finally {
+      g.accounts.claude = claude
+    }
+  })
   it("on a server's workspace, names that server's account of the label, not the pool's pick", () => {
     const claude = g.accounts.claude
     g.accounts.claude = [
@@ -303,6 +317,23 @@ describe("the agent button's account, in a workspace naming a Claude account (PR
       expect(agentTitle(render())).toContain('· Build login —')
     } finally {
       g.accounts.claude = claude
+    }
+  })
+  it('a Codex button never says "(not found)", whatever the workspace names', () => {
+    const codex = g.accounts.codex
+    g.accounts.codex = [
+      { id: 'default', label: 'Default', title: 'Default', headroom: null },
+      { id: 'k2', label: 'Second key', title: 'Second key', headroom: null }
+    ]
+    try {
+      g.setupKind = 'codex'
+      g.claudeAccount = 'Gone login'
+      g.noSuggestion = true
+      const title = agentTitle(render())
+      expect(title).not.toContain('(not found)')
+      expect(title).toContain('· Default —')
+    } finally {
+      g.accounts.codex = codex
     }
   })
   it('names the suggested account when the label is found, and the selection elsewhere, as before', () => {

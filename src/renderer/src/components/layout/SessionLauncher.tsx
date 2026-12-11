@@ -86,6 +86,7 @@ import { useFleetStore } from '../../store/fleet-store'
 import { pairedServerWorkspaces, usePairingStore } from '../../store/pairing-store'
 import { getWorkspaceById, workspaceServer } from '../../store/workspace-store'
 import { workspaceClaudeAccountLabel } from '../../lib/workspace-account'
+import { matchWorkspaceAccount } from '../../../../shared/workspace-types'
 import { ServerIcon } from '@heroicons/react/24/outline'
 import { antigravityLaunchModels } from '../../../../shared/antigravity'
 
@@ -364,14 +365,21 @@ export function SessionLauncher({ onRemoteLaunch }: SessionLauncherProps): React
         ? (() => {
             const named = setupPool === 'claude' ? setup.claudeProfileId : setup.codexAccountId
             const connections = topSource.connections(setupPool, setup.model)
-            // The workspace names a Claude account no longer found (PRDCT-6183):
-            // the click is refused, so the label says that, not another account.
+            // The workspace names a Claude account no longer found, or on
+            // several accounts (PRDCT-6183): the click is refused, so the label
+            // says that, not another account.
             const written =
               setupPool === 'claude' && !named
                 ? workspaceClaudeAccountLabel(activeWorkspaceId)
                 : undefined
-            if (written !== undefined && !connections.some((c) => c.suggested))
-              return `${written} (not found)`
+            if (written !== undefined && !connections.some((c) => c.suggested)) {
+              // Matched as the click's refusal matches it: none, or several.
+              const match = matchWorkspaceAccount(topSource.accounts(setupPool), written)
+              if (!match.ok)
+                return match.why === 'many'
+                  ? `${written} (${match.count} accounts)`
+                  : `${written} (not found)`
+            }
             return (
               connections.find((c) => (named ? c.id === named : c.suggested)) ??
               (named
