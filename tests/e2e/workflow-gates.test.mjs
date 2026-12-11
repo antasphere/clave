@@ -15,6 +15,10 @@ const expectedGates = new Map([
     'Gate, the terminal process from the built bundle',
     'npx vitest run scripts/server-process.test.mjs src/main/terminal-process'
   ],
+  [
+    "Gate, the daemon's title opt-out booted, with its keychain file",
+    'npx vitest run scripts/server-no-titles.test.mjs'
+  ],
   ['Gate, the server spec with the server in-process', 'node tests/e2e/run.mjs server-boot'],
   ['Gate, the server spec with the server attached', 'node tests/e2e/run.mjs server-boot'],
   ['Gate, the server spec with the server separate', 'node tests/e2e/run.mjs server-boot'],
@@ -44,6 +48,7 @@ const gatePartitions = new Map([
   ['Gate, actual renderer and native view module audit', '1'],
   ['Gate, the packaged app loads what its bundles require', '3'],
   ['Gate, the terminal process from the built bundle', '2'],
+  ["Gate, the daemon's title opt-out booted, with its keychain file", '2'],
   ['Gate, the server spec with the server in-process', '2'],
   ['Gate, the server spec with the server attached', '4'],
   ['Gate, the server spec with the server separate', '3'],
@@ -77,8 +82,9 @@ describe('the required CI check cannot silently lose execution', () => {
     const normal = JSON.parse([...expression.matchAll(/fromJSON\('([^']+)'\)/g)][1][1])
     expect(normal).toEqual(['1', '2', '3', '4', '5'])
     // Two gates a host, and a third on the two that hold the chat's own
-    // (PRDCT-4664), each about twenty seconds.
-    const gatesOn = { 1: 3, 2: 2, 3: 3, 4: 2, 5: 2 }
+    // (PRDCT-4664), each about twenty seconds; host 2 also boots the daemon's
+    // title opt-out, a few seconds beside the other server process gate.
+    const gatesOn = { 1: 3, 2: 3, 3: 3, 4: 2, 5: 2 }
     for (const host of normal)
       expect([...gatePartitions.values()].filter((task) => task === host)).toHaveLength(
         gatesOn[host]
