@@ -74,3 +74,12 @@ export function workspaceNamesClaudeAccountAnywhere(
 ): boolean {
   return workspaceNamesClaudeAccount(workspaceId) || serverWorkspaceNamesClaudeAccount(workspaceId)
 }
+
+/** The label a workspace names for its Claude account (PRDCT-6183), this
+ *  Mac's or a server's, as it is written; undefined when it names none. */
+export function workspaceClaudeAccountLabel(
+  workspaceId: string | null | undefined
+): string | undefined {
+  const label = workspaceId ? getWorkspaceById(workspaceId)?.claudeAccount : undefined
+  return isClaudeAccountLabel(label) ? label : undefined
+}

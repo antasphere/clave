@@ -47,7 +47,11 @@ const g = vi.hoisted(() => ({
   catalog: null as unknown,
   usageLines: {} as Record<string, string>,
   /** What each connection's tabs used today (PRDCT-4551). */
-  harnessLines: {} as Record<string, string>
+  harnessLines: {} as Record<string, string>,
+  /** The Claude account the workspace names (PRDCT-6183), and whether the
+   *  source finds it (a label gone suggests no connection). */
+  claudeAccount: undefined as string | undefined,
+  noSuggestion: false
 }))
 
 vi.mock('@clave/ui/components', () => {
@@ -112,7 +116,11 @@ vi.mock('../../store/usage-store', () => ({
 }))
 vi.mock('../../store/workspace-store', () => ({
   useWorkspaceStore: select(() => ({ activeWorkspaceId: 'ws' })),
-  getWorkspaceById: () => ({ id: 'ws', rootDir: '/repo' }),
+  getWorkspaceById: () => ({
+    id: 'ws',
+    rootDir: '/repo',
+    ...(g.claudeAccount !== undefined && { claudeAccount: g.claudeAccount })
+  }),
   workspaceServer: () => null
 }))
 vi.mock('../../store/launch-prefs', () => ({
@@ -189,7 +197,7 @@ vi.mock('../../lib/launch-source', () => {
         usable: !g.spent.has(`${a.id}:${model}`),
         suggested: false
       }))
-      const pick = list.find((c) => c.usable)
+      const pick = g.noSuggestion ? undefined : list.find((c) => c.usable)
       if (pick) pick.suggested = true
       return list
     },
@@ -233,7 +241,29 @@ beforeEach(() => {
   g.catalog = null
   g.usageLines = {}
   g.harnessLines = {}
+  g.claudeAccount = undefined
+  g.noSuggestion = false
   vi.stubGlobal('window', {})
+})
+
+describe("the agent button's account, in a workspace naming a Claude account (PRDCT-6183)", () => {
+  const agentTitle = (html: string): string =>
+    /data-launcher-agent="[^"]*"[^>]*title="([^"]*)"|title="([^"]*)"[^>]*data-launcher-agent/
+      .exec(html)
+      ?.slice(1)
+      .find(Boolean) ?? ''
+  it('names the label as written, not found, when the source finds no account of it', () => {
+    g.claudeAccount = 'Gone login'
+    g.noSuggestion = true
+    expect(agentTitle(render())).toContain('Gone login (not found)')
+  })
+  it('names the suggested account when the label is found, and the selection elsewhere, as before', () => {
+    g.claudeAccount = 'Build login'
+    expect(agentTitle(render())).toContain('· Work —')
+    g.claudeAccount = undefined
+    g.noSuggestion = true
+    expect(agentTitle(render())).toContain('· Work —')
+  })
 })
 
 describe('the rows are the installed harnesses', () => {
