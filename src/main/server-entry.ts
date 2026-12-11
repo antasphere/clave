@@ -23,8 +23,6 @@
  * `scripts/install-server.sh` installed is also told `--install-name`,
  * `--install-script` and `--install-ref`, and upgrades itself to the version
  * a Mac asks for (`server/self-upgrade.ts`); without them it says it cannot.
- * `--container` (or `/.dockerenv`, `/run/.containerenv`) says it runs in a
- * container, so a new image is how it upgrades (PRDCT-6182).
  * `--test-upgrade-idle-ms <n>` shortens the minute of no working agent an
  * upgrade waits for, under `--test-no-activate` only.
  *
