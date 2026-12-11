@@ -86,6 +86,8 @@ import { QUIT_CEILING_MS, QUIT_HAMMER_MS, runQuitCleanup } from './quit-cleanup'
 import { startClaveServer, stopClaveServer } from './server/clave-server'
 import { quitActivityRecord } from './activity/service'
 import { markClaveServerBootSettled } from './server/endpoint'
+import { fleetConnectionsChanged, serverConnectionRegistry } from './ipc-handlers/server-handlers'
+import { startServerInbox } from './server-connections/inbox'
 import { setClaveServerEndpoint, setServerExternal, isServerExternal } from './server/endpoint'
 import { getSessionHost, setSessionHost } from './sessions/host'
 import { sessionManager } from './sessions/session-manager'
@@ -730,6 +732,20 @@ app.whenReady().then(() => {
       updatesKeyBindingsChanged()
     }
   })
+  // PRDCT-6217: `clave server add|rm` from a shell, taken through the inbox of
+  // saved servers; after the IPC handlers, so the windows hear the change, and
+  // at ready, so the OS encryption the tokens are sealed with is there.
+  try {
+    const serverInbox = startServerInbox({
+      dir: join(app.getPath('userData'), 'server-inbox'),
+      registry: serverConnectionRegistry,
+      changed: fleetConnectionsChanged,
+      log: (line) => console.log(line)
+    })
+    app.on('will-quit', () => serverInbox.stop())
+  } catch (err) {
+    console.error('[server-inbox] could not start:', err)
+  }
   // PRDCT-4832: the update key, held system-wide only while an update waits or plays.
   registerUpdatesKey()
   app.on('will-quit', () => releaseUpdatesKey())

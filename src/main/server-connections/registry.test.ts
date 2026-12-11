@@ -57,6 +57,25 @@ describe('saved server connection registry', () => {
       (await registry.save({ id: a.id, name: 'Renamed', url: 'https://vps.tailnet.test' })).id
     ).toBe(a.id)
   })
+  it('stamps each connection by its address and credential, never by the token itself (PRDCT-6217)', async () => {
+    const a = await registry.save(input())
+    expect(a.stamp).toMatch(/^[0-9a-f]{16}$/)
+    expect(a.stamp).not.toContain(secret)
+    // Turning it off and on, or renaming it, keeps the stamp: the connection is the same.
+    expect(registry.disconnect(a.id).stamp).toBe(a.stamp)
+    expect(registry.connect(a.id).stamp).toBe(a.stamp)
+    expect((await registry.save({ id: a.id, name: 'Renamed', url: a.url })).stamp).toBe(a.stamp)
+    // A new token, or a new address, moves it: a window holding the old one connects again.
+    const token = await registry.save({ id: a.id, name: 'Renamed', url: a.url, token: 'other' })
+    expect(token.stamp).not.toBe(a.stamp)
+    const address = await registry.save({
+      id: a.id,
+      name: 'Renamed',
+      url: 'https://vps.tailnet.test'
+    })
+    expect(address.stamp).not.toBe(token.stamp)
+    expect(new ServerConnectionRegistry(ports).list()[0].stamp).toBe(address.stamp)
+  })
   it('distinguishes disabling from removal and preserves credentials across reconnect', async () => {
     const a = await registry.save(input())
     expect(registry.disconnect(a.id).enabled).toBe(false)

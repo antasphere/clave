@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   LOCAL_SERVER_ID,
   type SaveServerConnection,
@@ -50,7 +50,11 @@ const publicConnection = (record: StoredConnection): SavedServerConnection => ({
   id: record.id,
   name: record.name,
   url: record.url,
-  enabled: record.enabled
+  enabled: record.enabled,
+  stamp: createHash('sha256')
+    .update(`${record.url}\n${record.credentialRef}`)
+    .digest('hex')
+    .slice(0, 16)
 })
 
 /** Main owns both this document and its secrets. No public result contains a

@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   exposed: new Map<string, unknown>(),
   invoke: vi.fn(),
   disabled: new Set<string>(),
+  /** The stamp each saved connection reports (its address and credential's digest). */
+  stamps: new Map<string, string>(),
   calls: [] as Array<{ owner: string; method: string; args: unknown[] }>,
   /** What a server's `nest` throws instead of answering, when set. */
   nestAnswers: null as unknown,
@@ -391,6 +393,7 @@ beforeEach(async () => {
   vi.resetModules()
   mocks.calls.length = 0
   mocks.disabled.clear()
+  mocks.stamps.clear()
   mocks.events.clear()
   mocks.registries.clear()
   mocks.revisions.clear()
@@ -419,7 +422,8 @@ async function defaultInvoke(channel: string, ...args: unknown[]): Promise<unkno
         id,
         name: id,
         url: `http://owner-${id}`,
-        enabled: !mocks.disabled.has(id)
+        enabled: !mocks.disabled.has(id),
+        stamp: mocks.stamps.get(id) ?? 'one'
       }))
     if (channel === 'server:fleet:disconnect') {
       mocks.disabled.add(String(args[0]))
@@ -457,6 +461,40 @@ afterEach(() => {
 })
 
 describe('desktop owner routing', () => {
+  it('connects again when the address or credential changed elsewhere (PRDCT-6217)', async () => {
+    const endpointReads = (): number =>
+      mocks.invoke.mock.calls.filter(
+        ([channel, id]) => channel === 'server:fleet:endpoint' && id === 'a'
+      ).length
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    const first = endpointReads()
+    expect(first).toBeGreaterThan(0)
+    // The same stamp: the connection is kept, its endpoint not read again.
+    await api.fleetList()
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    expect(endpointReads()).toBe(first)
+    // A token replaced by `clave server add` (or another window): connected again.
+    mocks.stamps.set('a', 'two')
+    await api.fleetList()
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    expect(endpointReads()).toBeGreaterThan(first)
+  })
+  it('drops its connection when the server is turned off elsewhere, the stamp unchanged (PRDCT-6217)', async () => {
+    const endpointReads = (): number =>
+      mocks.invoke.mock.calls.filter(
+        ([channel, id]) => channel === 'server:fleet:endpoint' && id === 'a'
+      ).length
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    const first = endpointReads()
+    // Another window (or `clave server rm`'s neighbour) turns it off, then on.
+    mocks.disabled.add('a')
+    await api.fleetList()
+    mocks.disabled.delete('a')
+    await api.fleetList()
+    // The connection was torn down while it was off: this window connects again.
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    expect(endpointReads()).toBeGreaterThan(first)
+  })
   it('reads a timeline from its qualified owner, retaining cursor/positions and scoping session references', async () => {
     for (const owner of ['a', 'b']) {
       const page = await api.sessionsTimeline(resourceKey('session', owner, 'same'), 5, 20)
