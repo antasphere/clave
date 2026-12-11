@@ -20,6 +20,7 @@ import {
   sessionSwitchTargets,
   accountForLaunch,
   nextAccountFor,
+  landingForSession,
   resolveAccountRef,
   connectionsForModel,
   heldByWorkspaceAccount,
@@ -292,6 +293,22 @@ describe("the window's launch in a workspace naming a Claude account", () => {
     setUp('Gone login')
     expect(suggested('acme')).toEqual([])
   })
+  it("a move to Claude lands on the workspace's account; a gone label is refused; elsewhere and for Codex, as before", () => {
+    setUp('Build login')
+    const tab = (workspaceId?: string): Session =>
+      ({ ...session('opus'), id: 'tab-1', ...(workspaceId && { workspaceId }) }) as Session
+    const before = landingForSession(tab(), 'claude')?.account.id
+    expect(before).not.toBe('build')
+    expect(landingForSession(tab('acme'), 'claude')?.account.id).toBe('build')
+    expect(landingForSession(tab('bare'), 'claude')?.account.id).toBe(before)
+    expect(landingForSession(tab('acme'), 'codex')?.account.id).toEqual(
+      landingForSession(tab(), 'codex')?.account.id
+    )
+    setUp('Gone login')
+    expect(() => landingForSession(tab('acme'), 'claude')).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine'
+    )
+  })
   it("a Codex launch's suggestion ignores the workspace's Claude account", () => {
     setUp('Build login')
     const codex = (workspaceId?: string): string[] =>
@@ -470,7 +487,9 @@ describe('an agent\'s "any" on a server tab of a server workspace naming a Claud
             account('srv-spare', 'Spare login'),
             account('srv-other', 'Other login')
           ],
-          codex: [],
+          codex: [
+            { id: 'default', label: 'Default', kind: 'chatgpt', hasCredential: true }
+          ] as never,
           migrated: [],
           profiles: { customProfiles: [] } as unknown as ServerSettings['profiles'],
           listed: { claude: true, codex: true },
@@ -517,6 +536,20 @@ describe('an agent\'s "any" on a server tab of a server workspace naming a Claud
     expect(() => resolveSessionAccountRef(tab, 'claude', 'any')).toThrow(
       'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
     )
+  })
+  it("a server tab's move to Claude lands on that server's account of the label, never its Default", () => {
+    const tab = setUp('Spare login')
+    expect(landingForSession(tab, 'claude')?.account.id).toBe('srv-spare')
+    expect(() => landingForSession(setUp('Gone login'), 'claude')).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account'
+    )
+    // Naming none: the old pick, the server's Default preferred.
+    const bare = setUp(undefined)
+    const old = landingForSession({ ...bare, workspaceId: undefined } as Session, 'claude')
+    expect(landingForSession(bare, 'claude')?.account.id).toBe(old?.account.id)
+    // A move to Codex in a workspace naming a Claude account: as before.
+    const named = setUp('Spare login')
+    expect(landingForSession(named, 'codex')?.account.id).toBe('default')
   })
   it("a server workspace naming none goes to the pool's next, as before", () => {
     const tab = setUp(undefined)

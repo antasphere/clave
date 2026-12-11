@@ -151,20 +151,29 @@ export function accountForLaunch(
  *  of that server, never on one of this Mac's (PRDCT-4328); null while the
  *  server's list is not read yet. No session: this Mac's pool. */
 export function landingForSession(
-  session: { id: string } | undefined,
+  session: { id: string; workspaceId?: string | null } | undefined,
   provider: AccountProvider,
   model?: string
 ): { account: { id: string; label: string }; summary: AccountUsageSummary | undefined } | null {
   const view = session ? sessionAccountView(session, provider) : null
+  // A move to Claude in a workspace naming a Claude account (PRDCT-6183)
+  // lands on that account, as a launch naming none does: this Mac's, or the
+  // server's of that label. A label that no longer resolves throws the
+  // workspace's refusal, never a landing on another account or on Default.
+  const workspaceId = session?.workspaceId
   if (!view || !view.remote) {
     const account =
       provider === 'codex'
         ? accountForLaunch('codex', undefined, model)
-        : accountForLaunch('claude', undefined, model)
+        : accountForLaunch('claude', undefined, model, workspaceId)
     const usage = ownerAccountView(LOCAL_SERVER_ID, provider).usage[account.id]
     return { account, summary: claudeUsageForModel(usage, model) }
   }
   if (!view.known) return null
+  if (provider === 'claude' && serverWorkspaceNamesClaudeAccount(workspaceId, view.owner)) {
+    const account = serverWorkspaceAccount(workspaceId, view.accounts)
+    if (account) return { account, summary: claudeUsageForModel(view.usage[account.id], model) }
+  }
   const id = pickAccount({
     accounts: poolOf(view),
     usage: viewUsageForModel(view, model),
