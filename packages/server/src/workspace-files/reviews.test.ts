@@ -14,7 +14,8 @@ const request: ReviewRequest = {
   autoCommands: [],
   prompts: ['P'],
   dangerous: false,
-  routines: []
+  routines: [],
+  pages: []
 }
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
 

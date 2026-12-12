@@ -2448,6 +2448,10 @@ canvas[data-orb-state] {
    column. The Extensions pane is the same shape and takes the same class. */
 .settings-scroller {
   flex: 1 1 0%;
+  /* A flex item's floor is its content's widest line: without this, a narrow
+     column (both sidebars open) left the page at that width, clipped by the
+     card under the right sidebar instead of narrowing with it. */
+  min-width: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -9173,12 +9177,12 @@ button.term-agent-model:focus-visible {
   min-height: var(--control-h-md);
   padding: calc(var(--spacing) * 1) calc(var(--spacing) * 2) 0 calc(var(--spacing) * 4);
 }
+/* A long title wraps beside its note rather than being cut (PRDCT-6246: "On
+   the machine where the workspace … is registered"). */
 .routines-section-title {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: 11px;
   font-weight: var(--font-weight-medium);
   letter-spacing: 0.02em;

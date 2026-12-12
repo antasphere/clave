@@ -372,3 +372,51 @@ describe('where a routine runs (PRDCT-4241)', () => {
     expect(byName.published.report.publish).toBe(true)
   })
 })
+
+describe('a placement on a workspace (PRDCT-6246)', () => {
+  const identity: ServerIdentity = { id: 'srv', name: 'mac' }
+  it('runs here when a workspace of this server carries the key, exactly', () => {
+    const placement = placementOf({ runsOn: 'workspace:tasks.acme' })
+    expect(placement).toEqual({ kind: 'workspace', key: 'tasks.acme' })
+    expect(placementProblem(placement)).toBeNull()
+    expect(runsOn(placement, identity, ['tasks.acme'])).toBe(true)
+    expect(runsOn(placement, identity, ['Tasks.Acme', 'other'])).toBe(false)
+    expect(runsOn(placement, identity)).toBe(false)
+  })
+
+  it('is invalid with a malformed key, and runs nowhere', () => {
+    const placement = placementOf({ runsOn: 'workspace:' })
+    expect(placement.kind).toBe('malformed')
+    expect(placementProblem(placement)).toMatch(/names no workspace key/)
+    expect(runsOn(placement, identity, [''])).toBe(false)
+    // `every` and a server's own name keep working.
+    expect(runsOn(placementOf({ runsOn: 'every' }), identity)).toBe(true)
+    expect(runsOn(placementOf({ runsOn: 'MAC' }), identity)).toBe(true)
+  })
+
+  it('in a .clave file too', async () => {
+    template(root, 'workspace-health')
+    const file = profile(root, 'default', {
+      name: 'G',
+      cwd: '.',
+      sessions: [],
+      terminals: [],
+      routines: [
+        health({ runsOn: 'workspace:home' }),
+        health({ name: 'Bad', runsOn: 'workspace:-x' })
+      ]
+    })
+    const files = new WorkspaceFiles(memoryWorkspaceFilesStorage())
+    files.trustRoot(root)
+    const { declarations } = await resolveRoutines(
+      files,
+      [{ id: 'ws', name: 'W', rootDir: root, profileFile: file, key: 'home' }],
+      undefined,
+      identity
+    )
+    expect(declarations.map((d) => [d.name, d.runsOn, d.runsHere, d.invalid === null])).toEqual([
+      ['Workspace health', 'workspace:home', true, true],
+      ['Bad', null, false, false]
+    ])
+  })
+})

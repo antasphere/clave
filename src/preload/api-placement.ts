@@ -236,6 +236,12 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   'artefacts.onChanged': routed,
   'artefacts.onPreviewExited': routed,
   'artefacts.onPresentRequested': routed,
+  // ── PRDCT-6246: a group's pages, on the server that read its `.clave` (by its id) ──
+  'pages.hold': routed,
+  'pages.release': routed,
+  'pages.rebuild': routed,
+  'pages.state': routed,
+  'pages.onChanged': routed,
   'presentation.show': localBecause(
     "the window is this Mac's: a server tab's preview reaches it through the forward its hold opened"
   ),

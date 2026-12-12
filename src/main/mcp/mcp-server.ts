@@ -1071,7 +1071,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
     'clave_create_group',
     {
       description:
-        "Create a new (empty) group in the Clave sidebar. Returns the new groupId. Follow up with clave_open_session to put a tab in it — some interactions prune empty groups. A group's routines (the scheduled agent sessions of ADR 0004) are declared in the .clave file alone; this tool takes none.",
+        "Create a new (empty) group in the Clave sidebar. Returns the new groupId. Follow up with clave_open_session to put a tab in it — some interactions prune empty groups. A group's routines (the scheduled agent sessions of ADR 0004) and its pages (the buttons on its row whose page a command builds or a folder holds) are declared in the .clave file alone, or added by an add-on (`clave addon add`); this tool takes neither.",
       inputSchema: {
         name: z.string().describe('Display name for the group'),
         prompt: z

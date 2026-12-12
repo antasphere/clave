@@ -79,6 +79,10 @@ export { DecisionsPort, type DecisionsService } from './decisions/port'
 import { ArtefactsPort, type ArtefactsService } from './artefacts/port'
 
 export { ArtefactsPort, type ArtefactsService } from './artefacts/port'
+// ── PRDCT-6246: the pages ──
+import { PagesPort, type PagesService } from './addons/port'
+
+export { PagesPort, type PagesService } from './addons/port'
 
 export interface ServerPorts {
   readonly requests?: RequestsService
@@ -146,6 +150,9 @@ export interface ServerPorts {
   // ── PRDCT-4472: the artefacts ──
   /** A session's HTML artefact, its preview and its versions, run by this server. `ArtefactsPort.none` when absent: every call refused as unavailable. */
   readonly artefacts?: ArtefactsService
+  // ── PRDCT-6246: the pages ──
+  /** The pages of add-ons and `.clave` groups, built and served by this server. `PagesPort.none` when absent: every call refused as unavailable. */
+  readonly pages?: PagesService
 }
 
 /** Every port as a layer, the domain's `none` where the entry gave nothing. */
@@ -181,6 +188,8 @@ export const PortsLive = (
   | DecisionsPort
   // ── PRDCT-4472: the artefacts ──
   | ArtefactsPort
+  // ── PRDCT-6246: the pages ──
+  | PagesPort
 > => {
   // One instance for both ports: `none` is a getter that builds a new one.
   const sidebar = ports.sidebar ?? SidebarLayoutsPort.none
@@ -214,6 +223,8 @@ export const PortsLive = (
     // ── PRDCT-5179: the decisions ──
     DecisionsPort.layer(ports.decisions ?? DecisionsPort.none),
     // ── PRDCT-4472: the artefacts ──
-    ArtefactsPort.layer(ports.artefacts ?? ArtefactsPort.none)
+    ArtefactsPort.layer(ports.artefacts ?? ArtefactsPort.none),
+    // ── PRDCT-6246: the pages ──
+    PagesPort.layer(ports.pages ?? PagesPort.none)
   )
 }

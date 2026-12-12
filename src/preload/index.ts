@@ -57,7 +57,8 @@ import type {
   // ── Lane B (harness wave): provider connections ──
   ProviderConnection,
   ProviderConnectionAddInput,
-  TabProjectsRead
+  TabProjectsRead,
+  PageStateData
 } from './index.d'
 import { createMethodRouter, type Endpoint } from '@clave/client/router'
 import { dualListener, workspaceStatePick, type WorkspaceStateFold } from './dual-listener'
@@ -82,7 +83,11 @@ import { selectAdoptableRecords, type AdoptionScope } from '../shared/adoption-s
 import type { SessionRecord as WireSessionRecord } from '@clave/contract/sessions'
 import type { WorkAssignment, WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import type { NestResult } from '@clave/contract/nest-rules'
-import type { ServerPairingChange, ServerPairings } from '@clave/contract/fleet'
+import type {
+  LOCAL_SERVER_ID as LocalServerId,
+  ServerPairingChange,
+  ServerPairings
+} from '@clave/contract/fleet'
 import {
   MIC_GET_ACCESS_CHANNEL,
   MIC_REQUEST_ACCESS_CHANNEL,
@@ -335,6 +340,17 @@ const serverWithin = (ms: number): Promise<Backing | null> =>
  * that server, DIGEST_SERVER_WAIT_MS at most, and a server that never comes
  * is a rejection the card says as "the server did not answer".
  */
+/** This Mac's own server id (PRDCT-6246), typed against the contract's
+ *  constant: the preload imports nothing of the contract at window start. */
+const LOCAL_SERVER_ID: typeof LocalServerId = 'local'
+/** A call only the server answers (PRDCT-6246): waits for it, as the digests' do. */
+const viaServerOnly =
+  <A extends unknown[], R>(call: (backing: Backing, ...args: A) => Promise<R>) =>
+  async (...args: A): Promise<R> => {
+    const backing = serverBacking ?? (await serverWithin(DIGEST_SERVER_WAIT_MS))
+    if (!backing) throw new Error('The server did not answer')
+    return call(backing, ...args)
+  }
 const viaOwnServer = <A extends unknown[], R>(route: {
   ipc: (...args: A) => Promise<R>
   server: (backing: Backing, ...args: A) => Promise<R>
@@ -1019,7 +1035,8 @@ const workspaceFilesRelay = createReviewRelay({
       autoCommands: [...review.autoCommands],
       prompts: [...review.prompts],
       dangerous: review.dangerous,
-      ...(review.routines ? { routines: [...review.routines] } : {})
+      ...(review.routines ? { routines: [...review.routines] } : {}),
+      ...(review.pages ? { pages: [...review.pages] } : {})
     }) as Promise<{ response: 0 | 1 | 2; checkboxChecked: boolean }>,
   answer: (reviewId, answer) => {
     if (!answerReviewOn) return Promise.reject(new Error('no server to answer the review on'))
@@ -2050,6 +2067,46 @@ const electronAPI = {
 
   onSecretRequestsChanged: (callback: (requests: unknown[]) => void) =>
     createIpcListener<[unknown[]]>('secret:requests-changed', callback),
+
+  // ── PRDCT-6246: a group's pages, on this Mac's own server: the server
+  // alone builds and serves them (main has no road of its own), so a call
+  // waits for it. A connected server's are routed by `createFleetDesktop`. ──
+  pages: {
+    hold: viaServerOnly(async ({ api }, _serverId: string, key: string, holdId?: string) => {
+      const held = await api.addons.holdPage(key, holdId)
+      return {
+        holdId: held.holdId,
+        state: loose<PageStateData>(held.state),
+        url: held.preview?.url ?? null,
+        ttlMs: held.preview?.ttlMs ?? null
+      }
+    }),
+    release: viaServerOnly(({ api }, _serverId: string, key: string, holdId: string) =>
+      api.addons.releasePage(key, holdId)
+    ),
+    rebuild: viaServerOnly(async ({ api }, _serverId: string, key: string) =>
+      loose<PageStateData>(await api.addons.rebuildPage(key))
+    ),
+    state: viaServerOnly(async ({ api }, _serverId: string, key: string) =>
+      loose<PageStateData>(await api.addons.pageState(key))
+    ),
+    // Main never sends on this channel: the push side alone delivers.
+    onChanged: (
+      callback: (
+        serverId: string,
+        event: { key: string; state: PageStateData; updated: boolean }
+      ) => void
+    ): (() => void) =>
+      viaServerEvent<'page.changed', { key: string; state: PageStateData; updated: boolean }>(
+        'pages:changed',
+        'page.changed',
+        (event) => ({
+          key: event.key,
+          state: loose<PageStateData>(event.state),
+          updated: event.updated
+        })
+      )((value) => callback(LOCAL_SERVER_ID, value))
+  },
 
   // ── PRDCT-4474: a session's artefact, on the server the session runs on.
   // This Mac's own server here, on the digests' road (`viaOwnServer`): main

@@ -1,5 +1,5 @@
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
-import { RUNS_EVERYWHERE } from '@clave/contract/server-name'
+import { RUNS_EVERYWHERE, workspacePlacementKey } from '@clave/contract/server-name'
 import type { RoutineBadge, RoutineBadgeState } from './routine-badge'
 import { routineBadge } from './routine-badge'
 import type { RoutineSurface } from './routine-servers'
@@ -31,13 +31,29 @@ export interface RoutineSection {
   surfaces: RoutineSurface[]
 }
 
-/** Who answers to a surface's machine name, for the section's key. */
+/** A `workspace:<key>` placement in words (PRDCT-6246): where it runs, and
+ *  what is wrong when no machine holds the workspace; null for any other. */
+export function workspacePlacementWords(
+  placement: string | null
+): { where: string; nobody: string } | null {
+  const key = placement ? workspacePlacementKey(placement) : null
+  if (typeof key !== 'string') return null
+  return {
+    where: `on the machine where the workspace ${key} is registered`,
+    nobody: `No machine holds the workspace ${key}`
+  }
+}
+
+/** Who answers to a surface's machine name, for the section's key. A
+ *  machine name is matched case-insensitively, a workspace key exactly. */
 const sectionIdOf = (s: RoutineSurface): string =>
   s.runsOn === 'here'
     ? LOCAL_SERVER_ID
     : s.reachable
       ? s.serverId
-      : `away:${(s.placement ?? '').toLowerCase()}`
+      : workspacePlacementWords(s.placement)
+        ? `away:${(s.placement ?? '').trim()}`
+        : `away:${(s.placement ?? '').toLowerCase()}`
 
 export function sectionsOf(
   surfaces: ReadonlyArray<RoutineSurface>,
@@ -58,17 +74,20 @@ export function sectionsOf(
               : s.problem === 'absent'
                 ? 'absent'
                 : 'away'
+      // A workspace no machine holds: the section says what the placement
+      // is, and that nobody holds it (PRDCT-6246).
+      const words = kind === 'unknown' ? workspacePlacementWords(s.placement) : null
       section = {
         id,
         kind,
-        title: kind === 'here' ? localName : s.serverName,
+        title: kind === 'here' ? localName : words ? capitalize(words.where) : s.serverName,
         note:
           kind === 'away'
             ? 'Not connected'
             : kind === 'absent'
               ? 'Does not read this file'
               : kind === 'unknown'
-                ? 'No machine by that name'
+                ? (words?.nobody ?? 'No machine by that name')
                 : null,
         serverId: s.reachable ? s.serverId : LOCAL_SERVER_ID,
         canCreate: kind === 'here' || kind === 'server',
@@ -112,3 +131,5 @@ export function aggregateBadge(surfaces: ReadonlyArray<RoutineSurface>): Routine
 /** Whether a surface runs on every machine: shown under each, the same name twice. */
 export const runsEverywhere = (s: Pick<RoutineSurface, 'placement'>): boolean =>
   (s.placement ?? '').toLowerCase() === RUNS_EVERYWHERE
+
+const capitalize = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)

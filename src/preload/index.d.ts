@@ -411,6 +411,8 @@ export interface ClaveFileGroupData {
     rootSession?: boolean
     /** The account by label, or `any` (ADR 0002). */
     account?: string
+    /** The prompt the add-ons wrapped (PRDCT-6246): read only, never written. */
+    launchPrompt?: string
   }[]
   terminals: {
     command: string
@@ -426,6 +428,25 @@ export interface ClaveFileGroupData {
   }[]
   /** The group's routines (ADR 0004): elevated as a whole; mirrors `ClaveRoutine` of the contract. */
   routines?: ClaveFileRoutineData[]
+  /** The group's pages (PRDCT-6246): its own and its add-ons' (`source`), each with its server `key`. */
+  pages?: ClaveFilePageData[]
+  /** The add-ons the server applied to the group (PRDCT-6246). */
+  addons?: Array<{ id: string; slug: string; recordPath: string }>
+}
+
+/** A page of a group (PRDCT-6246); mirrors `ClavePage` of the contract. */
+export interface ClaveFilePageData {
+  id: string
+  title: string
+  icon?: string
+  color?: string
+  build?: string
+  folder?: string
+  watch?: string[]
+  /** The server's name for it; never written. */
+  key?: string
+  /** `addon:<id>` for an add-on's page; never written. */
+  source?: string
 }
 
 /** A routine as the file carries it (ADR 0004), its paths absolute once read. */
@@ -493,6 +514,7 @@ export interface ClaveFileWriteData {
     groupView?: boolean
   }[]
   routines?: ClaveFileRoutineData[]
+  pages?: ClaveFilePageData[]
   groups?: Array<{
     name: string
     cwd: string | null
@@ -528,6 +550,7 @@ export interface ClaveFileWriteData {
       groupView?: boolean
     }[]
     routines?: ClaveFileRoutineData[]
+    pages?: ClaveFilePageData[]
   }>
 }
 
@@ -908,6 +931,41 @@ export interface PluginSecretPrompt {
   title: string
   description?: string
 }
+/** A page's state on its server (PRDCT-6246); mirrors `PageState` of the contract. */
+export interface PageStateData {
+  key: string
+  phase: 'idle' | 'building' | 'ready' | 'failed'
+  /** The folder holds a page a window can show. */
+  rendered: boolean
+  /** The build's last lines, oldest first. */
+  log: string[]
+  /** When the folder last changed, epoch ms. */
+  changedAt: number | null
+  error: string | null
+}
+
+/** The window's road to a group's pages (PRDCT-6246), on the server that serves them. */
+export interface PagesAPI {
+  /** Hold a page (its first open builds it); call again with the holdId before
+   *  ttlMs runs out. `url` is one this window can frame, null until the folder holds a page. */
+  hold(
+    serverId: string,
+    key: string,
+    holdId?: string
+  ): Promise<{ holdId: string; state: PageStateData; url: string | null; ttlMs: number | null }>
+  release(serverId: string, key: string, holdId: string): Promise<void>
+  /** Build the page again now (the view's reload). */
+  rebuild(serverId: string, key: string): Promise<PageStateData>
+  state(serverId: string, key: string): Promise<PageStateData>
+  /** A page's build moved or its folder changed (`updated`), on any server. */
+  onChanged(
+    callback: (
+      serverId: string,
+      event: { key: string; state: PageStateData; updated: boolean }
+    ) => void
+  ): () => void
+}
+
 /** The window's road to the artefacts (PRDCT-4474). */
 export interface ArtefactsAPI {
   /** Every artefact this window can show: this Mac's own server's, and each connected server's, their session ids as the window keys them. */
@@ -1430,6 +1488,8 @@ export interface ElectronAPI extends FleetDesktopAPI {
    * its sessions, their ids keyed as the window keys them.
    */
   artefacts: ArtefactsAPI
+  /** A group's pages (PRDCT-6246), on the server that read its `.clave`. */
+  pages: PagesAPI
   presentation: PresentationAPI
   linkedDocuments: LinkedDocumentsAPI
   // ── ADR 0004: the routines a server schedules, read and driven from the toolbar ──

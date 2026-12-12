@@ -21,6 +21,7 @@ import {
 import { firstPoolOf, isAccountPoolId } from '../../shared/connection'
 import { poolsOf } from '../../shared/launch-options'
 import type { SpawnOptions } from '@clave/contract/sessions'
+import { routineWorkspace } from '@clave/contract/server-name'
 import type { ProviderConnectionView } from '@clave/contract/settings/connections'
 import {
   providerConnectionSpawnFields,
@@ -203,6 +204,9 @@ export function openProfileIdFor(
 export function resolveLaunch(routine: LaunchRequest, facts: LaunchFacts): ResolvedLaunch {
   const p = routine.launch
   const fail = (reason: string): ResolvedLaunch => ({ ok: false, reason })
+  // A machine routine (PRDCT-6246) has no workspace: none of a workspace's
+  // settings (chat default, model, account) applies to it.
+  const workspaceId = routineWorkspace(routine.workspaceId)
 
   const agent = (p.agent ?? 'claude') as RoutineAgent
   if (!AGENTS.has(agent))
@@ -280,7 +284,7 @@ export function resolveLaunch(routine: LaunchRequest, facts: LaunchFacts): Resol
       agent as HarnessId,
       form,
       profileRef,
-      routine.workspaceId
+      workspaceId
     )
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error))
@@ -294,18 +298,11 @@ export function resolveLaunch(routine: LaunchRequest, facts: LaunchFacts): Resol
     try {
       // A routine naming no model runs the one main remembers for its chat:
       // the account is judged for that one, never on the shared caps alone.
-      const model =
-        modes.model ?? facts.launchModel?.(pool, launchProfileId, routine.workspaceId ?? undefined)
+      const model = modes.model ?? facts.launchModel?.(pool, launchProfileId, workspaceId)
       // Nothing named in a workspace naming a Claude account: that account
       // and no other (PRDCT-6183); a label that no longer resolves throws its
       // refusal, which fails the run below in that sentence.
-      const resolved = resolveAccountRef(
-        facts,
-        pool,
-        p.account,
-        model,
-        routine.workspaceId ?? undefined
-      )
+      const resolved = resolveAccountRef(facts, pool, p.account, model, workspaceId)
       accountFields = spawnFieldsOf(pool, resolved)
       account = resolved.label
     } catch (error) {

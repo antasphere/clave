@@ -4,6 +4,7 @@ import { type LaunchFacts, REPORTING_AGENTS, cannotReportReason, resolveLaunch }
 import { HARNESS_BY_ID } from '../../shared/harness'
 import type { ConnectionPoolId } from '../../shared/connection'
 import type { ProviderConnectionView } from '@clave/contract/settings/connections'
+import { MACHINE_ROUTINE_WORKSPACE } from '@clave/contract/server-name'
 
 const prefs: LaunchProfilePreferences = {
   version: 1,
@@ -156,6 +157,27 @@ describe('resolveLaunch', () => {
     // A routine of another workspace keeps the selection.
     const elsewhere = resolveLaunch({ ...routine({}), workspaceId: 'other' }, named)
     expect(elsewhere.ok && elsewhere.spawn.claudeProfileId).toBe('default')
+  })
+  it('reads no workspace setting for a machine routine (PRDCT-6246): the reserved id, or an older server’s empty one', () => {
+    for (const workspaceId of [MACHINE_ROUTINE_WORKSPACE, '']) {
+      const asked: unknown[] = []
+      const looked: string[] = []
+      const machineFacts = facts({
+        ...buildLogin,
+        workspaceClaudeAccount: (id) => {
+          looked.push(id)
+          return 'Build login'
+        },
+        launchModel: (_family, _launchProfileId, id) => {
+          asked.push(id)
+          return undefined
+        }
+      })
+      const r = resolveLaunch({ ...routine({}), workspaceId }, machineFacts)
+      expect(r.ok && r.spawn.claudeProfileId).toBe('default')
+      expect(looked).toEqual([])
+      expect(asked).toEqual([undefined])
+    }
   })
   it('fails a routine naming no account when its workspace names a label that no longer resolves, in the sentence', () => {
     const gone = facts({

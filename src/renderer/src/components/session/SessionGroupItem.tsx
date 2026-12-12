@@ -4,6 +4,7 @@ import { useSessionStore, type SessionGroup, resolveColorHex } from '../../store
 import { FolderIcon, FolderOpenIcon, CommandLineIcon, PlusIcon } from '@heroicons/react/24/outline'
 import { Popover, PopoverAnchor, PopoverContent } from '@clave/ui/components'
 import { GroupTerminalsPanel } from './GroupTerminalsPanel'
+import { PageButtons } from './PageButtons'
 import { useInlineEdit } from '../../hooks/use-inline-edit'
 import { FleetGroupBadge } from '../fleet/FleetControls'
 import { sharePercent } from '@clave/contract/tab-projects-rules'
@@ -249,6 +250,12 @@ function SessionGroupItemImpl({
             you read first, so it sits at the edge where the count lands next to
             the icon it counts. The row used to lay every terminal's icon out
             here and ran off the sidebar past a handful (PRDCT-1670). */}
+        {/* The group's pages (PRDCT-6246), before its two controls. */}
+        <PageButtons
+          groupId={group.id}
+          pages={group.pages}
+          className={editing ? 'invisible' : undefined}
+        />
         <div className={cn('flex items-center gap-0.5 flex-shrink-0', editing && 'invisible')}>
           <span
             role="button"

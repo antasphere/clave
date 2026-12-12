@@ -39,7 +39,6 @@
  * directly or through anything it imports (`service-graph.test.ts`).
  */
 import { spawn as spawnChild, type ChildProcess, type SpawnOptions } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import type { ForwardRegistry } from '@clave/server/forward-registry'
@@ -57,6 +56,14 @@ import { finishesTurn } from '../../shared/turn-state'
 import { ArtefactDecks, DECKS_FILE, fileDecksStorage } from './artefact-decks'
 import { createArtefactShare } from './artefact-share'
 import { fileLinksStorage, type ArtefactLinks } from './links'
+import {
+  createPreviewHolds,
+  HOLD_TTL_MS,
+  LINGER_MS,
+  SWEEP_MS,
+  type PreviewHolds,
+  type PreviewHoldsDeps
+} from './preview-holds'
 import { PreviewServers } from './preview-servers'
 import { previewHostPath, writePreviewHost } from './preview-host'
 import { ArtefactRefusal } from './refusal'
@@ -73,14 +80,8 @@ import { runSlideless, startSlideless, type SlidelessRunDeps } from './slideless
 import { SETTINGS_FILE, SlidelessSettings } from './slideless-settings'
 import { createSlidelessSignIns } from './slideless-sign-in'
 
-/** How long a hold lives unless it is renewed. */
-export const HOLD_TTL_MS = 90_000
-/** How often the holds past their time are dropped. */
-export const SWEEP_MS = 15_000
-/** How long a preview nobody holds is kept running: a person who looks at
- *  another tab and comes back finds the page at once, where a stop at the
- *  last release would start the preview again at every return. */
-export const LINGER_MS = 60_000
+/** The holds' times (`preview-holds.ts`), as this module has always exported them. */
+export { HOLD_TTL_MS, LINGER_MS, SWEEP_MS }
 /** How long a one-shot `slideless snapshot` may run. */
 export const SNAPSHOT_COMMAND_TIMEOUT_MS = 60_000
 /** A registry to install from instead of npm's (the end-to-end specs' fixture). */
@@ -129,21 +130,11 @@ export interface ArtefactServiceHandle extends ArtefactsService {
   stop(): Promise<void>
   /** Drop the holds past their time; run every `SWEEP_MS` once started. */
   sweep(): void
-}
-
-interface Hold {
-  readonly sessionId: string
-  readonly target: string
-  expiresAt: number
-}
-
-interface Preview {
-  readonly target: string
-  /** What `PreviewServers` named this service's hold on the child. */
-  readonly holder: string
-  readonly url: string
-  readonly lease: string
-  readonly releaseLease: () => void
+  /** Another set of holds over the same previews (PRDCT-6246: a group's
+   *  pages): the same servers, forwarder, times and sweep, its own owners. */
+  previewHolds(options: Pick<PreviewHoldsDeps, 'awaited' | 'onExited'>): PreviewHolds
+  /** Throws the refusal with the sentence why while Slideless is not ready. */
+  requireSlideless(): void
 }
 
 /** The folder or file a path names, with its entry page, or the sentence why not. */
@@ -184,8 +175,6 @@ function notReady(state: SlidelessState): string | null {
       return `Slideless could not be installed on this server: ${state.error ?? 'unknown error'}`
   }
 }
-
-const portOf = (url: string): number => Number(new URL(url).port)
 
 export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle {
   const spawn = deps.spawn ?? spawnChild
@@ -277,62 +266,17 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
     resolveCli: () => resolveCli(cliDir, deps.env),
     log,
     // A preview that died under its holders: they are told, and hold again.
-    onExit: (target) => previewExited(target)
+    onExit: (target) => {
+      for (const set of holdSets) set.exited(target)
+    }
   })
-  const holds = new Map<string, Hold>()
-  const previews = new Map<string, Preview>()
-  /** A target → when its last hold went; stopped by the sweep `LINGER_MS` later. */
-  const idleSince = new Map<string, number>()
   /** Each session's last state, for the turn that ends and the tab that ended. */
   const previousState = new Map<string, AgentState>()
-  const starting = new Map<string, Promise<Preview>>()
-
-  const previewFor = (target: string): Promise<Preview> => {
-    const running = previews.get(target)
-    if (running) return Promise.resolve(running)
-    const pending = starting.get(target)
-    if (pending) return pending
-    const start = (async (): Promise<Preview> => {
-      if (!hostWritten) {
-        writePreviewHost(deps.dataDir)
-        hostWritten = true
-      }
-      let served: { url: string; holder: string }
-      try {
-        served = await servers.serve(target)
-      } catch (error) {
-        throw new ArtefactRefusal(error instanceof Error ? error.message : String(error))
-      }
-      // The first hold of a running preview registers its port: the window
-      // reaches it through the forwarder, never on this machine's loopback.
-      const { lease, release } = deps.forwards.register(portOf(served.url))
-      const preview: Preview = {
-        target,
-        holder: served.holder,
-        url: served.url,
-        lease,
-        releaseLease: release
-      }
-      previews.set(target, preview)
-      return preview
-    })().finally(() => starting.delete(target))
-    starting.set(target, start)
-    return start
-  }
-
-  /** The preview's end, whatever ended it: its lease goes with it. */
-  const forgetPreview = (target: string): Preview | undefined => {
-    const preview = previews.get(target)
-    if (!preview) return undefined
-    previews.delete(target)
-    preview.releaseLease()
-    return preview
-  }
-
-  const stopNow = (target: string): void => {
-    idleSince.delete(target)
-    const preview = forgetPreview(target)
-    if (preview) servers.release(target, preview.holder)
+  const beforeServe = (): void => {
+    if (!hostWritten) {
+      writePreviewHost(deps.dataDir)
+      hostWritten = true
+    }
   }
 
   /** Whether a session that still runs shows this target: a preview is kept
@@ -346,48 +290,30 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
         deps.sessions.knows(sessionId)
     )
 
-  /** A target lost its last hold: kept a minute when a running session shows
-   *  it (the sweep stops it then), stopped at once otherwise. */
-  const noteIfUnheld = (target: string): void => {
-    for (const hold of holds.values()) if (hold.target === target) return
-    if (!previews.has(target)) return
-    if (!awaited(target)) stopNow(target)
-    else if (!idleSince.has(target)) idleSince.set(target, now())
-  }
-
-  const dropHold = (holdId: string): void => {
-    const hold = holds.get(holdId)
-    if (!hold) return
-    holds.delete(holdId)
-    noteIfUnheld(hold.target)
-  }
-
-  const dropSessionHolds = (sessionId: string): void => {
-    for (const [holdId, hold] of [...holds]) if (hold.sessionId === sessionId) dropHold(holdId)
-  }
-
-  /** The holds a session has on one of its artefacts. */
-  const dropTargetHolds = (sessionId: string, target: string): void => {
-    for (const [holdId, hold] of [...holds])
-      if (hold.sessionId === sessionId && hold.target === target) dropHold(holdId)
-  }
-
-  function previewExited(target: string): void {
-    idleSince.delete(target)
-    forgetPreview(target)
-    const told = new Set<string>()
-    for (const [holdId, hold] of [...holds]) {
-      if (hold.target !== target) continue
-      holds.delete(holdId)
-      told.add(hold.sessionId)
+  /** The artefacts' holds, by session: a target that lost its last hold is
+   *  kept a minute when a running session shows it (the sweep stops it
+   *  then), stopped at once otherwise; a preview that died under its holders
+   *  is said to their sessions, which hold again. */
+  const holds = createPreviewHolds({
+    servers,
+    forwards: deps.forwards,
+    now,
+    beforeServe,
+    awaited,
+    onExited: (_target, sessions) => {
+      for (const sessionId of sessions) tell({ _tag: 'artefact.preview_exited', sessionId })
     }
-    for (const sessionId of told) tell({ _tag: 'artefact.preview_exited', sessionId })
-  }
+  })
+  /** Every set of holds over these previews: the artefacts' first. */
+  const holdSets: PreviewHolds[] = [holds]
+  const noteIfUnheld = (target: string): void => holds.noteIfUnheld(target)
+  const dropSessionHolds = (sessionId: string): void => holds.dropOwner(sessionId)
+  /** The holds a session has on one of its artefacts. */
+  const dropTargetHolds = (sessionId: string, target: string): void =>
+    holds.dropOwner(sessionId, target)
 
   const sweep = (): void => {
-    const at = now()
-    for (const [holdId, hold] of [...holds]) if (hold.expiresAt <= at) dropHold(holdId)
-    for (const [target, since] of [...idleSince]) if (at - since >= LINGER_MS) stopNow(target)
+    for (const set of holdSets) set.sweep()
   }
 
   // ── The versions ──
@@ -602,20 +528,10 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
       const link = linkOf(sessionId, target)
       if (!link) throw new ArtefactRefusal(NO_ARTEFACT_OPEN)
       readyCli()
-      const known = holdId === undefined ? undefined : holds.get(holdId)
-      const preview = await previewFor(link.target)
-      // Held again: a preview that was waiting out its minute stays.
-      idleSince.delete(link.target)
-      if (known && known.sessionId === sessionId && known.target === link.target) {
-        known.expiresAt = now() + HOLD_TTL_MS
-        return { holdId: holdId!, lease: preview.lease, url: preview.url, ttlMs: HOLD_TTL_MS }
-      }
-      const id = randomUUID()
-      holds.set(id, { sessionId, target: link.target, expiresAt: now() + HOLD_TTL_MS })
-      return { holdId: id, lease: preview.lease, url: preview.url, ttlMs: HOLD_TTL_MS }
+      return holds.hold(sessionId, holdId, link.target)
     },
     release: async (sessionId, holdId) => {
-      if (holds.get(holdId)?.sessionId === sessionId) dropHold(holdId)
+      holds.release(sessionId, holdId)
     },
     saveVersion,
     versions,
@@ -646,6 +562,20 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
       }
     },
     sweep,
+    previewHolds: (options) => {
+      const set = createPreviewHolds({
+        servers,
+        forwards: deps.forwards,
+        now,
+        beforeServe,
+        ...options
+      })
+      holdSets.push(set)
+      return set
+    },
+    requireSlideless: () => {
+      readyCli()
+    },
     start: () => {
       writePreviewHost(deps.dataDir)
       hostWritten = true
@@ -661,9 +591,7 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
       stopStates = null
       if (sweeper) clearInterval(sweeper)
       sweeper = null
-      holds.clear()
-      idleSince.clear()
-      for (const target of [...previews.keys()]) forgetPreview(target)
+      for (const set of holdSets) set.clear()
       servers.stopAll()
       // A sign-in waiting on its code ends with the server.
       signIns.stop()

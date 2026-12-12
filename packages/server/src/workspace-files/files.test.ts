@@ -219,7 +219,8 @@ describe('the review', () => {
         autoCommands: ['npm run dev'],
         prompts: ['GROUP-BRIEF drive the lane', 'S'],
         dangerous: true,
-        routines: []
+        routines: [],
+        pages: []
       }
     ])
   })

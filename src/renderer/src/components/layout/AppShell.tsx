@@ -52,7 +52,9 @@ import { GitDiffPreview } from '../git/GitDiffPreview'
 import { GitJourneyPanel } from '../git/GitJourneyPanel'
 import { Bars3BottomLeftIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
 import { cn } from '@clave/ui/components'
-import { usePinnedStore, initClaveFileWatchers } from '../../store/pinned-store'
+import { usePinnedStore, initClaveFileWatchers, livePagesOf } from '../../store/pinned-store'
+import { listenToPages } from '../../store/page-store'
+import { PageButtons } from '../session/PageButtons'
 import {
   allWorkspaces,
   findWorkspace,
@@ -107,6 +109,8 @@ import { KeymapCommandHud } from '../ui/KeymapCommandHud'
 import { connectKeymapStore, useShortcutLabel } from '../../store/keymap-store'
 import { initNavigationHistory, useNavigationStore } from '../../store/navigation-store'
 import { NavigationButtons } from './NavigationButtons'
+import { WordmarkStrip } from './Wordmark'
+import { useSidebarPrefsStore } from '../../store/sidebar-prefs-store'
 
 const sidebarTransition = {
   duration: 0.2,
@@ -412,6 +416,8 @@ export function AppShell(): React.JSX.Element {
         .getState()
         .applyWorkspaceSwitch(null, useWorkspaceStore.getState().activeWorkspaceId)
       initClaveFileWatchers()
+      // PRDCT-6246: every page change of every server, for the dots on the buttons.
+      listenToPages()
       void refreshActiveWorkspacePins()
       // The boot is complete: the saved layout is merged, the survivors are
       // back, persistence is on. The end-to-end harness waits for this mark
@@ -683,6 +689,8 @@ export function AppShell(): React.JSX.Element {
           return
         }
         if (!state.sidebarOpen) state.toggleSidebar()
+        // The switcher holding the field may be off (Appearance): shown for this search.
+        useSidebarPrefsStore.getState().setSearchRevealed(true)
         setTimeout(
           () => document.querySelector<HTMLInputElement>('[data-sidebar-search]')?.focus(),
           50
@@ -997,16 +1005,29 @@ export function AppShell(): React.JSX.Element {
             // Named so a popover anchored inside the sidebar can measure the
             // edge it has to clear (the group terminals panel).
             data-sidebar-shell
-            className="flex-shrink-0 overflow-hidden relative z-10"
+            className="flex-shrink-0 overflow-hidden relative z-10 flex flex-col bg-surface-50"
           >
-            {/* Settings mode swaps in its own navigation sidebar */}
-            {activeView === 'settings' ? (
-              <SettingsSidebar />
-            ) : activeView === 'extensions' ? (
-              <ExtensionsSidebar />
-            ) : (
-              <Sidebar />
-            )}
+            {/* The top band with the mark: the traffic-light clearance, Clave, and the offset
+                the first panel starts at. Above the swap, not inside each sidebar: the
+                sessions, Settings and Extensions sidebars replace one another whole, and a
+                band remounted with each of them made the mark jump on every step into
+                Settings. It is the same band whatever is under it, so it stays put. */}
+            <WordmarkStrip />
+            {/* Settings and Extensions swap in their own navigation under it, fading in. */}
+            <div
+              key={
+                activeView === 'settings' || activeView === 'extensions' ? activeView : 'sessions'
+              }
+              className="flex-1 min-h-0 flex flex-col view-fade-in"
+            >
+              {activeView === 'settings' ? (
+                <SettingsSidebar />
+              ) : activeView === 'extensions' ? (
+                <ExtensionsSidebar />
+              ) : (
+                <Sidebar />
+              )}
+            </div>
             {/* Resize handle — wide invisible hit area, thin visible line */}
             <div
               onMouseDown={handleResizeStart}
@@ -1160,24 +1181,28 @@ export function AppShell(): React.JSX.Element {
             {/* view-fade-in re-fires each time a hidden panel is shown (display:none
                 kills the animation, re-display restarts it). Terminals stay instant. */}
             <div
-              className={activeView === 'settings' ? 'flex-1 flex min-h-0 view-fade-in' : 'hidden'}
+              className={
+                activeView === 'settings' ? 'flex-1 flex min-h-0 min-w-0 view-fade-in' : 'hidden'
+              }
             >
               <SettingsPanel />
             </div>
             <div
-              className={activeView === 'agents' ? 'flex-1 flex min-h-0 view-fade-in' : 'hidden'}
+              className={
+                activeView === 'agents' ? 'flex-1 flex min-h-0 min-w-0 view-fade-in' : 'hidden'
+              }
             >
               <AgentChatPanel />
             </div>
             <div
               className={
-                activeView === 'extensions' ? 'flex-1 flex min-h-0 view-fade-in' : 'hidden'
+                activeView === 'extensions' ? 'flex-1 flex min-h-0 min-w-0 view-fade-in' : 'hidden'
               }
             >
               <ExtensionsPanel />
             </div>
             {activeView === 'ongoing' && (
-              <div className="flex-1 flex min-h-0 view-fade-in">
+              <div className="flex-1 flex min-h-0 min-w-0 view-fade-in">
                 <OngoingPage />
               </div>
             )}
@@ -1364,6 +1389,9 @@ function ToolbarQuickActions(): React.JSX.Element | null {
               </ToolbarTerminalPopover>
             )
           })}
+          {/* The group's pages (PRDCT-6246): shown over the pane like a
+              sidebar group's, under the pin's live group when it runs. */}
+          <PageButtons groupId={pg.activeGroupId ?? `pin:${pg.id}`} pages={livePagesOf(pg)} />
         </div>
       ))}
       <div className="w-px h-3.5 bg-border-subtle mx-0.5 flex-shrink-0" />

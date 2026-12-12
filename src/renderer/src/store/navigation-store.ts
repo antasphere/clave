@@ -15,6 +15,7 @@ import {
 import {
   applyPlace,
   focusPlace,
+  revealPlace,
   placeAlive,
   placeAsShown,
   placeLabel,
@@ -150,6 +151,8 @@ async function go(index: number): Promise<void> {
     if (!isEmptyPlace(shown)) useNavigationStore.setState({ history: replaceAt(now, at, shown) })
     // Typing goes to the tab shown, as after a click on its row, not to the button that moved.
     focusPlace(shown)
+    // The sidebar follows: the row of what now shows scrolls into sight.
+    revealPlace(shown)
   } finally {
     clearTimer()
     restoring = false

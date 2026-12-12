@@ -72,7 +72,13 @@ export const RoutineDeclaration = Schema.Struct({
   file: Schema.String,
   rootDir: Schema.String,
   group: Schema.String,
+  /** The registry workspace it belongs to; `MACHINE_ROUTINE_WORKSPACE`
+   *  (`@clave/contract/server-name`) for a routine of the machine itself, in
+   *  no workspace (PRDCT-6246: an add-on's `for: machine` routine, once per
+   *  server), and the empty id from a server older than that constant. A
+   *  consumer takes either as no workspace (`routineWorkspace`), never as an id. */
   workspaceId: Schema.String,
+  /** The workspace's name; the add-on's for a machine routine. */
   workspaceName: Schema.String,
   /** The five-field cron expression, as written. */
   schedule: Schema.String,
@@ -103,8 +109,12 @@ export const RoutineDeclaration = Schema.Struct({
    *  server's disk, or the server's own store of created routines. Absent
    *  on the wire from an older server: a reader takes it as `file`. */
   origin: Schema.optional(Schema.Literal('file', 'created')),
-  /** A created routine put on hold: listed, never ticked, Run now refused. */
+  /** A routine put on hold: listed, never ticked. A created routine's Run
+   *  now is refused while it is; an add-on's (PRDCT-6246) runs by hand. */
   paused: Schema.optional(Schema.Boolean),
+  /** Where a routine that no `.clave` file declares comes from (PRDCT-6246):
+   *  `addon:<id>` for an add-on's. Absent for a file's and a created one. */
+  source: Schema.optional(Schema.String),
   /** A created routine's prompt as written, before the `@`-tokens: what a
    *  move into a file writes, so the file keeps the tokens (PRDCT-4243). */
   promptTemplate: Schema.optional(Schema.String),

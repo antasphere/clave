@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { LOCAL_SERVER_ID, resourceKey } from '@clave/contract/fleet'
+import { MACHINE_ROUTINE_WORKSPACE } from '@clave/contract/server-name'
 import type {
   RoutineDeclaration,
   RoutineView,
@@ -340,6 +341,296 @@ describe('mergeRoutineSurfaces', () => {
       ['aa', 'Pinned'],
       ['aa', 'A own'],
       ['zz', 'B own']
+    ])
+  })
+})
+
+describe('a routine placed on a workspace, workspace:<key> (PRDCT-6246)', () => {
+  const PLACED = 'workspace:tasks.acme'
+  const brain = (rootDir: string, over: Partial<RoutineDeclaration> = {}): RoutineDeclaration =>
+    decl({ rootDir, name: 'Brain', workspaceId: 'mac-ws', runsOn: PLACED, ...over })
+
+  it('this Mac’s server holds the key: it surfaces here, once, though a connected server lists it too', () => {
+    const mine = view(brain(MAC, { runsHere: true }))
+    // The server reads the same file but holds no such workspace: it does not run it.
+    const theirs = view(brain(BOX, { runsHere: false }))
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [mine]),
+        remote: { s1: listing('s1', 'box', [theirs]) },
+        connected: new Set(['s1']),
+        workspaceKeys: { s1: ['other'] }
+      })
+    )
+    expect(out).toEqual([
+      {
+        view: mine,
+        serverId: LOCAL_SERVER_ID,
+        serverName: 'Mac',
+        runsOn: 'here',
+        reachable: true,
+        workspaceId: 'mac-ws',
+        placement: PLACED,
+        problem: null
+      }
+    ])
+  })
+
+  it('a connected server holds the key: its view surfaces once, under the Mac workspace, never also as unknown', () => {
+    const mine = view(brain(MAC, { runsHere: false }))
+    const theirs = view(brain(BOX, { runsHere: true, workspaceId: 'box-raw' }))
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [mine]),
+        remote: { s1: listing('s1', 'box', [theirs]) },
+        connected: new Set(['s1']),
+        workspaceKeys: { s1: ['tasks.acme'] }
+      })
+    )
+    expect(out).toEqual([
+      {
+        view: theirs,
+        serverId: 's1',
+        serverName: 'box',
+        runsOn: 'server',
+        reachable: true,
+        workspaceId: 'mac-ws',
+        placement: PLACED,
+        problem: null
+      }
+    ])
+  })
+
+  it('the holder is away: the keys last heard from it name it, marked offline, listed once', () => {
+    const mine = view(brain(MAC, { runsHere: false }))
+    const theirs = view(brain(BOX, { runsHere: true }))
+    const away = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [mine]),
+        remote: { s1: listing('s1', 'box', [theirs]) },
+        connected: new Set()
+      })
+    )
+    expect(away).toEqual([
+      expect.objectContaining({
+        view: mine,
+        serverId: LOCAL_SERVER_ID,
+        serverName: 'box',
+        reachable: false,
+        problem: 'offline'
+      })
+    ])
+    // Never heard from, only its keys known: named by its connection.
+    const unheard = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [mine]),
+        connectionNames: { s2: 'Build Box' },
+        workspaceKeys: { s2: ['tasks.acme'] }
+      })
+    )
+    expect(unheard).toEqual([
+      expect.objectContaining({ serverName: 'Build Box', reachable: false, problem: 'offline' })
+    ])
+  })
+
+  it('no machine holds the key: one local surface, unknown, named by its placement', () => {
+    const mine = view(brain(MAC, { runsHere: false }))
+    // A connected server reads the file but holds another workspace: not a holder.
+    const theirs = view(brain(BOX, { runsHere: false }))
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [mine]),
+        remote: { s1: listing('s1', 'box', [theirs]) },
+        connected: new Set(['s1']),
+        workspaceKeys: { s1: ['tasks.other'] }
+      })
+    )
+    expect(out).toEqual([
+      {
+        view: mine,
+        serverId: LOCAL_SERVER_ID,
+        serverName: PLACED,
+        runsOn: 'server',
+        reachable: false,
+        workspaceId: 'mac-ws',
+        placement: PLACED,
+        problem: 'unknown'
+      }
+    ])
+  })
+
+  it('a connected server holding the key but listing no such routine is absent', () => {
+    const mine = view(brain(MAC, { runsHere: false }))
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [mine]),
+        remote: { s1: listing('s1', 'box', []) },
+        connected: new Set(['s1']),
+        workspaceKeys: { s1: ['tasks.acme'] }
+      })
+    )
+    expect(out).toEqual([
+      expect.objectContaining({ serverName: 'box', reachable: false, problem: 'absent' })
+    ])
+  })
+
+  it('a name placement and a workspace placement in one list: each on its machine, each once', () => {
+    const byName = view(decl({ rootDir: MAC, name: 'Digest', runsOn: 'box', runsHere: false }))
+    const byKey = view(brain(MAC, { runsHere: false }))
+    const lost = view(brain(MAC, { name: 'Lost', runsOn: 'workspace:nobody', runsHere: false }))
+    const boxDigest = view(decl({ rootDir: BOX, name: 'Digest', runsOn: 'box' }))
+    const studioBrain = view(brain(BOX, { runsHere: true }))
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [byName, byKey, lost]),
+        remote: {
+          s1: listing('s1', 'box', [boxDigest, view(brain(BOX, { runsHere: false }))]),
+          s2: listing('s2', 'studio', [
+            view(decl({ rootDir: BOX, name: 'Digest', runsOn: 'box', runsHere: false })),
+            studioBrain
+          ])
+        },
+        connected: new Set(['s1', 's2']),
+        workspaceKeys: { s1: [], s2: ['tasks.acme'] }
+      })
+    )
+    expect(out.map((s) => [s.serverId, s.view.routine.name, s.reachable, s.problem])).toEqual([
+      ['s1', 'Digest', true, null],
+      ['s2', 'Brain', true, null],
+      [LOCAL_SERVER_ID, 'Lost', false, 'unknown']
+    ])
+    expect(out[0].view).toBe(boxDigest)
+    expect(out[1].view).toBe(studioBrain)
+  })
+})
+
+describe('add-on routines of two projects with one name (PRDCT-6246)', () => {
+  // Every project's record holds the same file under its root, and a routine
+  // named without its slug ("Brain") reads the same there: only the add-on's
+  // key (add-on, slug, name) tells one project's from another's.
+  const brain = (
+    slug: string,
+    rootDir: string,
+    runsHere: boolean,
+    workspaceId: string
+  ): RoutineView =>
+    view(
+      decl({
+        rootDir,
+        file: `${rootDir}/.clave/workspaces/default.clave`,
+        key: `addon:tasks/${slug}::Brain`,
+        source: 'addon:tasks',
+        name: 'Brain',
+        workspaceId,
+        runsOn: `workspace:tasks.${slug}`,
+        runsHere
+      })
+    )
+
+  it('another project’s copy on a server is never taken for this one’s', () => {
+    const acme = brain('acme', `${MAC}/acme-os`, false, 'mac-ws')
+    const globex = brain('globex', `${MAC}/globex-os`, false, 'mac-ws')
+    const initech = brain('initech', `${BOX}/initech-os`, true, 'box-ws')
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [acme, globex]),
+        remote: { s1: listing('s1', 'box', [initech]) },
+        connected: new Set(['s1']),
+        workspaceKeys: { s1: ['tasks.initech'] }
+      })
+    )
+    expect(out.map((s) => [s.serverId, s.view.routine.key, s.workspaceId, s.problem])).toEqual([
+      [LOCAL_SERVER_ID, 'addon:tasks/acme::Brain', 'mac-ws', 'unknown'],
+      [LOCAL_SERVER_ID, 'addon:tasks/globex::Brain', 'mac-ws', 'unknown'],
+      ['s1', 'addon:tasks/initech::Brain', resourceKey('workspace', 's1', 'box-ws'), null]
+    ])
+  })
+
+  it('placed on a machine by name, another project’s copy there is not this one’s either', () => {
+    const byName = (slug: string, rootDir: string, runsHere: boolean): RoutineView => {
+      const v = brain(slug, rootDir, runsHere, 'mac-ws')
+      return view({ ...v.routine, runsOn: 'box' })
+    }
+    const acme = byName('acme', `${MAC}/acme-os`, false)
+    const globex = byName('globex', `${BOX}/globex-os`, true)
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [acme]),
+        remote: { s1: listing('s1', 'box', [globex]) },
+        connected: new Set(['s1'])
+      })
+    )
+    expect(out.map((s) => [s.serverId, s.view.routine.key, s.problem])).toEqual([
+      [LOCAL_SERVER_ID, 'addon:tasks/acme::Brain', 'absent'],
+      ['s1', 'addon:tasks/globex::Brain', null]
+    ])
+  })
+
+  it('the same project’s copy on its holder is this one’s', () => {
+    const mine = brain('acme', `${MAC}/acme-os`, false, 'mac-ws')
+    const theirs = brain('acme', `${BOX}/acme-os`, true, 'box-ws')
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [mine]),
+        remote: { s1: listing('s1', 'box', [theirs]) },
+        connected: new Set(['s1'])
+      })
+    )
+    expect(out).toEqual([
+      expect.objectContaining({ view: theirs, serverId: 's1', workspaceId: 'mac-ws' })
+    ])
+  })
+})
+
+describe('a routine of the machine itself, in no workspace (PRDCT-6246)', () => {
+  // An add-on's `for: machine` routine: once per server, listed with the
+  // reserved workspace id, or an empty one by a server from before it.
+  const machine = (rootDir: string, workspaceId = MACHINE_ROUTINE_WORKSPACE): RoutineDeclaration =>
+    decl({ rootDir, name: 'Capture', workspaceId, workspaceName: 'Tasks', runsOn: 'every' })
+
+  it.each([
+    ['the reserved id', MACHINE_ROUTINE_WORKSPACE],
+    ['an empty id (an older server)', '']
+  ])(
+    'a server lists one with %s: no throw, once under its server, in no workspace, even with a combining pairing',
+    (_, id) => {
+      const theirs = view(machine('/home/machine', id))
+      const run = (): RoutineSurface[] =>
+        mergeRoutineSurfaces(
+          input({
+            remote: { s1: listing('s1', 'box', [theirs]) },
+            connected: new Set(['s1']),
+            pairings: {
+              s1: {
+                combine: true,
+                color: '#f00',
+                pairs: { [id]: 'mac-ws', 'box-ws': 'mac-ws' },
+                declined: []
+              }
+            }
+          })
+        )
+      expect(run).not.toThrow()
+      expect(run()).toEqual([
+        {
+          view: theirs,
+          serverId: 's1',
+          serverName: 'box',
+          runsOn: 'server',
+          reachable: true,
+          workspaceId: null,
+          placement: 'every',
+          problem: null
+        }
+      ])
+    }
+  )
+
+  it('this Mac’s server lists one: here, in no workspace', () => {
+    const mine = view(machine(MAC))
+    const out = mergeRoutineSurfaces(input({ local: listing('l', 'Mac', [mine]) }))
+    expect(out).toEqual([
+      expect.objectContaining({ view: mine, runsOn: 'here', workspaceId: null })
     ])
   })
 })
