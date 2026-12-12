@@ -207,6 +207,16 @@ object Metrics {
     const val spinMillis = 1000
     const val pressMillis = 120
 
+    /** A screen pushed over another, or pulled off it: inside the 250 to 300 ms a phone's own screens take. */
+    const val navMillis = 280
+    /** The arriving screen's own fade, over the first third of its slide. */
+    const val navFadeMillis = 90
+    /** One root screen replacing another (a machine opened, a machine switched to): out, then in. */
+    const val rootSwapOutMillis = 90
+    const val rootSwapInMillis = 180
+    /** How much of the screen beneath stays lit while another covers it. */
+    const val navDimAlpha = 0.5f
+
     /** The preview canvas, a phone's width (annotation arguments must be constants). */
     const val PREVIEW_WIDTH_DP = 360
     const val PREVIEW_HEIGHT_DP = 800

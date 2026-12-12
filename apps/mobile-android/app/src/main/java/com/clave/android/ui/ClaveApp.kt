@@ -8,6 +8,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,9 +25,12 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -59,6 +64,7 @@ import com.clave.ui.screens.PairingScreen
 import com.clave.ui.screens.RequestsScreen
 import com.clave.ui.screens.basename
 import com.clave.ui.screens.isChatProfile
+import com.clave.ui.theme.Clave
 import com.clave.ui.theme.ClaveTheme
 import com.clave.ui.theme.Metrics
 import kotlinx.coroutines.channels.Channel
@@ -106,10 +112,12 @@ internal fun rememberNow(periodMs: Long): Long {
  * launch opens where the notification inbox says (Machines, the Workspaces of the last
  * machine, the conversation of a link); after it, the inbox and the activity's VIEW intents
  * navigate a warm app, and coming back to the foreground reads the current machine's
- * sessions and requests again.
+ * sessions and requests again. Until the launch's stack is laid a plain cover in the theme's ground is all
+ * that is drawn, and [onStarted] then lets the activity take the system's splash away, so
+ * Machines, which the graph starts on, is never seen on the way to Home.
  */
 @Composable
-fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewModel) {
+fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewModel, onStarted: () -> Unit = {}) {
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     ClaveTheme(appearance) {
         val nav = rememberNavController()
@@ -121,6 +129,8 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
         // change, a restore after the process died) finds the back stack the nav controller
         // saved, and laying them again would put Home over the open chat.
         var launched by rememberSaveable { mutableStateOf(false) }
+        // Nothing moves while the launch lays its stack: the screens slide once it is on screen.
+        val motion = remember { Motion(animate = { started }) }
 
         LaunchedEffect(Unit) {
             val first = withTimeoutOrNull(RESTORE_WAIT_MS) { services.restoredOwner() } ?: services.owner.value
@@ -138,7 +148,10 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
                 }
             }
             launched = true
+            // The laid stack is composed and has settled before the cover and the splash go.
+            repeat(2) { withFrameNanos { } }
             started = true
+            onStarted()
         }
         LaunchedEffect(owner, started) {
             if (started) owner?.inbox?.ready { link -> links.trySend(link) }
@@ -156,8 +169,18 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
             onDispose { off() }
         }
 
-        Box(Modifier.fillMaxSize()) {
-            NavHost(navController = nav, startDestination = Routes.MACHINES) {
+        // The ground under two screens in motion is the theme's, never the window's dark one.
+        Box(Modifier.fillMaxSize().background(Clave.colors.theme.surface0)) {
+            NavHost(
+                navController = nav,
+                startDestination = Routes.MACHINES,
+                enterTransition = motion.enter,
+                exitTransition = motion.exit,
+                popEnterTransition = motion.popEnter,
+                popExitTransition = motion.popExit,
+                predictivePopEnterTransition = motion.predictivePopEnter,
+                predictivePopExitTransition = motion.predictivePopExit,
+            ) {
                 composable(Routes.MACHINES, deepLinks = listOf(navDeepLink { uriPattern = Routes.LINK_MACHINES })) {
                     MachinesRoute(nav, viewModel)
                 }
@@ -217,6 +240,7 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
                 }
                 Development.routes(this, services, viewModel, nav)
             }
+            if (!started) LaunchCover()
             val text = notice
             if (text != null) {
                 LaunchedEffect(text) {
@@ -234,6 +258,21 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
             }
         }
     }
+}
+
+/** The test tag of the cover a launch draws until its stack is laid. */
+const val LAUNCH_COVER: String = "launch-cover"
+
+/** The theme's ground over the whole window, taking every touch: what is beneath is not the launch's screen yet. */
+@Composable
+private fun LaunchCover() {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Clave.colors.theme.surface0)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .testTag(LAUNCH_COVER),
+    )
 }
 
 /** A link on a warm app: its screen over the current stack; a Machines link goes back to Machines with its reason. */
