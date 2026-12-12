@@ -2,7 +2,6 @@ package com.clave.android.ui
 
 import android.Manifest
 import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -572,12 +571,6 @@ private fun ChatRoute(
         onToggle = { chat?.toggle(it) },
         onResend = { chat?.resend() },
         onDiscard = { chat?.discard() },
-        onLink = { url ->
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (_: ActivityNotFoundException) {
-                viewModel.showNotice("No app on this phone opens that link.")
-            }
-        },
+        onLink = { url -> openLink(context, url, viewModel::showNotice) },
     )
 }
