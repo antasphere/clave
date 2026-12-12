@@ -343,6 +343,41 @@ export function focusPlace(p: Place): void {
   }, FOCUS_DELAY_MS)
 }
 
+/**
+ * Bring the sidebar row of the place shown into sight, as a click on it would have left it:
+ * the focused tab's row (the first tab's when none is focused), or the group's row for a
+ * group's page. A row folded away (a collapsed group, a folded nest) is out of sight, so the
+ * row standing for it is revealed instead: the nest's root, the group's header. A row
+ * already in sight does not move (`block: 'nearest'`); a move made meanwhile wins.
+ */
+export function revealPlace(p: Place): void {
+  const groupId = p.groupView
+  const tabId = p.focused ?? p.tabs[0] ?? null
+  if (!groupId && !tabId) return
+  setTimeout(() => {
+    const now = useSessionStore.getState()
+    if (groupId ? now.activeGroupViewId !== groupId : now.focusedSessionId !== p.focused) return
+    const sidebar = document.querySelector('[data-sidebar-shell]')
+    if (!sidebar) return
+    const rowOf = (id: string, type: 'session' | 'group'): HTMLElement | null =>
+      sidebar.querySelector<HTMLElement>(
+        `[data-sidebar-item-type="${type}"][data-sidebar-item-id="${CSS.escape(id)}"]`
+      )
+    let row = groupId ? rowOf(groupId, 'group') : rowOf(tabId!, 'session')
+    if (row?.closest('[data-nest-collapsed="true"]')) {
+      const root = row.dataset.sidebarNestedRoot
+      row = root ? rowOf(root, 'session') : null
+    }
+    if (row?.closest('[data-group-collapsed="true"]')) {
+      // The group's header is the rail's sibling, not its ancestor: found through the store.
+      const id = row.dataset.sidebarItemId!
+      const group = now.groups.find((g) => g.sessionIds.includes(id))
+      row = group ? rowOf(group.id, 'group') : null
+    }
+    row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, FOCUS_DELAY_MS)
+}
+
 // ── The label of a place, for the lists behind Back and Forward ──
 
 /** What a place is, for its icon in the lists. */
