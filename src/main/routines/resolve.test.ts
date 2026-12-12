@@ -401,7 +401,10 @@ describe('a placement on a workspace (PRDCT-6246)', () => {
       cwd: '.',
       sessions: [],
       terminals: [],
-      routines: [health({ runsOn: 'workspace:home' }), health({ name: 'Bad', runsOn: 'workspace:-x' })]
+      routines: [
+        health({ runsOn: 'workspace:home' }),
+        health({ name: 'Bad', runsOn: 'workspace:-x' })
+      ]
     })
     const files = new WorkspaceFiles(memoryWorkspaceFilesStorage())
     files.trustRoot(root)

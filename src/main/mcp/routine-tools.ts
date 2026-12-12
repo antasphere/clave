@@ -242,9 +242,7 @@ export function rowsOf(
         const owned = listed.some(
           (o) =>
             o !== l &&
-            o.listing?.routines.some(
-              (v) => v.routine.key === d.key && v.routine.runsHere !== false
-            )
+            o.listing?.routines.some((v) => v.routine.key === d.key && v.routine.runsHere !== false)
         )
         if (owned) continue
         problems.push(
@@ -719,7 +717,7 @@ export function registerRoutineTools(server: McpServer, deps: RoutineToolDeps): 
     'clave_routine_pause',
     {
       description:
-        'Put a created routine, or an add-on\'s routine, on hold (listed, never run) or take it off hold. A routine a .clave file declares is refused: pause it by editing the file.',
+        "Put a created routine, or an add-on's routine, on hold (listed, never run) or take it off hold. A routine a .clave file declares is refused: pause it by editing the file.",
       inputSchema: {
         key: z.string().min(1).max(500),
         paused: z.boolean().describe('true to hold, false to resume'),

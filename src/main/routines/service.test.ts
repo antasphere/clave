@@ -1656,7 +1656,16 @@ describe('an add-on’s routines', () => {
       ...overrides
     })
 
-  async function setup(keyOfWorkspace: string | undefined, storage = memory()) {
+  async function setup(
+    keyOfWorkspace: string | undefined,
+    storage = memory()
+  ): Promise<{
+    file: string
+    files: WorkspaceFiles
+    host: ReturnType<typeof fakeHost>
+    service: Awaited<ReturnType<typeof build>>
+    storage: ReturnType<typeof memory>
+  }> {
     const file = workspace([])
     writeFileSync(join(root, 'manifest.yaml'), 'project: acme\n')
     const files = new WorkspaceFiles(memoryWorkspaceFilesStorage())
@@ -1744,9 +1753,33 @@ describe('an add-on’s routines', () => {
     delete unpaused.routines[0]!.paused
     files.addAddon(JSON.stringify(unpaused), 'x')
     await service.refresh()
-    expect(service.list().routines.find((v) => v.routine.key === brain)?.routine.paused).toBe(
-      false
-    )
+    expect(service.list().routines.find((v) => v.routine.key === brain)?.routine.paused).toBe(false)
+  })
+
+  it('substitutes the project tokens in the name, prompt, skill, params and cwd', async () => {
+    const { files, service } = await setup('tasks.acme')
+    mkdirSync(join(root, 'acme-notes'), { recursive: true })
+    const named = JSON.parse(addonText()) as { routines: Array<Record<string, unknown>> }
+    named.routines[0] = {
+      ...named.routines[0],
+      name: 'Tasks capture · {{slug}}',
+      prompt: '/tasks:brain {{slug}} for {{project}} in {{where}}',
+      skill: 'tasks-{{slug}}',
+      params: { project: '{{slug}}', where: '{{project_path}}' },
+      cwd: '{{record_path}}/{{slug}}-notes'
+    }
+    files.addAddon(JSON.stringify(named), 'x')
+    await service.refresh()
+    const routine = service.list().routines[0]!.routine
+    expect(routine).toMatchObject({
+      key: 'addon:tasks/acme::Tasks capture · acme',
+      name: 'Tasks capture · acme',
+      // The params' values substituted, then the params into the prompt.
+      prompt: `/tasks:brain acme for acme in ${root}`,
+      skill: 'tasks-acme',
+      cwd: join(root, 'acme-notes'),
+      invalid: null
+    })
   })
 
   it('removing the add-on removes its routines', async () => {

@@ -1,0 +1,329 @@
+import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ChildProcess, SpawnOptions } from 'node:child_process'
+import { PassThrough } from 'node:stream'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ForwardRegistry } from '@clave/server/forward-registry'
+import { memoryWorkspaceFilesStorage, PageRegistry, type PageDefinition } from '@clave/server'
+import type { PageChanged } from '@clave/contract/addons/model'
+import { createPreviewHolds, HOLD_TTL_MS, LINGER_MS } from '../artefacts/preview-holds'
+import { createPageService, tailLines } from './service'
+
+let root: string
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'clave-pages-'))
+  vi.useFakeTimers({ now: 1_000_000 })
+})
+afterEach(() => {
+  vi.useRealTimers()
+  rmSync(root, { recursive: true, force: true })
+})
+
+interface FakeChild {
+  command: string
+  options: SpawnOptions
+  child: ChildProcess
+  stdout: PassThrough
+  close(code: number): void
+}
+
+function fakeSpawn(): {
+  spawn: (command: string, options: SpawnOptions) => ChildProcess
+  children: FakeChild[]
+} {
+  const children: FakeChild[] = []
+  return {
+    children,
+    spawn: (command, options) => {
+      const emitter = new EventEmitter() as unknown as ChildProcess
+      const stdout = new PassThrough()
+      Object.assign(emitter, {
+        stdout,
+        stderr: new PassThrough(),
+        pid: undefined,
+        kill: () => {
+          ;(emitter as unknown as EventEmitter).emit('close', null)
+          return true
+        }
+      })
+      children.push({
+        command,
+        options,
+        child: emitter,
+        stdout,
+        close: (code) => (emitter as unknown as EventEmitter).emit('close', code)
+      })
+      return emitter
+    }
+  }
+}
+
+function fakeWatch(): {
+  watch: (path: string, onChange: () => void) => { close(): void }
+  fire: (path: string) => void
+  watched: () => string[]
+} {
+  const watchers = new Map<string, Set<() => void>>()
+  return {
+    watch: (path, onChange) => {
+      const set = watchers.get(path) ?? new Set()
+      set.add(onChange)
+      watchers.set(path, set)
+      return { close: () => set.delete(onChange) }
+    },
+    fire: (path) => {
+      for (const f of watchers.get(path) ?? []) f()
+    },
+    watched: () => [...watchers].filter(([, s]) => s.size > 0).map(([p]) => p)
+  }
+}
+
+interface Setup {
+  registry: PageRegistry
+  service: ReturnType<typeof createPageService>
+  key: string
+  children: FakeChild[]
+  watcher: ReturnType<typeof fakeWatch>
+  src: string
+  forwards: ForwardRegistry
+  served: string[]
+  released: string[]
+  events: PageChanged[]
+  holds: ReturnType<typeof createPreviewHolds>
+}
+
+function setup(definition: Partial<PageDefinition> = {}): Setup {
+  const registry = new PageRegistry(memoryWorkspaceFilesStorage(), join(root, 'pages'))
+  const src = join(root, 'src')
+  mkdirSync(src, { recursive: true })
+  const key = 'tasks/acme/board'
+  registry.register({
+    key,
+    title: 'Board',
+    build: 'make-board',
+    cwd: root,
+    dir: registry.dirOf(key),
+    watch: [src],
+    ...definition
+  })
+  const { spawn, children } = fakeSpawn()
+  const watcher = fakeWatch()
+  const forwards = new ForwardRegistry()
+  const served: string[] = []
+  const released: string[] = []
+  const holds = createPreviewHolds({
+    servers: {
+      serve: async (target) => {
+        served.push(target)
+        return { url: 'http://127.0.0.1:45123/', holder: `h-${served.length}` }
+      },
+      release: (target) => {
+        released.push(target)
+      }
+    },
+    forwards,
+    now: Date.now,
+    awaited: () => false,
+    onExited: () => {}
+  })
+  const service = createPageService({
+    registry,
+    previews: { holds, ready: () => {} },
+    spawn,
+    watch: watcher.watch,
+    env: {}
+  })
+  const events: PageChanged[] = []
+  service.subscribe((e) => events.push(e))
+  service.start()
+  return {
+    registry,
+    service,
+    key,
+    children,
+    watcher,
+    src,
+    forwards,
+    served,
+    released,
+    events,
+    holds
+  }
+}
+
+/** Write the page the build would have written, then end the build. */
+function finishBuild(s: Setup, at: number, code = 0): void {
+  const dir = s.registry.dirOf(s.key)
+  if (code === 0) writeFileSync(join(dir, 'index.html'), `<p>${at}</p>`)
+  s.children[at]!.close(code)
+}
+
+describe('a build page', () => {
+  it('builds at its first open, in its folder, with PAGE_DIR, then serves the folder through a lease', async () => {
+    const s = setup()
+    const first = await s.service.hold(s.key)
+    expect(s.children).toHaveLength(1)
+    expect(s.children[0]!.command).toBe('make-board')
+    expect(s.children[0]!.options.cwd).toBe(root)
+    expect(s.children[0]!.options.env?.PAGE_DIR).toBe(s.registry.dirOf(s.key))
+    // Nothing rendered yet: no preview, the build under way.
+    expect(first.preview).toBeNull()
+    expect(first.state.phase).toBe('building')
+    s.children[0]!.stdout.write('step one\nstep two\n')
+    await vi.advanceTimersByTimeAsync(0)
+    finishBuild(s, 0)
+    expect(s.events.at(-1)).toMatchObject({
+      key: s.key,
+      updated: true,
+      state: { phase: 'ready', rendered: true }
+    })
+    expect(readFileSync(s.registry.logOf(s.key), 'utf8')).toBe('step one\nstep two\n')
+    const held = await s.service.hold(s.key, first.holdId)
+    expect(held.preview?.lease).toBeDefined()
+    expect(s.forwards.resolve(held.preview!.lease)).toEqual({ port: 45123 })
+    expect(s.served).toEqual([s.registry.dirOf(s.key)])
+    // A second hold renews, and builds nothing again.
+    const again = await s.service.hold(s.key, held.holdId)
+    expect(again.holdId).toBe(held.holdId)
+    expect(again.preview?.ttlMs).toBe(HOLD_TTL_MS)
+    expect(s.children).toHaveLength(1)
+  })
+
+  it('the hold given back: the preview stops and the lease goes', async () => {
+    const s = setup()
+    await s.service.hold(s.key)
+    finishBuild(s, 0)
+    const held = await s.service.hold(s.key)
+    await s.service.release(s.key, held.holdId)
+    expect(s.released).toEqual([s.registry.dirOf(s.key)])
+    expect(s.forwards.resolve(held.preview!.lease)).toBeUndefined()
+  })
+
+  it('a hold not renewed lapses with the sweep, as an artefact’s does', async () => {
+    const s = setup()
+    await s.service.hold(s.key)
+    finishBuild(s, 0)
+    const held = await s.service.hold(s.key)
+    vi.advanceTimersByTime(HOLD_TTL_MS + LINGER_MS)
+    s.holds.sweep()
+    expect(s.forwards.resolve(held.preview!.lease)).toBeUndefined()
+  })
+
+  it('runs one build at a time: a rebuild during a build runs once after it', async () => {
+    const s = setup()
+    await s.service.hold(s.key)
+    await s.service.rebuild(s.key)
+    await s.service.rebuild(s.key)
+    expect(s.children).toHaveLength(1)
+    finishBuild(s, 0)
+    expect(s.children).toHaveLength(2)
+    finishBuild(s, 1)
+    expect(s.children).toHaveLength(2)
+  })
+
+  it('stops a build past its time, keeps the last lines of its log and says why', async () => {
+    const s = setup()
+    await s.service.hold(s.key)
+    const lines = Array.from({ length: 250 }, (_, i) => `line ${i}`).join('\n') + '\n'
+    s.children[0]!.stdout.write(lines)
+    await vi.advanceTimersByTimeAsync(120_000)
+    const state = await s.service.state(s.key)
+    expect(state.phase).toBe('failed')
+    expect(state.error).toMatch(/ran past 120 s/)
+    expect(state.log).toHaveLength(200)
+    expect(state.log.at(-1)).toMatch(/was stopped/)
+    expect(state.log[0]).toBe('line 51')
+  })
+
+  it('a failed build says its exit and keeps the log; the retry builds again', async () => {
+    const s = setup()
+    await s.service.hold(s.key)
+    s.children[0]!.stdout.write('boom\n')
+    await vi.advanceTimersByTimeAsync(0)
+    finishBuild(s, 0, 2)
+    const state = await s.service.state(s.key)
+    expect(state).toMatchObject({
+      phase: 'failed',
+      error: 'The build exited with 2',
+      log: ['boom']
+    })
+    await s.service.rebuild(s.key)
+    expect(s.children).toHaveLength(2)
+  })
+
+  it('builds again after a watched change once quiet for two seconds', async () => {
+    const s = setup()
+    await s.service.hold(s.key)
+    finishBuild(s, 0)
+    vi.advanceTimersByTime(1_500)
+    s.watcher.fire(s.src)
+    vi.advanceTimersByTime(1_000)
+    s.watcher.fire(s.src)
+    vi.advanceTimersByTime(1_999)
+    expect(s.children).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(s.children).toHaveLength(2)
+  })
+
+  it('ignores the changes its own build makes, during it and a second after it: never loops', async () => {
+    const out = join(root, 'pages')
+    mkdirSync(out)
+    const s = setup({ watch: [out] })
+    await s.service.hold(s.key)
+    // The build writes into what the page watches.
+    s.watcher.fire(out)
+    vi.advanceTimersByTime(3_000)
+    finishBuild(s, 0)
+    s.watcher.fire(out)
+    vi.advanceTimersByTime(999)
+    s.watcher.fire(out)
+    vi.advanceTimersByTime(5_000)
+    expect(s.children).toHaveLength(1)
+    // A real change after the window rebuilds.
+    s.watcher.fire(out)
+    vi.advanceTimersByTime(2_000)
+    expect(s.children).toHaveLength(2)
+  })
+
+  it('looks again for a watched path that does not exist yet, and watches it once it does', async () => {
+    const s = setup({ watch: [join(root, 'later')] })
+    await s.service.hold(s.key)
+    finishBuild(s, 0)
+    expect(s.watcher.watched()).not.toContain(join(root, 'later'))
+    mkdirSync(join(root, 'later'))
+    vi.advanceTimersByTime(30_000)
+    expect(s.watcher.watched()).toContain(join(root, 'later'))
+    vi.advanceTimersByTime(2_000)
+    expect(s.children).toHaveLength(2)
+  })
+
+  it('refuses a key it does not know', async () => {
+    const s = setup()
+    await expect(s.service.hold('tasks/acme/nope')).rejects.toThrow(/No such page/)
+  })
+})
+
+describe('a folder page', () => {
+  it('is served as it is, and a change of the folder is said as updated', async () => {
+    const dir = join(root, 'site')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'index.html'), '<p>hi</p>')
+    const s = setup({ build: undefined, dir, watch: [] })
+    const held = await s.service.hold(s.key)
+    expect(s.children).toHaveLength(0)
+    expect(held.state).toMatchObject({ phase: 'ready', rendered: true })
+    expect(held.preview).not.toBeNull()
+    s.watcher.fire(dir)
+    vi.advanceTimersByTime(2_000)
+    expect(s.events.at(-1)).toMatchObject({ key: s.key, updated: true })
+  })
+})
+
+describe('tailLines', () => {
+  it('keeps the last lines, without the trailing empty one', () => {
+    expect(tailLines('a\nb\nc\n', 2)).toEqual(['b', 'c'])
+    expect(tailLines('')).toEqual([])
+  })
+})

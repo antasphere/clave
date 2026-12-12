@@ -352,11 +352,14 @@ export async function resolveRoutines(
     tokens: Readonly<Record<string, string>>,
     base: string
   ): void => {
-    const key = addonRoutineKey(stored.id, slug, routine.name)
+    // The routine as this project reads it: its name too (`Capture · {{slug}}`),
+    // so its key names the routine the person sees.
+    const resolved = addonRoutineAsFileRoutine(routine, tokens, base)
+    const key = addonRoutineKey(stored.id, slug, resolved.name)
     if (addonKeys.has(key)) return
     addonKeys.add(key)
     declarations.push(
-      declare(addonRoutineAsFileRoutine(routine, tokens, base), {
+      declare(resolved, {
         ...context,
         template,
         ...(identity ? { identity } : {}),
@@ -445,7 +448,13 @@ export async function resolveRoutines(
       rootDir: home,
       profileFile: null
     }
-    const group: ClaveGroup = { name: stored.name, cwd: home, color: null, sessions: [], terminals: [] }
+    const group: ClaveGroup = {
+      name: stored.name,
+      cwd: home,
+      color: null,
+      sessions: [],
+      terminals: []
+    }
     for (const routine of machine)
       declareAddon(
         stored,

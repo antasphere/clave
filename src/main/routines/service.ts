@@ -269,7 +269,9 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
         workspaces,
         undefined,
         options.identity(),
-        { ...(options.defaultTemplate !== undefined && { defaultTemplate: options.defaultTemplate }) }
+        {
+          ...(options.defaultTemplate !== undefined && { defaultTemplate: options.defaultTemplate })
+        }
       )
       // The routines this server keeps in its own store (PRDCT-4242), after
       // the files': the same shape, a key no file can take.

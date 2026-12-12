@@ -140,6 +140,8 @@ import {
 // ── PRDCT-4472: the artefacts of this server's sessions, and the pages it forwards ──
 import { ForwardRegistry } from '@clave/server/forward-registry'
 import { REGISTRY_ENV, createArtefactService } from './artefacts/service'
+// ── PRDCT-6246: the pages of its groups, built here, served by the artefacts' previews ──
+import { servePages } from './pages/service'
 import { viewerCommand } from './artefacts/slideless-viewer-command'
 import { ArtefactLinks, fileLinksStorage } from './artefacts/links'
 import { TEST_NO_ACTIVATE } from './test-mode'
@@ -588,6 +590,7 @@ async function main(): Promise<void> {
     autoInstall: !TEST_NO_ACTIVATE || Boolean(process.env[REGISTRY_ENV]),
     log: (line) => log(line)
   })
+  const pages = servePages(workspaceFilesInstance.pages, artefacts, { log: (line) => log(line) })
   const server = await startEmbedded({
     ports: {
       sessions,
@@ -624,6 +627,8 @@ async function main(): Promise<void> {
       // ── PRDCT-4472: the artefacts of this server's sessions, and the pages it forwards ──
       artefacts,
       forwards,
+      // ── PRDCT-6246: the pages of its groups ──
+      pages,
       // ── Wave 4, lane C: the agent tokens, resolved for the attached shell ──
       // A desktop may still announce its own endpoint for old servers. This
       // server owns its endpoint and never points local providers at a Mac.
@@ -687,6 +692,7 @@ async function main(): Promise<void> {
   listeningServerId = server.serverId
   // ── PRDCT-4472: the preview host written, the stale links dropped, the sweep and the turn saves armed ──
   artefacts.start()
+  pages.start()
 
   const mcp = config.daemon
     ? await startStandaloneMcp({
@@ -871,6 +877,7 @@ async function main(): Promise<void> {
     // ── ADR 0004: the scheduler's tick and viewer go with the server; the runs die with their sessions ──
     void routines.close()
     // ── PRDCT-4472: the previews go before the sessions (the preview host ends them anyway on any exit) ──
+    pages.stop()
     void artefacts.stop()
     // The sessions go with the server, as they go with the app at its quit
     // (`index.ts`): a chat's CLI is a detached child of this process and

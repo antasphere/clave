@@ -36,6 +36,7 @@ export const isPageKey = (value: string): boolean => KEY.test(value)
 
 export class PageRegistry {
   private readonly known = new Map<string, PageDefinition>()
+  private readonly listeners = new Set<(definition: PageDefinition) => void>()
 
   constructor(
     private readonly storage: AddonStorage,
@@ -59,11 +60,31 @@ export class PageRegistry {
     const before = this.known.get(definition.key)
     this.known.set(definition.key, definition)
     if (before && JSON.stringify(before) === JSON.stringify(definition)) return
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(definition)
+      } catch (error) {
+        console.warn('[clave] a page listener failed:', error)
+      }
+    }
     try {
       this.storage.write(`${PAGES_DIR}/${definition.key}.json`, JSON.stringify(definition))
     } catch (error) {
       console.warn('[clave] a page definition was not written:', definition.key, error)
     }
+  }
+
+  /** Told each page a read resolved for the first time this run, or changed. */
+  onChange(listener: (definition: PageDefinition) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** The pages this run's reads resolved. */
+  all(): PageDefinition[] {
+    return [...this.known.values()]
   }
 
   /** The page a key names, from this run's reads or the last one's. */
