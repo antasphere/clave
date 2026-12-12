@@ -1,0 +1,228 @@
+import { describe, expect, it } from 'vitest'
+import { Schema } from 'effect'
+import {
+  PAGE_COLORS,
+  PAGE_ICONS,
+  parseAddon,
+  readTopLevelScalar,
+  runsOnProblem,
+  substituteTokens,
+  tokensIn
+} from './rules'
+import { AddonFile, PageChanged } from './model'
+import { workspacePlacementKey } from '../server-name'
+
+/** The brief's own example, with an invented tool. */
+export const EXAMPLE = {
+  $schema: 'clave-addon/1.0',
+  id: 'tasks',
+  name: 'Tasks',
+  version: '1.0.0',
+  match: { file: 'manifest.yaml', key: 'project' },
+  prompt: {
+    before: 'This session belongs to the project {{slug}}.',
+    after: 'Wait for my request.'
+  },
+  pages: [
+    {
+      id: 'board',
+      title: 'Board',
+      icon: 'bolt',
+      color: 'purple',
+      build: 'tasks page build board {{slug}} --out {{page_dir}}',
+      watch: ['{{record_path}}/knowledge/board']
+    }
+  ],
+  routines: [
+    {
+      name: 'Tasks brain',
+      for: 'project',
+      runsOn: 'workspace:tasks.{{slug}}',
+      paused: true,
+      schedule: '0 6 * * *',
+      prompt: '/tasks:brain {{slug}}',
+      cwd: '{{record_path}}'
+    },
+    {
+      name: 'Tasks capture',
+      for: 'machine',
+      runsOn: 'every',
+      paused: true,
+      schedule: '0 5 * * *',
+      prompt: '/tasks:capture'
+    }
+  ],
+  terminals: []
+}
+
+const parse = (value: unknown): ReturnType<typeof parseAddon> => parseAddon(JSON.stringify(value))
+const refusedAt = (value: unknown): string => {
+  const parsed = parse(value)
+  if (parsed.ok) throw new Error('expected a refusal')
+  return parsed.field
+}
+const withPage = (patch: Record<string, unknown>): unknown => ({
+  ...EXAMPLE,
+  pages: [{ ...EXAMPLE.pages[0], ...patch }]
+})
+const withRoutine = (patch: Record<string, unknown>): unknown => ({
+  ...EXAMPLE,
+  routines: [{ ...EXAMPLE.routines[0], ...patch }]
+})
+
+describe('the add-on file', () => {
+  it('takes the example whole, with the defaults filled', () => {
+    const parsed = parse(EXAMPLE)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.file.id).toBe('tasks')
+    expect(parsed.file.routines.map((r) => [r.for, r.paused])).toEqual([
+      ['project', true],
+      ['machine', true]
+    ])
+    // What the server stores goes through the wire shape unchanged.
+    expect(Schema.decodeUnknownSync(AddonFile)(parsed.file)).toEqual(parsed.file)
+  })
+
+  it('defaults `for` to project and `paused` to false, and keeps terminals as written', () => {
+    const parsed = parse({
+      ...EXAMPLE,
+      routines: [{ name: 'R', runsOn: 'every', schedule: '* * * * *', prompt: 'go' }],
+      terminals: [{ command: 'reserved' }]
+    })
+    expect(parsed.ok && parsed.file.routines[0]).toMatchObject({ for: 'project', paused: false })
+    expect(parsed.ok && parsed.file.terminals).toEqual([{ command: 'reserved' }])
+  })
+
+  it('refuses each broken field by its name', () => {
+    expect(parseAddon('{').ok).toBe(false)
+    expect(refusedAt({ ...EXAMPLE, $schema: 'clave/1.0' })).toBe('$schema')
+    expect(refusedAt({ ...EXAMPLE, id: 'Tasks' })).toBe('id')
+    expect(refusedAt({ ...EXAMPLE, id: '1tasks' })).toBe('id')
+    expect(refusedAt({ ...EXAMPLE, name: '' })).toBe('name')
+    expect(refusedAt({ ...EXAMPLE, version: 3 })).toBe('version')
+    expect(refusedAt({ ...EXAMPLE, match: { file: '../up.yaml', key: 'project' } })).toBe(
+      'match.file'
+    )
+    expect(refusedAt({ ...EXAMPLE, match: { file: '/etc/x', key: 'project' } })).toBe('match.file')
+    expect(refusedAt({ ...EXAMPLE, match: { file: 'm.yaml', key: 'a.b' } })).toBe('match.key')
+    expect(refusedAt({ ...EXAMPLE, prompt: { during: 'x' } })).toBe('prompt.during')
+    expect(refusedAt(withPage({ id: 'Board' }))).toBe('pages[0].id')
+    expect(refusedAt(withPage({ icon: 'unicorn' }))).toBe('pages[0].icon')
+    expect(refusedAt(withPage({ color: 'mauve' }))).toBe('pages[0].color')
+    expect(refusedAt(withPage({ folder: 'out' }))).toBe('pages[0]')
+    expect(refusedAt(withPage({ build: undefined }))).toBe('pages[0]')
+    expect(refusedAt(withPage({ watch: 'one' }))).toBe('pages[0].watch')
+    expect(refusedAt(withRoutine({ runsOn: undefined }))).toBe('routines[0].runsOn')
+    expect(refusedAt(withRoutine({ runsOn: 'workspace:-bad' }))).toBe('routines[0].runsOn')
+    expect(refusedAt(withRoutine({ for: 'team' }))).toBe('routines[0].for')
+    expect(refusedAt(withRoutine({ paused: 'yes' }))).toBe('routines[0].paused')
+    expect(refusedAt(withRoutine({ dangerousMode: 'yes' }))).toBe('routines[0].dangerousMode')
+    expect(refusedAt(withRoutine({ schedul: '* * * * *' }))).toBe('routines[0].schedul')
+  })
+
+  it('refuses a page id or a routine name used twice', () => {
+    expect(refusedAt({ ...EXAMPLE, pages: [EXAMPLE.pages[0], EXAMPLE.pages[0]] })).toBe(
+      'pages[1].id'
+    )
+    expect(
+      refusedAt({
+        ...EXAMPLE,
+        routines: [EXAMPLE.routines[0], { ...EXAMPLE.routines[1], name: 'tasks BRAIN' }]
+      })
+    ).toBe('routines[1].name')
+  })
+
+  it('refuses an unknown token, page_dir outside a build, and a project token in a machine routine', () => {
+    expect(refusedAt({ ...EXAMPLE, prompt: { before: '{{project}}' } })).toBe('prompt.before')
+    expect(refusedAt(withPage({ watch: ['{{page_dir}}/x'] }))).toBe('pages[0].watch[0]')
+    expect(refusedAt(withPage({ build: 'make {{nope}}' }))).toBe('pages[0].build')
+    expect(
+      refusedAt({
+        ...EXAMPLE,
+        routines: [{ ...EXAMPLE.routines[1], prompt: '/tasks:capture {{slug}}' }]
+      })
+    ).toBe('routines[0].prompt')
+    expect(
+      refusedAt({
+        ...EXAMPLE,
+        routines: [{ ...EXAMPLE.routines[1], runsOn: 'workspace:{{slug}}' }]
+      })
+    ).toBe('routines[0].runsOn')
+    // A routine's own params stay its tokens, for both kinds.
+    expect(
+      parse({
+        ...EXAMPLE,
+        routines: [{ ...EXAMPLE.routines[1], prompt: 'say {{word}}', params: { word: 'hi' } }]
+      }).ok
+    ).toBe(true)
+  })
+})
+
+describe('the tokens', () => {
+  it('lists and substitutes the named ones, leaving the others as written', () => {
+    expect(tokensIn('a {{slug}} b {{ record_path }}')).toEqual(['slug', 'record_path'])
+    expect(substituteTokens('{{slug}}/{{x}}', { slug: 'acme' })).toBe('acme/{{x}}')
+  })
+})
+
+describe('a placement', () => {
+  it('takes every, a server name and workspace:<key>, and refuses a malformed key', () => {
+    expect(runsOnProblem('every')).toBeNull()
+    expect(runsOnProblem('mac-studio')).toBeNull()
+    expect(runsOnProblem('workspace:tasks.{{slug}}')).toBeNull()
+    expect(runsOnProblem('workspace:')).not.toBeNull()
+    expect(runsOnProblem('workspace:a b')).not.toBeNull()
+    expect(workspacePlacementKey('workspace:tasks.acme')).toBe('tasks.acme')
+    expect(workspacePlacementKey('mac-studio')).toBeNull()
+    expect(workspacePlacementKey('workspace:.bad')).toBe(false)
+  })
+})
+
+describe('the match', () => {
+  it('reads a top-level scalar from YAML, quoted or not, and from JSON', () => {
+    expect(readTopLevelScalar('name: x\nproject: acme\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('project: "acme" # the slug\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar("project: 'acme'\n", 'project')).toBe('acme')
+    expect(readTopLevelScalar('project: acme # note\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('{"project": "acme", "n": 1}', 'project')).toBe('acme')
+    expect(readTopLevelScalar('{"n": 7}', 'n')).toBe('7')
+  })
+
+  it('reads null for a missing key, a nested one, a block or a list', () => {
+    expect(readTopLevelScalar('name: x\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('meta:\n  project: acme\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('project:\n  - a\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('project: |\n  acme\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('project: [a]\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('{"project": {"a": 1}}', 'project')).toBeNull()
+    expect(readTopLevelScalar('projects: acme\n', 'project')).toBeNull()
+  })
+})
+
+describe('the page lists', () => {
+  it('are the renderer’s own icon and colour lists', async () => {
+    const renderer = await import('../../../../src/renderer/src/store/session-types')
+    expect([...PAGE_ICONS]).toEqual(renderer.GROUP_TERMINAL_ICONS)
+    expect([...PAGE_COLORS]).toEqual(renderer.GROUP_TERMINAL_COLORS)
+  })
+
+  it('carry a page change through the event union', async () => {
+    const { ServerEvent } = await import('../events')
+    const event = {
+      _tag: 'page.changed',
+      key: 'tasks/acme/board',
+      updated: true,
+      state: {
+        key: 'tasks/acme/board',
+        phase: 'ready',
+        rendered: true,
+        log: ['done'],
+        changedAt: 1,
+        error: null
+      }
+    }
+    expect(Schema.decodeUnknownSync(ServerEvent)(event)).toEqual(event)
+    expect(Schema.decodeUnknownSync(PageChanged)(event)).toEqual(event)
+  })
+})

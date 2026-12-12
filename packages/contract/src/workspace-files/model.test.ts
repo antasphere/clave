@@ -15,8 +15,10 @@ describe('the .clave wire shape', () => {
         'category',
         'color',
         'cwd',
+        'addons',
         'logo',
         'name',
+        'pages',
         'prompt',
         'routines',
         'sessions',
@@ -34,6 +36,7 @@ describe('the .clave wire shape', () => {
         'codexMode',
         'cwd',
         'dangerousMode',
+        'launchPrompt',
         'name',
         'opencodeMode',
         'piMode',
@@ -81,7 +84,8 @@ describe('the .clave wire shape', () => {
               dangerousMode: true,
               prompt: 'S',
               rootSession: true,
-              account: 'Work'
+              account: 'Work',
+              launchPrompt: 'before\n\nS'
             }
           ],
           terminals: [
@@ -96,7 +100,21 @@ describe('the .clave wire shape', () => {
               serverUrl: 'http://localhost:3000',
               groupView: true
             }
-          ]
+          ],
+          pages: [
+            {
+              id: 'board',
+              title: 'Board',
+              icon: 'bolt',
+              color: 'purple',
+              build: 'tasks page build {{page_dir}}',
+              watch: ['/w/knowledge'],
+              key: 'tasks/acme/board',
+              source: 'addon:tasks'
+            },
+            { id: 'notes', title: 'Notes', icon: 'eye', color: 'teal', folder: '/w/notes' }
+          ],
+          addons: [{ id: 'tasks', slug: 'acme', recordPath: '/w' }]
         }
       ]
     }

@@ -87,6 +87,8 @@ import { SpeechLive } from './speech/api'
 import { DecisionsLive } from './decisions/api'
 // ── PRDCT-4472: the artefacts ──
 import { ArtefactsLive } from './artefacts/api'
+// ── PRDCT-6246: the add-ons and the pages ──
+import { AddonsLive } from './addons/api'
 // ── Issue #266: the server's version and its self-upgrade ──
 import { GetServerInfo, RequestServerUpgrade, SetServerName } from '@clave/contract/server-info'
 // ── PRDCT-4321: the conversations a server's tabs ran ──
@@ -305,6 +307,8 @@ export const ApiLive = HttpApiBuilder.api(ClaveApi).pipe(
       DecisionsLive,
       // ── PRDCT-4472: the artefacts ──
       ArtefactsLive,
+      // ── PRDCT-6246: the add-ons and the pages ──
+      AddonsLive,
       HealthLive
     )
   )

@@ -45,6 +45,12 @@ export function describeElevated(result: ClaveFileReadResult): {
     for (const t of g.terminals) {
       if (t.commandMode === 'auto' && t.command.trim()) autoCommands.push(t.command)
     }
+    // A page's build (PRDCT-6246) runs a command the moment the page is
+    // first opened, and again at every change of what it watches, with no
+    // keypress: an auto-run command like a terminal's.
+    for (const p of g.pages ?? []) {
+      if (p.build && p.build.trim()) autoCommands.push(`page ${p.id}: ${p.build}`)
+    }
     // A group-level prompt is auto-submitted to every session the group's `+`
     // launches, so it is elevated for exactly the same reason a session prompt is.
     if (g.prompt && g.prompt.trim()) prompts.push(g.prompt)
@@ -60,7 +66,8 @@ export function describeElevated(result: ClaveFileReadResult): {
  *  drop auto-submitted prompts (an untrusted file must not drive the agent),
  *  and drop both view declarations, `groupView` and the group's own `view`,
  *  since each renders a page inside Clave on the first group click, which an
- *  untrusted file must not arrange; the terminal itself stays. The routines
+ *  untrusted file must not arrange; the terminal itself stays. The pages
+ *  (PRDCT-6246) go too, for both reasons at once. The routines
  *  (ADR 0004) go whole: an untrusted file may not schedule anything, and a
  *  routine listed but never run would read as a bug. */
 export function sanitizeElevated(result: ClaveFileReadResult): ClaveFileReadResult {
@@ -69,6 +76,10 @@ export function sanitizeElevated(result: ClaveFileReadResult): ClaveFileReadResu
     prompt: undefined,
     view: undefined,
     routines: undefined,
+    // The pages (PRDCT-6246) go whole, like the view: a build runs a command,
+    // and every page renders inside Clave. An add-on's pages are applied
+    // after this, the add-on having been trusted by being added.
+    pages: undefined,
     sessions: g.sessions.map((s) => ({ ...s, dangerousMode: false, prompt: undefined })),
     terminals: g.terminals.map((t) => ({
       ...t,

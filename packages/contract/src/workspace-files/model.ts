@@ -35,7 +35,12 @@ export const ClaveSession = Schema.Struct({
   prompt: Schema.optional(Schema.String),
   rootSession: Schema.optional(Schema.Boolean),
   /** The account by label, or `any` (ADR 0002): routes the session, drives nothing. */
-  account: Schema.optional(Schema.String)
+  account: Schema.optional(Schema.String),
+  /** The prompt the session is launched with when an add-on wraps it
+   *  (PRDCT-6246): the add-on's `before`, the session's own `prompt`, its
+   *  `after`. Set by the server's read on the root session alone, never
+   *  written back to a file: the file keeps its own `prompt`. */
+  launchPrompt: Schema.optional(Schema.String)
 })
 export type ClaveSession = typeof ClaveSession.Type
 
@@ -92,6 +97,40 @@ export const ClaveRoutineReport = Schema.Struct({
   publish: Schema.optional(Schema.Boolean)
 })
 
+/** A page of a group (PRDCT-6246, `docs/addons.md`): a folder holding an
+ *  `index.html`, served by the server like an artefact and shown over the
+ *  whole pane from a button on the group. Either `build` (a shell command
+ *  that writes the folder, run on the first open and on every change of
+ *  what it `watch`es) or `folder` (a folder served as it is). Declared by a
+ *  `.clave` group itself (`source` absent) or brought by an add-on (`source`
+ *  `addon:<id>`, never written to a file). `key` names the page on its
+ *  server, set by the read: what a window holds and rebuilds. Elevated: a
+ *  build runs a command, and a page renders inside Clave. */
+export const ClavePage = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  icon: Schema.optional(Schema.String),
+  color: Schema.optional(Schema.String),
+  /** A shell command, as written: `{{page_dir}}` is the page's output folder. */
+  build: Schema.optional(Schema.String),
+  /** Absolute once read. */
+  folder: Schema.optional(Schema.String),
+  /** Absolute once read: files or folders whose change rebuilds the page. */
+  watch: Schema.optional(Schema.Array(Schema.String)),
+  key: Schema.optional(Schema.String),
+  source: Schema.optional(Schema.String)
+})
+export type ClavePage = typeof ClavePage.Type
+
+/** An add-on that applies to a group (PRDCT-6246): its id, the slug its
+ *  `match` read, and the folder holding the matched file. Read only. */
+export const AppliedAddon = Schema.Struct({
+  id: Schema.String,
+  slug: Schema.String,
+  recordPath: Schema.String
+})
+export type AppliedAddon = typeof AppliedAddon.Type
+
 /** A routine (ADR 0004): a prompt the server runs on a cron schedule in a
  *  hidden session. Elevated as a whole: it acts with nobody at the keyboard,
  *  so `trust.ts` discloses it and drops it from an untrusted file. */
@@ -143,7 +182,12 @@ const groupFields = {
   sessions: Schema.Array(ClaveSession),
   terminals: Schema.Array(ClaveTerminal),
   /** The group's routines (ADR 0004): elevated as a whole. */
-  routines: Schema.optional(Schema.Array(ClaveRoutine))
+  routines: Schema.optional(Schema.Array(ClaveRoutine)),
+  /** The group's pages (PRDCT-6246): its own, then those of the add-ons
+   *  that apply to it, merged by id. Elevated. */
+  pages: Schema.optional(Schema.Array(ClavePage)),
+  /** The add-ons that apply to the group (PRDCT-6246). Read only. */
+  addons: Schema.optional(Schema.Array(AppliedAddon))
 }
 
 export const ClaveGroup = Schema.Struct(groupFields)
@@ -172,7 +216,9 @@ const writeGroupFields = {
   view: Schema.optional(Schema.String),
   sessions: Schema.Array(ClaveSession),
   terminals: Schema.Array(ClaveTerminalWrite),
-  routines: Schema.optional(Schema.Array(ClaveRoutineWrite))
+  routines: Schema.optional(Schema.Array(ClaveRoutineWrite)),
+  /** The group's own pages; one carrying a `source` (an add-on's) is never written. */
+  pages: Schema.optional(Schema.Array(ClavePage))
 }
 export const ClaveFileWriteGroup = Schema.Struct(writeGroupFields)
 export type ClaveFileWriteGroup = typeof ClaveFileWriteGroup.Type
@@ -189,6 +235,7 @@ export const ClaveFileWriteData = Schema.Struct({
   sessions: Schema.optional(Schema.Array(ClaveSession)),
   terminals: Schema.optional(Schema.Array(ClaveTerminalWrite)),
   routines: Schema.optional(Schema.Array(ClaveRoutineWrite)),
+  pages: Schema.optional(Schema.Array(ClavePage)),
   /** Present for a multi-group file; the single-group fields are ignored then. */
   groups: Schema.optional(Schema.Array(ClaveFileWriteGroup))
 })

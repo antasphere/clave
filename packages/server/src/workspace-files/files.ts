@@ -20,11 +20,15 @@
  * content hashes, what each answer does) stays here, once.
  */
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { createHash } from 'node:crypto'
+import { pageProblem } from '@clave/contract/addons/rules'
+import type { AddonAdded, AddonSummary } from '@clave/contract/addons/model'
 import type {
   AutoDiscoverConfig,
   ClaveFileReadResult,
+  ClavePage,
   ClaveRoutine,
   ClaveRoutineWrite,
   ClaveFileWriteData,
@@ -35,6 +39,9 @@ import type {
   ReviewAnswer
 } from '@clave/contract/workspace-files'
 import { describeElevated, sanitizeElevated } from './trust'
+import { AddonStore } from '../addons/store'
+import { PageRegistry, PAGES_DIR } from '../addons/pages'
+import { applyAddons } from '../addons/apply'
 
 export type Unsubscribe = () => void
 
@@ -46,6 +53,12 @@ export type Unsubscribe = () => void
 export interface WorkspaceFilesStorage {
   read(name: string): string | null
   write(name: string, text: string): void
+  /** The names under a prefix (`addons/`), whole (PRDCT-6246). */
+  list?(prefix: string): string[]
+  /** Delete one document; a missing one is no error (PRDCT-6246). */
+  remove?(name: string): void
+  /** The folder the documents live in, when they live in one. */
+  readonly root?: string
 }
 
 export const TRUSTED_CONTENT_FILE = 'clave-trusted.json'
@@ -62,6 +75,10 @@ export function memoryWorkspaceFilesStorage(): WorkspaceFilesStorage & {
     read: (name) => documents.get(name) ?? null,
     write: (name, text) => {
       documents.set(name, text)
+    },
+    list: (prefix) => [...documents.keys()].filter((name) => name.startsWith(prefix)),
+    remove: (name) => {
+      documents.delete(name)
     }
   }
 }
@@ -71,6 +88,22 @@ export function memoryWorkspaceFilesStorage(): WorkspaceFilesStorage & {
 export function fileWorkspaceFilesStorage(dir: string): WorkspaceFilesStorage {
   const target = (name: string): string => path.join(dir, name)
   return {
+    root: dir,
+    list: (prefix) => {
+      // A prefix names a folder (`addons/`): its files, as whole names.
+      const folder = target(prefix)
+      try {
+        return fs
+          .readdirSync(folder, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && !entry.name.endsWith('.tmp'))
+          .map((entry) => `${prefix}${entry.name}`)
+      } catch {
+        return []
+      }
+    },
+    remove: (name) => {
+      fs.rmSync(target(name), { force: true })
+    },
     read: (name) => {
       try {
         return fs.readFileSync(target(name), 'utf-8')
@@ -180,6 +213,10 @@ export interface WorkspaceFilesOptions {
   /** How long after the server's own write a change on that file is the
    *  echo of that write and not told. 1000 ms by default. */
   readonly echoMs?: number
+  /** Where the pages' folders are built (PRDCT-6246): `<storage root>/pages`
+   *  by default, a folder of the system's temporary one for a storage with
+   *  no root. */
+  readonly pagesDir?: string
 }
 
 /** The raw document as it is on disk, either shape. */
@@ -196,6 +233,7 @@ interface ClaveFileRaw {
   category?: string
   logo?: string
   view?: string
+  pages?: unknown
   groups?: RawGroup[]
   autoDiscover?: boolean | AutoDiscoverConfig
 }
@@ -211,6 +249,8 @@ interface RawGroup {
   terminals?: RawTerminal[]
   routines?: RawRoutine[]
   view?: string
+  /** The group's pages (PRDCT-6246): checked one by one, a bad one dropped. */
+  pages?: unknown
 }
 /** A routine as the document writes it (ADR 0004): read loosely, every
  *  field checked for its type; what is not a string, a boolean or a number
@@ -474,8 +514,51 @@ export function resolveGroup(raw: RawGroup, dir: string, fallbackName: string): 
         .map((r) => resolveRoutine(r, dir))
         .filter((r): r is ClaveRoutine => r !== null)
       return routines.length ? { routines } : {}
+    })(),
+    // The pages (PRDCT-6246): absent when none is valid, like the routines.
+    ...(() => {
+      const pages = resolvePages(raw.pages, dir)
+      return pages.length ? { pages } : {}
     })()
   }
+}
+
+/** A group's own pages (PRDCT-6246): each one checked by the add-on file's
+ *  rule and dropped with a line when it breaks it, the folder and the
+ *  watched paths resolved against `dir` like `cwd`, the build kept as
+ *  written (its `{{page_dir}}` is substituted by the read that keys it). */
+export function resolvePages(raw: unknown, dir: string): ClavePage[] {
+  if (!Array.isArray(raw)) return []
+  const out: ClavePage[] = []
+  for (const page of raw) {
+    const problem = pageProblem(page)
+    if (problem) {
+      console.warn(
+        `[clave] a page of a .clave group is dropped: ${problem.field} ${problem.reason}`
+      )
+      continue
+    }
+    const p = page as {
+      id: string
+      title: string
+      icon: string
+      color: string
+      build?: string
+      folder?: string
+      watch?: string[]
+    }
+    if (out.some((o) => o.id === p.id)) continue
+    out.push({
+      id: p.id,
+      title: p.title,
+      icon: p.icon,
+      color: p.color,
+      ...(p.build !== undefined && { build: p.build }),
+      ...(p.folder !== undefined && { folder: path.resolve(dir, p.folder) }),
+      ...(p.watch !== undefined && { watch: p.watch.map((w) => path.resolve(dir, w)) })
+    })
+  }
+  return out
 }
 
 /** The writer: one group as the document carries it, every absolute path
@@ -523,7 +606,25 @@ export function serializeGroup(g: ClaveFileWriteGroup, dir: string): RawGroup {
     })),
     ...(g.routines && g.routines.length
       ? { routines: g.routines.map((r) => serializeRoutine(r, toRelative)) }
-      : {})
+      : {}),
+    // The group's own pages (PRDCT-6246): an add-on's (`source`) is never
+    // written, and the key the read gave is the server's, not the file's.
+    ...(() => {
+      const own = (g.pages ?? []).filter((p) => !p.source)
+      return own.length
+        ? {
+            pages: own.map((p) => ({
+              id: p.id,
+              title: p.title,
+              ...(p.icon ? { icon: p.icon } : {}),
+              ...(p.color ? { color: p.color } : {}),
+              ...(p.build !== undefined ? { build: p.build } : {}),
+              ...(p.folder !== undefined ? { folder: toRelative(p.folder) } : {}),
+              ...(p.watch?.length ? { watch: p.watch.map((w) => toRelative(w)) } : {})
+            }))
+          }
+        : {}
+    })()
   }
 }
 
@@ -560,6 +661,10 @@ export class WorkspaceFiles {
   private readonly listeners = new Set<(event: WorkspaceFilesEvent) => void>()
   private readonly debounceMs: number
   private readonly echoMs: number
+  /** The add-ons this server holds (PRDCT-6246), applied to every read. */
+  readonly addons: AddonStore
+  /** Every page a read resolved, by key (PRDCT-6246). */
+  readonly pages: PageRegistry
 
   constructor(
     private readonly storage: WorkspaceFilesStorage,
@@ -567,6 +672,65 @@ export class WorkspaceFiles {
   ) {
     this.debounceMs = options.debounceMs ?? 500
     this.echoMs = options.echoMs ?? 1000
+    this.addons = new AddonStore(storage)
+    this.pages = new PageRegistry(
+      storage,
+      options.pagesDir ??
+        (storage.root
+          ? path.join(storage.root, PAGES_DIR)
+          : path.join(os.tmpdir(), `clave-pages-${process.pid}`))
+    )
+  }
+
+  // ── The add-ons (PRDCT-6246) ──
+  // Adding one by command IS the trust act: its pages' builds and its
+  // routines (`dangerousMode` included) are never put through the review
+  // below, which is for `.clave` files found on disk. The add-ons are
+  // applied AFTER the review, to what the review let through.
+
+  /** Keep an add-on file (validated; the same id replaces), then tell every
+   *  watched file's readers to read again, so groups re-apply live. */
+  addAddon(content: string, source: string): AddonAdded {
+    const added = this.addons.add(content, source)
+    this.announceAll()
+    return added
+  }
+
+  removeAddon(id: string): boolean {
+    const removed = this.addons.remove(id)
+    if (removed) this.announceAll()
+    return removed
+  }
+
+  listAddons(): AddonSummary[] {
+    return this.addons.summaries()
+  }
+
+  /** Every watched file told as changed: what a window and the scheduler
+   *  re-read on, as they do for an edit of the file itself. */
+  private announceAll(): void {
+    for (const watched of this.watchers.keys()) {
+      const revision = fileRevision(watched)
+      this.emit({
+        _tag: 'workspace_files.changed',
+        path: watched,
+        ...(revision !== undefined ? { revision } : {})
+      })
+    }
+  }
+
+  /** A read's result with the add-ons applied and its pages keyed. */
+  private applied(result: ClaveFileReadResult, absolutePath: string): ClaveFileReadResult {
+    try {
+      return applyAddons(result, {
+        filePath: absolutePath,
+        addons: this.addons.all(),
+        registry: this.pages
+      })
+    } catch (error) {
+      console.error('[clave] the add-ons could not be applied to', absolutePath, error)
+      return result
+    }
   }
 
   // ── Trust by content hash (back-compat for files outside any trusted root) ──
@@ -703,7 +867,7 @@ export class WorkspaceFiles {
       this.isUnderTrustedRoot(absolutePath) ||
       (rootDir != null && this.isUnderTrustedRoot(rootDir)) ||
       this.isTrustedContent(raw)
-    if (!elevated || trusted) return result
+    if (!elevated || trusted) return this.applied(result, absolutePath)
 
     const folder = rootDir || path.dirname(absolutePath)
     const answer = await reviewer({
@@ -718,10 +882,10 @@ export class WorkspaceFiles {
     if (answer.checkboxChecked) this.trustRoot(folder)
     if (answer.response === 1) {
       if (!answer.checkboxChecked) this.trustContent(raw)
-      return result
+      return this.applied(result, absolutePath)
     }
     // Open safely: folder trust (if ticked) supersedes sanitization.
-    return answer.checkboxChecked ? result : sanitizeElevated(result)
+    return this.applied(answer.checkboxChecked ? result : sanitizeElevated(result), absolutePath)
   }
 
   /** Write a `.clave` file, paths made relative to `rootDir` (the file's own
@@ -749,7 +913,8 @@ export class WorkspaceFiles {
               ...(pinned.view ? { view: pinned.view } : {}),
               sessions: pinned.sessions ?? [],
               terminals: pinned.terminals ?? [],
-              ...(pinned.routines ? { routines: pinned.routines } : {})
+              ...(pinned.routines ? { routines: pinned.routines } : {}),
+              ...(pinned.pages ? { pages: pinned.pages } : {})
             },
             dir
           )

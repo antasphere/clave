@@ -23,3 +23,20 @@ export function isServerName(value: unknown): value is string {
 /** The sentence a refused name gets. */
 export const SERVER_NAME_RULE =
   'A server name is one word of letters, digits, dots, underscores and dashes, up to 63, and not "every".'
+
+/** The prefix of a placement on a workspace (PRDCT-6246): `workspace:<key>`
+ *  runs the routine on the server whose registry holds a workspace with
+ *  exactly that key, compared case-sensitively. */
+export const WORKSPACE_PLACEMENT_PREFIX = 'workspace:'
+
+/** What a workspace key may be (PRDCT-5822), the registry's own rule. */
+const WORKSPACE_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+/** The key a `workspace:<key>` placement names; null when `runsOn` is not
+ *  such a placement, `false` when it is one whose key breaks the rule. */
+export function workspacePlacementKey(runsOn: string): string | null | false {
+  const value = runsOn.trim()
+  if (!value.toLowerCase().startsWith(WORKSPACE_PLACEMENT_PREFIX)) return null
+  const key = value.slice(WORKSPACE_PLACEMENT_PREFIX.length)
+  return WORKSPACE_KEY.test(key) ? key : false
+}

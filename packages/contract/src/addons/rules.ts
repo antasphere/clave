@@ -1,0 +1,448 @@
+/**
+ * The add-on file's rules (PRDCT-6246, `docs/addons.md`), pure and free of
+ * Effect so the server's light entry and the tests read them alike:
+ *
+ * - `parseAddon`: the text of an add-on file, validated whole, or the first
+ *   field it breaks and why. What it answers is what the server stores.
+ * - `readTopLevelScalar`: the one value an add-on's `match` reads, a
+ *   top-level `key: value` of a YAML or JSON file (no YAML library: a
+ *   server install carries none, and nothing deeper is ever read).
+ * - `substituteTokens`, `tokensIn`: the `{{name}}` tokens of an add-on.
+ * - `pageProblem`: a page's own checks, shared by the add-on file and by a
+ *   `.clave` group's `pages`.
+ */
+import type { AddonFile, AddonPage } from './model'
+import { RUNS_EVERYWHERE, workspacePlacementKey } from '../server-name'
+
+/** The icons a page (and a group terminal) may carry: the renderer's
+ *  `GROUP_TERMINAL_ICONS`, which `rules.test.ts` holds equal. */
+export const PAGE_ICONS = [
+  'terminal',
+  'fire',
+  'bolt',
+  'rocket',
+  'eye',
+  'globe',
+  'cube',
+  'heart',
+  'star',
+  'user',
+  'shield',
+  'wrench',
+  'beaker',
+  'cpu',
+  'signal',
+  'bug',
+  'sparkles',
+  'cloud'
+] as const
+
+/** The named colours a page (and a group terminal) may carry: the
+ *  renderer's `GROUP_TERMINAL_COLORS`. A `#rrggbb` value is taken too. */
+export const PAGE_COLORS = [
+  'black',
+  'green',
+  'teal',
+  'blue',
+  'purple',
+  'yellow',
+  'pink',
+  'red'
+] as const
+
+/** An add-on's id, and a page's. */
+export const ADDON_ID_PATTERN = /^[a-z][a-z0-9-]{0,62}$/
+export const PAGE_ID_PATTERN = ADDON_ID_PATTERN
+/** What a `match` must read for a project to match: a slug. */
+export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
+export const ADDON_SCHEMA = 'clave-addon/1.0'
+
+/** The tokens an add-on applied to a project substitutes. `page_dir` is a
+ *  page's `build` only; a `for: "machine"` routine takes none. */
+export const PROJECT_TOKENS = ['slug', 'record_path', 'project_path'] as const
+export const PAGE_DIR_TOKEN = 'page_dir'
+
+const TOKEN = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g
+
+/** The names of the `{{name}}` tokens of a string, in order. */
+export function tokensIn(value: string): string[] {
+  return [...value.matchAll(TOKEN)].map((m) => m[1]!)
+}
+
+/** Every `{{name}}` whose name `values` holds, replaced; the others kept as written. */
+export function substituteTokens(value: string, values: Readonly<Record<string, string>>): string {
+  return value.replace(TOKEN, (whole, name: string) =>
+    Object.prototype.hasOwnProperty.call(values, name) ? values[name]! : whole
+  )
+}
+
+export type AddonParse =
+  | { readonly ok: true; readonly file: AddonFile }
+  | { readonly ok: false; readonly field: string; readonly reason: string }
+
+class Refusal extends Error {
+  constructor(
+    readonly field: string,
+    readonly reason: string
+  ) {
+    super(`${field}: ${reason}`)
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function text(v: unknown, field: string, options: { optional?: boolean } = {}): string | undefined {
+  if (v === undefined && options.optional) return undefined
+  if (typeof v !== 'string' || !v.trim()) throw new Refusal(field, 'must be a non-empty string')
+  return v
+}
+
+/** A path relative to a repository root that never leaves it. */
+export function isContainedRelativePath(value: string): boolean {
+  if (!value || value.startsWith('/') || value.startsWith('\\') || /^[A-Za-z]:/.test(value))
+    return false
+  return !value.split(/[\\/]+/).some((part) => part === '..')
+}
+
+/** A page's colour: a named one, or `#rrggbb`. */
+export const isPageColor = (value: string): boolean =>
+  (PAGE_COLORS as readonly string[]).includes(value) || /^#[0-9a-fA-F]{6}$/.test(value)
+export const isPageIcon = (value: string): boolean =>
+  (PAGE_ICONS as readonly string[]).includes(value)
+
+/** Why a page as written cannot be one, or null (shared with a `.clave`
+ *  group's `pages`, whose reader drops a page this refuses). */
+export function pageProblem(raw: unknown): { field: string; reason: string } | null {
+  try {
+    checkPage(raw, '')
+    return null
+  } catch (error) {
+    if (error instanceof Refusal) return { field: error.field, reason: error.reason }
+    throw error
+  }
+}
+
+function checkPage(raw: unknown, at: string): AddonPage {
+  if (!isObject(raw)) throw new Refusal(at || 'page', 'must be an object')
+  const field = (name: string): string => (at ? `${at}.${name}` : name)
+  const id = text(raw.id, field('id'))!
+  if (!PAGE_ID_PATTERN.test(id))
+    throw new Refusal(field('id'), `"${id}" is not a page id (${PAGE_ID_PATTERN.source})`)
+  const title = text(raw.title, field('title'))!
+  const icon = text(raw.icon, field('icon'))!
+  if (!isPageIcon(icon))
+    throw new Refusal(field('icon'), `"${icon}" is not one of ${PAGE_ICONS.join(', ')}`)
+  const color = text(raw.color, field('color'))!
+  if (!isPageColor(color))
+    throw new Refusal(
+      field('color'),
+      `"${color}" is not one of ${PAGE_COLORS.join(', ')} or #rrggbb`
+    )
+  const build = text(raw.build, field('build'), { optional: true })
+  const folder = text(raw.folder, field('folder'), { optional: true })
+  if ((build === undefined) === (folder === undefined))
+    throw new Refusal(
+      at || 'page',
+      'must say either build (a command) or folder (a path), not both'
+    )
+  let watch: string[] | undefined
+  if (raw.watch !== undefined) {
+    if (!Array.isArray(raw.watch)) throw new Refusal(field('watch'), 'must be a list of paths')
+    watch = raw.watch.map((w, i) => text(w, `${field('watch')}[${i}]`)!)
+  }
+  return {
+    id,
+    title,
+    icon,
+    color,
+    ...(build !== undefined && { build }),
+    ...(folder !== undefined && { folder }),
+    ...(watch !== undefined && { watch })
+  }
+}
+
+/** The string fields of a routine, the boolean ones and the number ones,
+ *  as `ClaveRoutine` names them. */
+const ROUTINE_STRINGS = [
+  'skill',
+  'cwd',
+  'agent',
+  'form',
+  'model',
+  'effort',
+  'thinking',
+  'provider',
+  'profile',
+  'account',
+  'permissionMode',
+  'icon',
+  'color',
+  'scope'
+] as const
+const ROUTINE_BOOLEANS = ['dangerousMode', 'catchUp'] as const
+const ROUTINE_KNOWN = new Set<string>([
+  'name',
+  'schedule',
+  'prompt',
+  'params',
+  'runsOn',
+  'for',
+  'paused',
+  'report',
+  'timeoutMinutes',
+  ...ROUTINE_STRINGS,
+  ...ROUTINE_BOOLEANS
+])
+
+/** Whether a `runsOn` is a placement a routine can have: `every`, a
+ *  server's name, or `workspace:<key>` (the key checked with every token
+ *  standing for a one-letter value). */
+export function runsOnProblem(runsOn: string): string | null {
+  const value = runsOn.trim()
+  if (!value) return 'must say where it runs'
+  if (value.toLowerCase() === RUNS_EVERYWHERE) return null
+  const key = workspacePlacementKey(value.replace(TOKEN, 'a'))
+  if (key === false)
+    return `"${value}" names no workspace key (letters, digits, dots, dashes, underscores)`
+  if (key !== null) return null
+  if (/\s|:/.test(value)) return `"${value}" is not every, a server's name, nor workspace:<key>`
+  return null
+}
+
+function checkRoutine(raw: unknown, at: string): AddonFile['routines'][number] {
+  if (!isObject(raw)) throw new Refusal(at, 'must be an object')
+  const field = (name: string): string => `${at}.${name}`
+  for (const name of Object.keys(raw))
+    if (!ROUTINE_KNOWN.has(name)) throw new Refusal(field(name), 'is not a routine field')
+  const name = text(raw.name, field('name'))!
+  const schedule = text(raw.schedule, field('schedule'))!
+  if (typeof raw.prompt !== 'string') throw new Refusal(field('prompt'), 'must be a string')
+  const runsOn = text(raw.runsOn, field('runsOn'))!
+  const placement = runsOnProblem(runsOn)
+  if (placement) throw new Refusal(field('runsOn'), placement)
+  const forWhom = raw.for === undefined ? 'project' : raw.for
+  if (forWhom !== 'project' && forWhom !== 'machine')
+    throw new Refusal(field('for'), 'must be "project" or "machine"')
+  if (raw.paused !== undefined && typeof raw.paused !== 'boolean')
+    throw new Refusal(field('paused'), 'must be true or false')
+  let params: Record<string, string> | undefined
+  if (raw.params !== undefined) {
+    if (!isObject(raw.params)) throw new Refusal(field('params'), 'must be an object of strings')
+    params = {}
+    for (const [k, v] of Object.entries(raw.params)) {
+      if (typeof v !== 'string') throw new Refusal(`${field('params')}.${k}`, 'must be a string')
+      params[k] = v
+    }
+  }
+  const out: Record<string, unknown> = {
+    name: name.trim(),
+    schedule: schedule.trim(),
+    prompt: raw.prompt,
+    runsOn: runsOn.trim(),
+    for: forWhom,
+    paused: raw.paused === true,
+    ...(params && { params })
+  }
+  for (const key of ROUTINE_STRINGS) {
+    const value = text(raw[key], field(key), { optional: true })
+    if (value !== undefined) out[key] = value
+  }
+  for (const key of ROUTINE_BOOLEANS) {
+    if (raw[key] === undefined) continue
+    if (typeof raw[key] !== 'boolean') throw new Refusal(field(key), 'must be true or false')
+    out[key] = raw[key]
+  }
+  if (raw.timeoutMinutes !== undefined) {
+    if (typeof raw.timeoutMinutes !== 'number' || !(raw.timeoutMinutes > 0))
+      throw new Refusal(field('timeoutMinutes'), 'must be a positive number')
+    out.timeoutMinutes = raw.timeoutMinutes
+  }
+  if (raw.report !== undefined) {
+    if (!isObject(raw.report)) throw new Refusal(field('report'), 'must be an object')
+    const r = raw.report
+    const report: Record<string, unknown> = {
+      template: text(r.template, `${field('report')}.template`)
+    }
+    const schema = text(r.schema, `${field('report')}.schema`, { optional: true })
+    if (schema !== undefined) report.schema = schema
+    for (const dim of ['width', 'height'] as const) {
+      if (r[dim] === undefined) continue
+      if (typeof r[dim] !== 'number' || !((r[dim] as number) > 0))
+        throw new Refusal(`${field('report')}.${dim}`, 'must be a positive number')
+      report[dim] = r[dim]
+    }
+    if (r.publish !== undefined) {
+      if (typeof r.publish !== 'boolean')
+        throw new Refusal(`${field('report')}.publish`, 'must be true or false')
+      report.publish = r.publish
+    }
+    out.report = report
+  }
+  return out as AddonFile['routines'][number]
+}
+
+/** Every token of `value` is one of `allowed`, or the field is refused. */
+function checkTokens(value: string, allowed: ReadonlySet<string>, field: string): void {
+  for (const name of tokensIn(value))
+    if (!allowed.has(name))
+      throw new Refusal(
+        field,
+        allowed.size === 0
+          ? `{{${name}}}: a machine routine takes no token`
+          : `{{${name}}} is not a token here (${[...allowed].map((t) => `{{${t}}}`).join(', ')})`
+      )
+}
+
+/** Every string under `value` (an object, an array, a string). */
+function eachString(value: unknown, at: string, visit: (s: string, at: string) => void): void {
+  if (typeof value === 'string') visit(value, at)
+  else if (Array.isArray(value)) value.forEach((v, i) => eachString(v, `${at}[${i}]`, visit))
+  else if (isObject(value))
+    for (const [k, v] of Object.entries(value)) eachString(v, `${at}.${k}`, visit)
+}
+
+/** The text of an add-on file, validated: the shape, the ids, the unique
+ *  page ids and routine names, every placement, every token. */
+export function parseAddon(content: string): AddonParse {
+  try {
+    let raw: unknown
+    try {
+      raw = JSON.parse(content)
+    } catch (error) {
+      throw new Refusal('(file)', `is not JSON: ${(error as Error).message}`)
+    }
+    if (!isObject(raw)) throw new Refusal('(file)', 'must be a JSON object')
+    if (raw.$schema !== ADDON_SCHEMA) throw new Refusal('$schema', `must be "${ADDON_SCHEMA}"`)
+    const id = text(raw.id, 'id')!
+    if (!ADDON_ID_PATTERN.test(id))
+      throw new Refusal('id', `"${id}" is not an add-on id (${ADDON_ID_PATTERN.source})`)
+    const name = text(raw.name, 'name')!
+    const version = text(raw.version, 'version')!
+    if (!isObject(raw.match)) throw new Refusal('match', 'must be an object with file and key')
+    const matchFile = text(raw.match.file, 'match.file')!
+    if (!isContainedRelativePath(matchFile))
+      throw new Refusal('match.file', 'must be a path relative to the repository, without ..')
+    const matchKey = text(raw.match.key, 'match.key')!
+    if (!/^[A-Za-z0-9_-]+$/.test(matchKey))
+      throw new Refusal('match.key', 'must be one top-level key (letters, digits, _ and -)')
+    let prompt: AddonFile['prompt']
+    if (raw.prompt !== undefined) {
+      if (!isObject(raw.prompt)) throw new Refusal('prompt', 'must be an object')
+      for (const k of Object.keys(raw.prompt))
+        if (k !== 'before' && k !== 'after')
+          throw new Refusal(`prompt.${k}`, 'is not before or after')
+      const before = text(raw.prompt.before, 'prompt.before', { optional: true })
+      const after = text(raw.prompt.after, 'prompt.after', { optional: true })
+      prompt = { ...(before !== undefined && { before }), ...(after !== undefined && { after }) }
+    }
+    const list = (key: string): unknown[] => {
+      const value = raw[key as keyof typeof raw]
+      if (value === undefined) return []
+      if (!Array.isArray(value)) throw new Refusal(key, 'must be a list')
+      return value
+    }
+    const pages = list('pages').map((p, i) => checkPage(p, `pages[${i}]`))
+    const pageIds = new Set<string>()
+    pages.forEach((p, i) => {
+      if (pageIds.has(p.id)) throw new Refusal(`pages[${i}].id`, `"${p.id}" is used twice`)
+      pageIds.add(p.id)
+    })
+    const routines = list('routines').map((r, i) => checkRoutine(r, `routines[${i}]`))
+    const routineNames = new Set<string>()
+    routines.forEach((r, i) => {
+      const k = r.name.toLowerCase()
+      if (routineNames.has(k)) throw new Refusal(`routines[${i}].name`, `"${r.name}" is used twice`)
+      routineNames.add(k)
+    })
+    const terminals = list('terminals')
+
+    // The tokens: the project's in the prompt, the pages and the project
+    // routines, `page_dir` in a build alone, none in a machine routine (a
+    // routine's own params stay its `{{param}}`).
+    const project = new Set<string>(PROJECT_TOKENS)
+    if (prompt) eachString(prompt, 'prompt', (s, at) => checkTokens(s, project, at))
+    pages.forEach((p, i) => {
+      const { build, ...rest } = p
+      eachString(rest, `pages[${i}]`, (s, at) => checkTokens(s, project, at))
+      if (build !== undefined)
+        checkTokens(build, new Set([...project, PAGE_DIR_TOKEN]), `pages[${i}].build`)
+    })
+    routines.forEach((r, i) => {
+      const own = Object.keys(r.params ?? {})
+      const allowed = new Set<string>([...(r.for === 'project' ? project : []), ...own])
+      const { params: _params, ...rest } = r
+      void _params
+      eachString(rest, `routines[${i}]`, (s, at) => {
+        for (const t of tokensIn(s))
+          if (!allowed.has(t))
+            throw new Refusal(
+              at,
+              r.for === 'machine'
+                ? `{{${t}}}: a machine routine takes no project token`
+                : `{{${t}}} is not a token here (${[...allowed].map((n) => `{{${n}}}`).join(', ')})`
+            )
+      })
+    })
+
+    const file: AddonFile = {
+      $schema: ADDON_SCHEMA,
+      id,
+      name: name.trim(),
+      version: version.trim(),
+      match: { file: matchFile, key: matchKey },
+      ...(prompt && { prompt }),
+      pages,
+      routines,
+      terminals
+    }
+    return { ok: true, file }
+  } catch (error) {
+    if (error instanceof Refusal) return { ok: false, field: error.field, reason: error.reason }
+    throw error
+  }
+}
+
+/**
+ * The scalar value of a top-level `key` of a YAML or a JSON document, as a
+ * string, or null: a JSON object's own string (or number) member, else the
+ * first YAML line `key: value` at column 0, the value unquoted (single or
+ * double quotes), a trailing ` # comment` dropped. A block value, a list or
+ * a map is not a scalar and reads as null.
+ */
+export function readTopLevelScalar(content: string, key: string): string | null {
+  const trimmed = content.trimStart()
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(content)
+      if (!isObject(parsed)) return null
+      const value = parsed[key]
+      if (typeof value === 'string') return value
+      if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+      return null
+    } catch {
+      // Not JSON after all: read as YAML below (YAML's flow maps are rare here).
+    }
+  }
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const line = new RegExp(`^(?:"${escaped}"|'${escaped}'|${escaped})\\s*:(.*)$`)
+  for (const raw of content.split(/\r?\n/)) {
+    if (raw.startsWith('#') || /^\s/.test(raw)) continue
+    const m = line.exec(raw)
+    if (!m) continue
+    let value = m[1]!.trim()
+    if (!value) return null
+    if (value.startsWith('"')) {
+      const end = value.indexOf('"', 1)
+      return end > 0 ? value.slice(1, end) : null
+    }
+    if (value.startsWith("'")) {
+      const end = value.indexOf("'", 1)
+      return end > 0 ? value.slice(1, end) : null
+    }
+    value = value.replace(/\s+#.*$/, '').trim()
+    if (!value || /^[[{|>&*!]/.test(value)) return null
+    return value
+  }
+  return null
+}
