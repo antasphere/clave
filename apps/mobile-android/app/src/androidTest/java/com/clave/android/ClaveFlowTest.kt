@@ -147,7 +147,7 @@ class ClaveFlowTest {
         // 5. The chat: the past from the timeline, the machine in the subtitle, the request waiting.
         waitForText("Hello from the test")
         waitForText("Hello back.")
-        waitForText("$machineName · ", substring = true)
+        waitForText(" · $machineName", substring = true)
         waitForDescription("Requests, 1 pending")
         waitForText("1")
         assertTrue("the chat reads the timeline of s-echo", requests("GET /sessions/timeline").any { it.query?.contains("id=s-echo") == true })
