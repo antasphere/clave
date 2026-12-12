@@ -70,6 +70,7 @@ import com.clave.ui.theme.Clave
 import com.clave.ui.theme.ClaveTheme
 import com.clave.ui.theme.Metrics
 import com.clave.ui.theme.shadow
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +78,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** How long a cold launch waits for the stored login before it opens on what it has. */
 private const val RESTORE_WAIT_MS: Long = 5_000
+
+/**
+ * How long a launch may take to lay its stack once the login is known (the stores read, the
+ * routes navigated, two frames drawn). Past it the app opens on what is laid: the cover and
+ * the splash never wait on a read that does not answer or on a window that draws no frame.
+ */
+private const val LAY_WAIT_MS: Long = 3_000
 
 /** How long the transient notice stays unless dismissed. */
 private const val NOTICE_MS: Long = 10_000
@@ -139,25 +147,36 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
 
         LaunchedEffect(Unit) {
             val first = withTimeoutOrNull(RESTORE_WAIT_MS) { services.restoredOwner() } ?: services.owner.value
-            if (first != null && !launched) {
-                val last = first.kv.get(LAST_MACHINE_KEY)
-                val notified = first.kv.get(PENDING_NOTIFICATION_KEY) != null
-                val routes = routesFor(first.inbox.initialState(last, launchUrl))
-                launchHome = coldLaunchHome(routes, last, launchUrl, notified)
-                for (route in routes.drop(1)) {
-                    // A machine's Home is the root of its stack: back from it leaves the app, not to Machines.
-                    nav.navigate(route) { if (route.startsWith("home/")) popUpTo(Routes.MACHINES) { inclusive = true } }
+            try {
+                // Bounded, and whatever happens in it the cover and the splash go: a store that
+                // does not answer, a route the graph refuses or a window that draws no frame
+                // leaves the person on what is laid (Machines at the least), never on a splash.
+                withTimeoutOrNull(LAY_WAIT_MS) {
+                    if (first != null && !launched) {
+                        val last = first.kv.get(LAST_MACHINE_KEY)
+                        val notified = first.kv.get(PENDING_NOTIFICATION_KEY) != null
+                        val routes = routesFor(first.inbox.initialState(last, launchUrl))
+                        launchHome = coldLaunchHome(routes, last, launchUrl, notified)
+                        for (route in routes.drop(1)) {
+                            // A machine's Home is the root of its stack: back from it leaves the app, not to Machines.
+                            nav.navigate(route) { if (route.startsWith("home/")) popUpTo(Routes.MACHINES) { inclusive = true } }
+                        }
+                    } else if (first != null) {
+                        // Restored: only a notification's link left pending meanwhile opens, over the restored stack
+                        // as a warm link does (with no link, the launch state is Machines alone, already beneath).
+                        routesFor(first.inbox.initialState(null, null)).drop(1).lastOrNull()?.let { route ->
+                            nav.navigate(route) { launchSingleTop = true }
+                        }
+                    }
+                    // The laid stack is composed and has settled before the cover and the splash go.
+                    repeat(2) { withFrameNanos { } }
                 }
-            } else if (first != null) {
-                // Restored: only a notification's link left pending meanwhile opens, over the restored stack
-                // as a warm link does (with no link, the launch state is Machines alone, already beneath).
-                routesFor(first.inbox.initialState(null, null)).drop(1).lastOrNull()?.let { route ->
-                    nav.navigate(route) { launchSingleTop = true }
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                services.log.event("launch.lay_failed", mapOf("error" to e::class.simpleName))
             }
             launched = true
-            // The laid stack is composed and has settled before the cover and the splash go.
-            repeat(2) { withFrameNanos { } }
             started = true
             onStarted()
         }

@@ -3,6 +3,7 @@ package com.clave.android
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.platform.ViewRootForTest
@@ -109,7 +110,44 @@ class ShellLaunchTest {
         }
     }
 
+    /**
+     * The splash lets go once the stack is laid. Compose's tests read the screens' semantics
+     * under a splash that never lifts, so this reads the hold itself: the app said the stack
+     * is laid, well before the hold's own upper bound would have, and no splash view is left
+     * over the window.
+     */
+    @Test
+    fun theSplashLetsGoOnceTheStackIsLaid() {
+        try {
+            rule.waitUntil(SHELL_WAIT_MS) {
+                rule.onAllNodesWithContentDescription("Workspace: Scratch").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("the test's wait is shorter than the hold's upper bound", LAID_WITHIN_MS < SPLASH_MAX_MS)
+            val asked = SystemClock.elapsedRealtime()
+            while (!rule.runOnUiThread<Boolean> { rule.activity.splash.laid }) {
+                assertTrue(
+                    "Home is on screen and the app never said its launch stack is laid: the splash would stay until its upper bound",
+                    SystemClock.elapsedRealtime() - asked < LAID_WITHIN_MS,
+                )
+                SystemClock.sleep(50)
+            }
+            val left = rule.runOnUiThread<List<String>> { splashViewsIn(rule.activity.window.decorView) }
+            assertTrue("no splash view is left over the window: $left", left.isEmpty())
+        } finally {
+            server.close()
+        }
+    }
+
+    /** The class names of the splash views in a window's hierarchy: the system's, by its name, so the test reads the same on every Android. */
+    private fun splashViewsIn(view: View): List<String> {
+        val here = listOfNotNull(view.javaClass.name.takeIf { it.contains("SplashScreenView") })
+        return if (view is ViewGroup) here + (0 until view.childCount).flatMap { splashViewsIn(view.getChildAt(it)) } else here
+    }
+
     private companion object {
         const val TOKEN = "test-token"
+
+        /** The app says the stack is laid as Home appears; the hold's own bound is 10 s. */
+        const val LAID_WITHIN_MS = 3_000L
     }
 }

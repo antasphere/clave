@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -41,11 +43,13 @@ class MainActivity : ComponentActivity() {
 
     private val askNotifications: () -> Unit = { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
 
-    /** The app laid its launch stack: the splash may go. */
-    private var launchLaid = false
+    /** The system's splash, held until the launch stack is laid; read by the tests of the launch. */
+    internal val splash = SplashHold()
 
-    /** Takes the system's splash off the window, once it was handed over before the stack was laid. */
-    private var releaseSplash: (() -> Unit)? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    /** The upper bound of the hold: the splash goes then, whatever the app has said. */
+    private val splashDeadline = Runnable { splash.launchLaid() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -64,28 +68,22 @@ class MainActivity : ComponentActivity() {
                 bars.isAppearanceLightStatusBars = !dark
                 bars.isAppearanceLightNavigationBars = !dark
             }
-            ClaveApp(services, launchUrl, viewModel, onStarted = ::onLaunchLaid)
+            ClaveApp(services, launchUrl, viewModel, onStarted = splash::launchLaid)
         }
     }
 
     /**
-     * Keeps the system's splash over the window until [onLaunchLaid]: Android 12 and later
-     * hand the splash's view to the app at its first frame, and it stays until removed. The
-     * app composes and draws beneath it meanwhile, under its own plain cover, which is all an
-     * older Android shows. The app says the stack is laid after at most the wait it gives the
-     * stored login, so the splash never stays for good.
+     * Keeps the system's splash over the window until the app says its launch stack is laid:
+     * Android 12 and later hand the splash's view to the app at its first frame, and it stays
+     * until removed. The app composes and draws beneath it meanwhile, under its own plain
+     * cover, which is all an older Android shows. The app bounds its own launch (the wait for
+     * the stored login, then for the stack), and the hold has an upper bound of its own on top
+     * ([SPLASH_MAX_MS]), so the splash never stays for good.
      */
     private fun holdSplash() {
+        main.postDelayed(splashDeadline, SPLASH_MAX_MS)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        splashScreen.setOnExitAnimationListener { splash ->
-            if (launchLaid) splash.remove() else releaseSplash = { splash.remove() }
-        }
-    }
-
-    private fun onLaunchLaid() {
-        launchLaid = true
-        releaseSplash?.invoke()
-        releaseSplash = null
+        splashScreen.setOnExitAnimationListener { view -> splash.handedOver { view.remove() } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -95,6 +93,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         NotificationPermissionRequests.detach(askNotifications)
+        main.removeCallbacks(splashDeadline)
         super.onDestroy()
     }
 }
