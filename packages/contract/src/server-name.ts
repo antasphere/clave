@@ -40,3 +40,18 @@ export function workspacePlacementKey(runsOn: string): string | null | false {
   const key = value.slice(WORKSPACE_PLACEMENT_PREFIX.length)
   return WORKSPACE_KEY.test(key) ? key : false
 }
+
+/** The workspace id a routine of the machine itself is listed with
+ *  (PRDCT-6246): an add-on's `for: machine` routine, read once per server
+ *  outside any workspace. Never empty, so an app from before it keys it as a
+ *  workspace no window has and leaves it out, rather than failing on an empty
+ *  id; no registry gives a workspace this id (a registry id is a UUID). */
+export const MACHINE_ROUTINE_WORKSPACE = '@machine'
+
+/** A routine's workspace as its declaration gives it, or undefined when it
+ *  has none: the machine's own routine, or the empty id a server from before
+ *  `MACHINE_ROUTINE_WORKSPACE` lists it with. Every lookup of a routine's
+ *  workspace (its settings, its account, the tab its run opens) goes through it. */
+export function routineWorkspace(id: string | null | undefined): string | undefined {
+  return id && id !== MACHINE_ROUTINE_WORKSPACE ? id : undefined
+}

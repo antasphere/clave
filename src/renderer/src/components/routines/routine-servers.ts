@@ -4,7 +4,7 @@ import type {
   RoutineView,
   RoutinesListing
 } from '@clave/contract/routines/model'
-import { workspacePlacementKey } from '@clave/contract/server-name'
+import { routineWorkspace, workspacePlacementKey } from '@clave/contract/server-name'
 
 /**
  * One toolbar for every server's routines (PRDCT-4149). A `.clave` file may
@@ -82,9 +82,9 @@ export function relId(
 }
 
 /** A declaration's workspace: none for a routine of the machine itself,
- *  which the listing gives as an empty id (PRDCT-6246). */
+ *  listed with the reserved id, or an empty one by an older server (PRDCT-6246). */
 const workspaceOf = (decl: Pick<RoutineDeclaration, 'workspaceId'>): string | null =>
-  decl.workspaceId === '' ? null : decl.workspaceId
+  routineWorkspace(decl.workspaceId) ?? null
 
 /** Whether the listing server runs the view's routine. A server older than
  *  the field lists no `runsHere` at all, and it ran every routine it read. */

@@ -26,7 +26,7 @@ import type {
   RoutineView,
   RoutinesListing
 } from '@clave/contract/routines'
-import { RUNS_EVERYWHERE } from '@clave/contract/server-name'
+import { RUNS_EVERYWHERE, routineWorkspace } from '@clave/contract/server-name'
 
 export interface RoutineMachineWorkspace {
   readonly id: string
@@ -140,7 +140,8 @@ async function workspaceOf(
 export interface RoutineRow {
   key: string
   name: string
-  workspace: { id: string; name: string }
+  /** Its workspace; id null for a routine of the machine itself (PRDCT-6246). */
+  workspace: { id: string | null; name: string }
   machine: { id: string; label: string; ownName: string | null }
   origin: 'file' | 'created'
   file: string | null
@@ -160,7 +161,7 @@ const rowOf = (view: RoutineView, l: Listed, problems: string[]): RoutineRow => 
   return {
     key: d.key,
     name: d.name,
-    workspace: { id: d.workspaceId, name: d.workspaceName },
+    workspace: { id: routineWorkspace(d.workspaceId) ?? null, name: d.workspaceName },
     machine: { id: l.machine.id, label: l.machine.label, ownName: l.listing?.server?.name ?? null },
     origin: d.origin ?? 'file',
     file: (d.origin ?? 'file') === 'file' ? d.file : null,

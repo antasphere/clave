@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { LOCAL_SERVER_ID, resourceKey } from '@clave/contract/fleet'
+import { MACHINE_ROUTINE_WORKSPACE } from '@clave/contract/server-name'
 import type {
   RoutineDeclaration,
   RoutineView,
@@ -582,41 +583,48 @@ describe('add-on routines of two projects with one name (PRDCT-6246)', () => {
 })
 
 describe('a routine of the machine itself, in no workspace (PRDCT-6246)', () => {
-  // An add-on's `for: machine` routine: once per server, listed with an empty workspace id.
-  const machine = (rootDir: string): RoutineDeclaration =>
-    decl({ rootDir, name: 'Capture', workspaceId: '', workspaceName: 'Tasks', runsOn: 'every' })
+  // An add-on's `for: machine` routine: once per server, listed with the
+  // reserved workspace id, or an empty one by a server from before it.
+  const machine = (rootDir: string, workspaceId = MACHINE_ROUTINE_WORKSPACE): RoutineDeclaration =>
+    decl({ rootDir, name: 'Capture', workspaceId, workspaceName: 'Tasks', runsOn: 'every' })
 
-  it('a server lists one: no throw, once under its server, in no workspace, even with a combining pairing', () => {
-    const theirs = view(machine('/home/machine'))
-    const run = (): RoutineSurface[] =>
-      mergeRoutineSurfaces(
-        input({
-          remote: { s1: listing('s1', 'box', [theirs]) },
-          connected: new Set(['s1']),
-          pairings: {
-            s1: {
-              combine: true,
-              color: '#f00',
-              pairs: { '': 'mac-ws', 'box-ws': 'mac-ws' },
-              declined: []
+  it.each([
+    ['the reserved id', MACHINE_ROUTINE_WORKSPACE],
+    ['an empty id (an older server)', '']
+  ])(
+    'a server lists one with %s: no throw, once under its server, in no workspace, even with a combining pairing',
+    (_, id) => {
+      const theirs = view(machine('/home/machine', id))
+      const run = (): RoutineSurface[] =>
+        mergeRoutineSurfaces(
+          input({
+            remote: { s1: listing('s1', 'box', [theirs]) },
+            connected: new Set(['s1']),
+            pairings: {
+              s1: {
+                combine: true,
+                color: '#f00',
+                pairs: { [id]: 'mac-ws', 'box-ws': 'mac-ws' },
+                declined: []
+              }
             }
-          }
-        })
-      )
-    expect(run).not.toThrow()
-    expect(run()).toEqual([
-      {
-        view: theirs,
-        serverId: 's1',
-        serverName: 'box',
-        runsOn: 'server',
-        reachable: true,
-        workspaceId: null,
-        placement: 'every',
-        problem: null
-      }
-    ])
-  })
+          })
+        )
+      expect(run).not.toThrow()
+      expect(run()).toEqual([
+        {
+          view: theirs,
+          serverId: 's1',
+          serverName: 'box',
+          runsOn: 'server',
+          reachable: true,
+          workspaceId: null,
+          placement: 'every',
+          problem: null
+        }
+      ])
+    }
+  )
 
   it('this Mac’s server lists one: here, in no workspace', () => {
     const mine = view(machine(MAC))

@@ -46,6 +46,7 @@ import type {
 } from '@clave/contract/routines'
 import type { SpawnOptions } from '@clave/contract/sessions'
 import type { SessionStream } from '@clave/contract/sessions'
+import { routineWorkspace } from '@clave/contract/server-name'
 import type { StoragePort } from '../ports/storage'
 import { Viewer, type ViewerCommand } from '../../../plugins/analytics/src/viewer'
 import { Claims } from './claims'
@@ -525,7 +526,7 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
       ...resolved.spawn,
       initialPrompt: message,
       // A machine routine (PRDCT-6246) has no workspace: its run's tab has none either.
-      ...(d.workspaceId ? { workspaceId: d.workspaceId } : {}),
+      ...(routineWorkspace(d.workspaceId) ? { workspaceId: d.workspaceId } : {}),
       link: { kind: 'routine', routineKey: d.key, runId: run.id },
       // A run dies with the server by design: no tmux session to survive it.
       tmuxMode: false,
@@ -1177,7 +1178,7 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
       const spawn: SpawnOptions = {
         ...resolved.spawn,
         resumeSessionId: providerSessionId,
-        ...(d.workspaceId ? { workspaceId: d.workspaceId } : {}),
+        ...(routineWorkspace(d.workspaceId) ? { workspaceId: d.workspaceId } : {}),
         tmuxMode: false,
         ...(mode === 'panel' ? { link: { kind: 'routine', routineKey: d.key, runId: run.id } } : {})
       }

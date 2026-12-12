@@ -20,7 +20,11 @@ import type { WorkspaceFiles } from '@clave/server/workspace-files'
 import { substituteTokens } from '../../shared/prompt-tokens'
 import { parseCron } from './cron'
 import { checkTemplate } from './deck'
-import { RUNS_EVERYWHERE as EVERY, workspacePlacementKey } from '@clave/contract/server-name'
+import {
+  MACHINE_ROUTINE_WORKSPACE,
+  RUNS_EVERYWHERE as EVERY,
+  workspacePlacementKey
+} from '@clave/contract/server-name'
 
 export const DEFAULT_TIMEOUT_MINUTES = 30
 /** A week: above it a JavaScript timer overflows and fires at once (round 1, F5). */
@@ -443,7 +447,8 @@ export async function resolveRoutines(
     const machine = stored.file.routines.filter((r) => r.for === 'machine')
     if (machine.length === 0) continue
     const workspace: RegistryWorkspace = {
-      id: '',
+      // No workspace: the reserved id, never empty (an older app fails on an empty one).
+      id: MACHINE_ROUTINE_WORKSPACE,
       name: stored.name,
       rootDir: home,
       profileFile: null

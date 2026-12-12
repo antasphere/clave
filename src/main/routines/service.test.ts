@@ -15,6 +15,7 @@ import type { SessionHostService, StartInput } from '@clave/server'
 import type { RoutineRun } from '@clave/contract/routines'
 import type { Session, SessionInfo, SessionStream } from '@clave/contract/sessions'
 import { WorkspaceFiles, memoryWorkspaceFilesStorage } from '@clave/server/workspace-files'
+import { MACHINE_ROUTINE_WORKSPACE } from '@clave/contract/server-name'
 import { DECKS_DIR, MAX_TEMPLATE_BYTES, escapeForScript } from './deck'
 import type { LaunchFacts } from './launch'
 import { PublishFailure, type PublishInput, type PublishOutcome } from './publisher'
@@ -1708,12 +1709,33 @@ describe('an add-on’s routines', () => {
     })
     expect(capture).toMatchObject({
       source: 'addon:tasks',
+      // In no workspace: the reserved id, never an empty one an older app fails on.
+      workspaceId: MACHINE_ROUTINE_WORKSPACE,
       file: '/home/acme/tasks.json',
       runsOn: 'every',
       runsHere: true,
       paused: false,
       invalid: null
     })
+  })
+
+  it('runs the machine routine, and opens its discussion, in no workspace; a project routine in its own', async () => {
+    const { host, service } = await setup('tasks.acme')
+    const run = await service.runNow('addon:tasks::Capture')
+    expect(run.state).toBe('running')
+    expect(host.starts[0].options).not.toHaveProperty('workspaceId')
+    host.emit('s1', {
+      kind: 'event',
+      event: { type: 'session_meta', model: 'm', providerSessionId: 'conv-machine' }
+    })
+    await service.report({ sessionId: 's1', status: 'ok', headline: 'h', summary: 's', data: {} })
+    host.emit('s1', { kind: 'event', event: { type: 'state_change', state: 'done' } })
+    await service.openDiscussion(run.id, 'w1', 'tab')
+    expect(host.starts[1].options?.resumeSessionId).toBe('conv-machine')
+    expect(host.starts[1].options).not.toHaveProperty('workspaceId')
+    // The project routine keeps its workspace (paused by its declaration; run now still runs it).
+    await service.runNow('addon:tasks/acme::Brain')
+    expect(host.starts[2].options?.workspaceId).toBe('ws')
   })
 
   it('places workspace:<key> on the server holding that key, case-sensitively', async () => {
