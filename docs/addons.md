@@ -220,6 +220,10 @@ routines show in the toolbar and in `clave_routine_list` with `source: "addon:ta
 - **A Clave older than add-ons** has no `clave addon` command (it answers
   `Unknown command: run clave --help for the list.`), and its reader builds a group field
   by field, so a `.clave` file's `pages` are not read: the group opens without them.
+  When that older app SAVES the file (a group edited, a pin), it writes the group back
+  from its own fields, and the file's own `pages` are gone from disk, for every machine
+  sharing the repository: update Clave before a `.clave` file declares pages of its own.
+  Pages an add-on declares are not in the file, so they are never lost this way.
 - **An add-on file of another version** is refused when it is added. `parseAddon`
   answers the field `$schema` with the reason `must be "clave-addon/1.0"`, and
   `clave addon add` prints `$schema: must be "clave-addon/1.0".`
