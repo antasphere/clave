@@ -571,6 +571,10 @@ export async function run(t) {
 
     // ── 8. The search still lists every session as its own row ──
     // Every session whose title names lane B, the three leads among them.
+    // The switcher is off by default (Appearance): the search lives in it.
+    await win.evaluate(() =>
+      window.__claveSidebarPrefsStoreForTests.getState().setGroupSwitcherShown(true)
+    )
     await win.fill('.group-switcher-search input', 'Lane B')
     for (const key of ['s08', 's09', 's37'])
       t.check(

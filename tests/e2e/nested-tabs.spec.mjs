@@ -73,6 +73,10 @@ export async function run(t) {
   seedTrustedRoots(DIR, [ROOT])
   const { app, win } = await launchApp(DIR, { server: 'in-process', env })
   try {
+    // The switcher is off by default (Appearance): these checks need it on.
+    await win.evaluate(() =>
+      window.__claveSidebarPrefsStoreForTests.getState().setGroupSwitcherShown(true)
+    )
     const parent = await openTab(app, ROOT, 'Coordinator')
     const child = await openTab(app, ROOT, 'Explorer', { caller: parent, attachToParent: true })
     const nested = await openTab(app, ROOT, 'Verifier', { caller: child, attachToParent: true })

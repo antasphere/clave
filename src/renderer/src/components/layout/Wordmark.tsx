@@ -73,7 +73,8 @@ export function Wordmark(): React.ReactElement {
  * wholesale, and each used to open with a bare 48px drag spacer, so stepping
  * into Settings made the app's only mark disappear and put the panel 2px out of
  * step with the list it replaced. The band is the same band whatever is under
- * it, so it is one thing.
+ * it, so it is one thing: AppShell draws it ONCE, above the swap, so it never
+ * remounts when the sidebar under it changes (a remount made the mark jump).
  *
  * It is also the app's draggable top chrome, which is why the height is
  * `--content-top-offset` rather than a number: the toolbar's row height is a

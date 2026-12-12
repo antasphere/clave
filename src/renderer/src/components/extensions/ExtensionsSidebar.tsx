@@ -5,7 +5,6 @@ import {
 } from '@heroicons/react/24/outline'
 import { useSessionStore, type ExtensionsSection } from '../../store/session-store'
 import { EXTENSIONS_SECTION_LABELS } from '../../lib/view-sections'
-import { WordmarkStrip } from '../layout/Wordmark'
 
 /** Each row's name is `EXTENSIONS_SECTION_LABELS`, which the Back and Forward lists read too. */
 const SECTIONS: {
@@ -24,12 +23,6 @@ export function ExtensionsSidebar(): React.JSX.Element {
 
   return (
     <div className="flex flex-col h-full bg-surface-50">
-      {/* The same top band the sessions sidebar opens with — traffic-light
-          clearance, the mark, and the offset the panel below starts at. This
-          view replaces that sidebar whole, so the band has to come with it or
-          the app's only mark disappears the moment you step in here. */}
-      <WordmarkStrip />
-
       {/* Header: back to sessions + title */}
       <div className="px-2 pb-2 flex items-center gap-1.5 flex-shrink-0">
         <button

@@ -49,6 +49,24 @@ export async function run(t) {
       if (!s.sidebarOpen) s.toggleSidebar?.()
       if (!s.fileTreeOpen) s.toggleFileTree()
     })
+    // The mark stays put across the step into Settings: the same strip, not a remounted
+    // one (a remount drew it at the traffic lights' clearance for a frame, then moved it).
+    const mark = await win.evaluate(() => {
+      const strip = document.querySelector('[data-sidebar-shell] [data-wordmark-strip]')
+      window.__narrowStrip = strip
+      const r = strip?.querySelector('.wordmark')?.getBoundingClientRect()
+      const states = []
+      new MutationObserver(() => {
+        const now = document.querySelector('[data-sidebar-shell] [data-wordmark-strip]')
+        states.push(now === strip)
+      }).observe(document.querySelector('[data-sidebar-shell]'), {
+        childList: true,
+        subtree: true
+      })
+      window.__narrowStates = states
+      return r ? { x: r.x, y: r.y } : null
+    })
+    t.check('the sidebar opens with the mark', mark !== null, mark)
     for (const section of SECTIONS) {
       await win.evaluate(
         (sec) => window.__claveSessionStoreForTests.getState().openSettings(sec),
@@ -79,6 +97,19 @@ export async function run(t) {
       t.check(`${section}: the page is inside its card`, m !== null && m.overflowRight <= 0, m)
       t.check(`${section}: no sideways scroll`, m !== null && m.scrollX <= 0, m)
     }
+    const after = await win.evaluate(() => {
+      const strip = document.querySelector('[data-sidebar-shell] [data-wordmark-strip]')
+      const r = strip?.querySelector('.wordmark')?.getBoundingClientRect()
+      return {
+        same: strip === window.__narrowStrip,
+        everReplaced: window.__narrowStates.includes(false),
+        x: r?.x,
+        y: r?.y
+      }
+    })
+    t.check('the mark is the same strip after every settings page', after.same, after)
+    t.check('the strip was never swapped out on the way', !after.everReplaced, after)
+    t.check('the mark did not move', after.x === mark?.x && after.y === mark?.y, { mark, after })
   } finally {
     await app.close()
   }

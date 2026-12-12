@@ -83,6 +83,10 @@ export async function run(t) {
 
   const { app, win } = await launchApp(DIR, { server: 'in-process' })
   try {
+    // The switcher is off by default (Appearance): these checks need it on.
+    await win.evaluate(() =>
+      window.__claveSidebarPrefsStoreForTests.getState().setGroupSwitcherShown(true)
+    )
     // ── The seam, before any typing: it is chrome, not a search affordance ──
     const seam = await win.evaluate(() => {
       const panel = document.querySelector('.group-switcher-panel')

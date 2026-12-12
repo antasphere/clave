@@ -31,6 +31,8 @@ interface GroupSwitcherProps {
   onSearchChange: (value: string) => void
   /** Enter: act on the first entry the search left standing. */
   onSearchSubmit: () => void
+  /** The field lost the keyboard (the switcher, shown for one search, hides again). */
+  onSearchBlur?: () => void
 }
 
 /**
@@ -79,7 +81,8 @@ export function GroupSwitcher({
   addGroupActive,
   search,
   onSearchChange,
-  onSearchSubmit
+  onSearchSubmit,
+  onSearchBlur
 }: GroupSwitcherProps): React.JSX.Element {
   const searching = search.trim().length > 0
   return (
@@ -107,6 +110,7 @@ export function GroupSwitcher({
             data-sidebar-search
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
+            onBlur={onSearchBlur}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && search.trim()) {
                 e.preventDefault()
