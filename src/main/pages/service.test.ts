@@ -309,9 +309,7 @@ describe('a build page', () => {
     s.watcher.fire(s.src)
     vi.advanceTimersByTime(2_000)
     expect(s.children).toHaveLength(1)
-    expect(s.events.slice(before)).toEqual([
-      expect.objectContaining({ key: s.key, updated: true })
-    ])
+    expect(s.events.slice(before)).toEqual([expect.objectContaining({ key: s.key, updated: true })])
     // A second change while stale: still no build.
     s.watcher.fire(s.src)
     vi.advanceTimersByTime(2_000)

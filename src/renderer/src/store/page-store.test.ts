@@ -8,6 +8,7 @@ vi.mock('../lib/workspace-actions', () => ({ setActiveWorkspace: vi.fn() }))
 import { useSessionStore } from './session-store'
 import { useWorkspaceStore } from './workspace-store'
 import type { GroupPage, Session } from './session-types'
+import type { PageStateData } from '../../../preload/index.d'
 import { pageId, usePageStore, visiblePageId } from './page-store'
 import { readPlace } from '../lib/navigation-place'
 
@@ -25,7 +26,7 @@ const page = (key: string): GroupPage => ({
   serverId: 'local'
 })
 
-const state = (key: string) => ({
+const state = (key: string): PageStateData => ({
   key,
   phase: 'ready' as const,
   rendered: true,
@@ -36,7 +37,9 @@ const state = (key: string) => ({
 
 beforeEach(() => {
   useWorkspaceStore.setState({
-    workspaces: [{ id: 'ws-a', name: 'Alpha', rootDir: '/work/a', profileFile: null, createdAt: 1 }],
+    workspaces: [
+      { id: 'ws-a', name: 'Alpha', rootDir: '/work/a', profileFile: null, createdAt: 1 }
+    ],
     activeWorkspaceId: 'ws-a'
   })
   useSessionStore.setState({
