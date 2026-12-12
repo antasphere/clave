@@ -31,6 +31,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -55,6 +59,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import com.clave.ui.components.ButtonKind
@@ -73,6 +78,8 @@ import com.clave.ui.theme.ClaveTypography
 import com.clave.ui.theme.Icon
 import com.clave.ui.theme.Metrics
 import com.clave.ui.theme.shadow
+import com.clave.core.chat.elapsed
+import kotlinx.coroutines.delay
 
 /**
  * The chat's visual pieces, fed plain values: the transcript logic that decides what they
@@ -89,13 +96,15 @@ fun UserTurn(
     interrupted: Boolean = false,
     /** When it was said ("5 min ago"); null draws no stamp. */
     timestamp: String? = null,
+    /** Sent from this phone and not said by the conversation yet: drawn dimmed, "Sending…" under it. */
+    pending: Boolean = false,
 ) {
     val t = Clave.colors.theme
     val shape = RoundedCornerShape(Metrics.radiusXxl)
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     Column(
-        modifier.fillMaxWidth().padding(start = Metrics.userTurnInset),
+        modifier.fillMaxWidth().padding(start = Metrics.userTurnInset).alpha(if (pending) PENDING_TURN_ALPHA else 1f),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
     ) {
@@ -134,7 +143,7 @@ fun UserTurn(
                     .copy(color = if (interrupted) t.textTertiary else t.textPrimary),
             )
         }
-        val under = listOfNotNull("Interrupted".takeIf { interrupted }, timestamp).joinToString(" · ")
+        val under = listOfNotNull("Sending…".takeIf { pending }, "Interrupted".takeIf { interrupted }, timestamp).joinToString(" · ")
         if (under.isNotEmpty()) {
             BasicText(
                 text = under,
@@ -142,6 +151,68 @@ fun UserTurn(
                 style = ClaveTypography.type(Metrics.textXs).copy(color = t.textTertiary),
             )
         }
+    }
+}
+
+/** How far a message on its way is dimmed: still read at a glance, plainly not yet the conversation's. */
+const val PENDING_TURN_ALPHA: Float = 0.6f
+
+/**
+ * Under the last answer of an exchange: its copy button and when it was said. One per exchange,
+ * so a turn of six notes and an answer carries one stamp, not seven.
+ */
+@Composable
+fun AnswerFoot(markdown: String, timestamp: String?, modifier: Modifier = Modifier) {
+    val t = Clave.colors.theme
+    val clipboard = LocalClipboardManager.current
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(1))) {
+        ClaveIconButton(
+            icon = ClaveIcon.ClipboardDocument,
+            onClick = { clipboard.setText(AnnotatedString(markdown.trim())) },
+            contentDescription = "Copy answer",
+            size = Metrics.controlXsHeight,
+        )
+        if (timestamp != null) BasicText(timestamp, style = ClaveTypography.type(Metrics.textXs).copy(color = t.textTertiary))
+    }
+}
+
+/** The dot that breathes under an answer still being written. */
+@Composable
+fun WritingDot(modifier: Modifier = Modifier) {
+    StatusDot(
+        color = Clave.colors.shared.statusWorking,
+        pulsing = true,
+        modifier = modifier.semantics { contentDescription = "Writing" },
+    )
+}
+
+/**
+ * The transcript's sign that the agent is at work while it writes nothing: the breathing dot,
+ * "Working…" and how long since the turn began, ticking each second. [since] is epoch
+ * milliseconds, null when the conversation cannot say; [clockStart] freezes the clock (a test,
+ * a screenshot).
+ */
+@Composable
+fun WorkingRow(since: Long?, modifier: Modifier = Modifier, clockStart: Long = 0) {
+    val t = Clave.colors.theme
+    var now by remember { mutableLongStateOf(if (clockStart > 0) clockStart else System.currentTimeMillis()) }
+    LaunchedEffect(clockStart) {
+        if (clockStart > 0) return@LaunchedEffect
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    val words = if (since == null) "Working…" else "Working… ${elapsed(since, now)}"
+    Row(
+        modifier.fillMaxWidth().heightIn(min = Metrics.controlXsHeight).semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
+    ) {
+        Box(Modifier.size(Metrics.chatGlyph), contentAlignment = Alignment.Center) {
+            StatusDot(color = Clave.colors.shared.statusWorking, pulsing = true)
+        }
+        BasicText(words, style = ClaveTypography.type(Metrics.codeSize).copy(color = t.textTertiary), maxLines = 1)
     }
 }
 
@@ -382,6 +453,7 @@ fun ApprovalCard(
                     onValueChange = { words[q.id] = it },
                     placeholder = "Type your own answer",
                     singleLine = false,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     enabled = answered == null,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -396,31 +468,52 @@ fun ApprovalCard(
         }
         val denies = options.filter { isDeny(it.first) }
         val allows = options.filterNot { isDeny(it.first) }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = Metrics.space(1)),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap),
-        ) {
-            denies.forEach { (id, label) ->
-                ClaveButton(label, onClick = { onAnswer(id, emptyMap()) }, kind = ButtonKind.Secondary)
-            }
-            Spacer(Modifier.weight(1f))
-            if (!questions.isNullOrEmpty()) {
-                ClaveButton("Send", kind = ButtonKind.Primary, onClick = {
+        val haptics = LocalHapticFeedback.current
+        val answer = { id: String, answers: Map<String, String> ->
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            onAnswer(id, answers)
+        }
+        if (!questions.isNullOrEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = Metrics.space(1)),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap),
+            ) {
+                denies.forEach { (id, label) ->
+                    ClaveButton(label, onClick = { answer(id, emptyMap()) }, kind = ButtonKind.Secondary, modifier = Modifier.heightIn(min = ThumbHeight))
+                }
+                Spacer(Modifier.weight(1f))
+                ClaveButton("Send", kind = ButtonKind.Primary, modifier = Modifier.heightIn(min = ThumbHeight), onClick = {
                     val answers = questions.associate { q ->
                         val typed = words[q.id].orEmpty().trim()
                         q.id to typed.ifEmpty { picks[q.id].orEmpty().joinToString(", ") }
                     }
-                    onAnswer("answer", answers)
+                    answer("answer", answers)
                 })
-            } else {
-                (allows.drop(1).reversed() + allows.take(1)).forEach { (id, label) ->
-                    ClaveButton(
-                        label,
-                        onClick = { onAnswer(id, emptyMap()) },
-                        kind = if (id == allows.first().first) ButtonKind.Primary else ButtonKind.Secondary,
-                    )
-                }
+            }
+            return@Column
+        }
+        // The docked card's order and its rule: refusals first, the provider's default last;
+        // two short options side by side, anything longer stacked with its label whole.
+        val ordered = denies + allows.drop(1).reversed() + allows.take(1)
+        val primary = allows.firstOrNull()?.first
+        @Composable
+        fun Option(id: String, label: String, sized: Modifier) = OptionButton(
+            label,
+            onClick = { answer(id, emptyMap()) },
+            kind = if (id == primary) ButtonKind.Primary else ButtonKind.Secondary,
+            modifier = sized,
+        )
+        if (optionsShareARow(ordered.map { it.second })) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = Metrics.space(1)),
+                horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap),
+            ) {
+                ordered.forEach { (id, label) -> Option(id, label, Modifier.weight(1f)) }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().padding(top = Metrics.space(1)), verticalArrangement = Arrangement.spacedBy(Metrics.controlGap)) {
+                ordered.forEach { (id, label) -> Option(id, label, Modifier.fillMaxWidth()) }
             }
         }
     }
@@ -467,6 +560,11 @@ fun PromptDock(count: Int, label: String, onOpen: () -> Unit, modifier: Modifier
  * `enabled` (the session has ended) takes nothing and sends nothing; one whose send is
  * `sendBlocked` (a message's delivery is unknown) keeps its text editable and its Send
  * disabled until the person has chosen "Send again" or "Discard".
+ *
+ * While a message is `sending` the field stays a field: the next message can be drafted, and
+ * only the round button waits, a spinner in the place of its arrow. Nothing appears above the
+ * field for a send, so the composer never moves under the thumb. While files are `uploading`
+ * each shows as a chip that spins and Send waits for them, saying so beside the chips.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -487,12 +585,13 @@ fun Composer(
     placeholder: String = "Write a message…",
     enabled: Boolean = true,
     sendBlocked: Boolean = false,
+    /** How many picked files are still being read and uploaded. */
+    uploading: Int = 0,
 ) {
     val t = Clave.colors.theme
     val shape = RoundedCornerShape(Metrics.radiusXxl)
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f))) {
         if (deliveryMark != null) Notice(deliveryMark, kind = NoticeKind.Info)
-        if (sending) Notice("Sending…", kind = NoticeKind.Info)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -503,11 +602,12 @@ fun Composer(
                 .padding(Metrics.space(1.5f)),
             verticalArrangement = Arrangement.spacedBy(Metrics.space(1)),
         ) {
-            if (attachments.isNotEmpty()) {
+            if (attachments.isNotEmpty() || uploading > 0) {
                 FlowRow(
                     modifier = Modifier.padding(horizontal = Metrics.space(1)),
                     horizontalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
                     verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     attachments.forEachIndexed { index, label ->
                         val thumbnail = thumbnails.getOrNull(index)
@@ -520,6 +620,13 @@ fun Composer(
                                 onRemove = if (sending) null else { { onRemoveAttachment(index) } },
                             )
                         }
+                    }
+                    repeat(uploading) { UploadingChip() }
+                    if (uploading > 0) {
+                        BasicText(
+                            "Send waits for the upload",
+                            style = ClaveTypography.type(Metrics.textXs).copy(color = t.textTertiary),
+                        )
                     }
                 }
             }
@@ -547,7 +654,10 @@ fun Composer(
                         field = it
                         if (it.text != text) onTextChange(it.text)
                     },
-                    enabled = enabled && !sending,
+                    // Never switched off for a send: a field that goes disabled drops its focus
+                    // and the keyboard with it, and the next message could not be drafted.
+                    enabled = enabled,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     textStyle = style,
                     minLines = Metrics.composerMinLines,
                     maxLines = Metrics.composerMaxLines,
@@ -563,21 +673,58 @@ fun Composer(
                         }
                     },
                 )
-                val canSend = enabled && (text.isNotBlank() || attachments.isNotEmpty()) && !sending && !sendBlocked
-                if (enabled && working && text.isBlank()) {
-                    RoundAction(ClaveIcon.Stop, "Interrupt", enabled = true, onClick = onStop)
-                } else {
-                    RoundAction(ClaveIcon.ArrowUp, "Send message", enabled = canSend, onClick = onSend)
+                val canSend = enabled && (text.isNotBlank() || attachments.isNotEmpty()) && !sending && !sendBlocked && uploading == 0
+                when {
+                    sending -> RoundAction(ClaveIcon.ArrowUp, "Sending", enabled = false, onClick = {}, busy = true)
+                    enabled && working && text.isBlank() -> RoundAction(ClaveIcon.Stop, "Interrupt", enabled = true, onClick = onStop)
+                    else -> RoundAction(
+                        ClaveIcon.ArrowUp,
+                        "Send message",
+                        enabled = canSend,
+                        onClick = onSend,
+                        waiting = "Waiting for the upload".takeIf { uploading > 0 },
+                    )
                 }
             }
         }
     }
 }
 
-/** The composer's round verb: the action fill when it can act, surface-200 when it cannot. */
+/** A file being read and uploaded: where its chip will be, spinning until it is one. */
 @Composable
-private fun RoundAction(icon: ClaveIcon, description: String, enabled: Boolean, onClick: () -> Unit) {
+private fun UploadingChip() {
     val t = Clave.colors.theme
+    Row(
+        Modifier
+            .heightIn(min = Metrics.controlSmHeight)
+            .clip(RoundedCornerShape(Metrics.controlSmRadius))
+            .background(t.surface200)
+            .padding(horizontal = Metrics.controlSmPadding)
+            .semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(Modifier.size(Metrics.controlSmIcon), color = t.textTertiary, strokeWidth = Metrics.focusRing)
+        BasicText("Uploading…", style = ClaveTypography.type(Metrics.controlSmText).copy(color = t.textSecondary), maxLines = 1)
+    }
+}
+
+/**
+ * The composer's round verb: the action fill when it can act, surface-200 when it cannot. A
+ * [busy] one is the send on its way: a spinner where the arrow was. [waiting] says why an
+ * enabled-looking verb does not act yet. A tap that acts is felt.
+ */
+@Composable
+private fun RoundAction(
+    icon: ClaveIcon,
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    busy: Boolean = false,
+    waiting: String? = null,
+) {
+    val t = Clave.colors.theme
+    val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val fill = when {
@@ -590,11 +737,21 @@ private fun RoundAction(icon: ClaveIcon, description: String, enabled: Boolean, 
             .size(Metrics.sendButton)
             .clip(CircleShape)
             .background(fill)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description },
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
+                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                onClick()
+            }
+            .semantics {
+                contentDescription = description
+                if (waiting != null) stateDescription = waiting
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = if (enabled) t.actionForeground else t.textTertiary, size = Metrics.chatGlyph)
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(Metrics.controlIcon), color = t.textSecondary, strokeWidth = Metrics.focusRing)
+        } else {
+            Icon(icon, null, tint = if (enabled) t.actionForeground else t.textTertiary, size = Metrics.chatGlyph)
+        }
     }
 }
 

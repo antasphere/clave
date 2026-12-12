@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -116,7 +117,12 @@ fun QuestionForm(
                             placeholder = "Type your own answer",
                             singleLine = secret,
                             enabled = enabled,
-                            keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+                            // A person's own words start with a capital, as in the composer; a secret is typed as it is.
+                            keyboardOptions = if (secret) {
+                                KeyboardOptions(keyboardType = KeyboardType.Password)
+                            } else {
+                                KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
+                            },
                             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
                             // Named by its purpose, not its placeholder: TalkBack says "Your own answer".
                             modifier = Modifier

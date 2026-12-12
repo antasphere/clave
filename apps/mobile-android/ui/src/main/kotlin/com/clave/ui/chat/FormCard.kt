@@ -15,10 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,6 +28,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import com.clave.core.chat.answerProblem
 import com.clave.core.chat.answersAsLists
@@ -49,7 +48,17 @@ import com.clave.ui.theme.Metrics
 import com.clave.ui.theme.shadow
 
 /** One question's state on the card: the options picked and the person's own words. */
-private data class FormField(val picked: List<String> = emptyList(), val words: String = "")
+@Immutable
+data class FormField(val picked: List<String> = emptyList(), val words: String = "")
+
+/**
+ * What the person has done on one form so far: the fields they touched (a field they did not
+ * touch still follows the agent's draft), and the question they are on. It is a value handed
+ * in and out, never the card's own memory: the card lives in a lazy row, which is thrown away
+ * as it scrolls off, and a half-filled form must not go back to its first question for that.
+ */
+@Immutable
+data class FormDraft(val fields: Map<String, FormField> = emptyMap(), val step: Int = 0)
 
 /** The field a draft or a default starts from: a list is picks; a line is a pick when it is one of the options. */
 private fun fieldOf(q: AgentQuestion, start: FormAnswer?): FormField {
@@ -77,7 +86,10 @@ private fun keyboardOf(kind: InputKind?): KeyboardOptions = when (kind) {
     InputKind.Url, InputKind.Link -> KeyboardOptions(keyboardType = KeyboardType.Uri)
     InputKind.Number -> KeyboardOptions(keyboardType = KeyboardType.Decimal)
     InputKind.Date -> KeyboardOptions(keyboardType = KeyboardType.Number)
-    else -> KeyboardOptions.Default
+    // A person's own words start with a capital, as they do in the composer; a path or a
+    // login is typed as it is.
+    InputKind.File, InputKind.Folder, InputKind.GithubLogin -> KeyboardOptions.Default
+    else -> KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
 }
 
 /**
@@ -88,6 +100,10 @@ private fun keyboardOf(kind: InputKind?): KeyboardOptions = when (kind) {
  * the person is back), the agent's draft and its notes shown, and each answer checked by the
  * contract's rule before it goes. [options] are the request's: the refusals (Skip) sit left.
  * While [answering], its answer is on its way: the send spins and no button takes a tap.
+ *
+ * What the person has filled in is [state], changed through [onStateChange]: the chat keeps it
+ * per request, so the card comes back as it was left after it scrolled away or the chat was
+ * left. Without the pair (a preview, a test of the card alone) the card keeps it itself.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -102,29 +118,26 @@ fun FormCard(
     answered: String? = null,
     onLink: (String) -> Unit = {},
     answering: Boolean = false,
+    state: FormDraft? = null,
+    onStateChange: ((FormDraft) -> Unit)? = null,
 ) {
     val c = Clave.colors
     val t = c.theme
     val shape = RoundedCornerShape(Metrics.radiusXl)
-    val fields = remember(questions) {
-        mutableStateMapOf<String, FormField>().apply { questions.forEach { put(questionKey(it), fieldOf(it, draft[questionKey(it)])) } }
-    }
-    // A draft the agent fills later lands in a field the person has not touched.
-    val touched = remember(questions) { mutableStateMapOf<String, Boolean>() }
-    LaunchedEffect(questions, draft) {
-        questions.forEach { q ->
-            val key = questionKey(q)
-            if (touched[key] != true) fields[key] = fieldOf(q, draft[key])
-        }
-    }
-    var step by remember(questions) { mutableIntStateOf(0) }
+    var own by remember(questions) { mutableStateOf(FormDraft()) }
+    val hoisted = state != null && onStateChange != null
+    val form = if (hoisted) state!! else own
+    val change: (FormDraft) -> Unit = { next -> if (hoisted) onStateChange!!(next) else own = next }
+    // A field the person has not touched follows the agent's draft, whenever it lands.
+    fun fieldFor(q: AgentQuestion): FormField = form.fields[questionKey(q)] ?: fieldOf(q, draft[questionKey(q)])
+    val step = form.step.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
     var problem by remember(questions) { mutableStateOf<String?>(null) }
-    val q = questions.getOrNull(step.coerceIn(0, (questions.size - 1).coerceAtLeast(0)))
+    val q = questions.getOrNull(step)
     fun edit(key: String, field: FormField) {
-        touched[key] = true
-        fields[key] = field
+        change(form.copy(fields = form.fields + (key to field)))
         problem = null
     }
+    fun goTo(next: Int) = change(form.copy(step = next))
     Column(
         modifier
             .fillMaxWidth()
@@ -155,7 +168,7 @@ fun FormCard(
         }
         if (q != null) {
             val key = questionKey(q)
-            val field = fields[key] ?: FormField()
+            val field = fieldFor(q)
             if (q.header != null) BasicText(q.header!!, style = ClaveTypography.type(Metrics.textMeta).copy(color = t.textTertiary))
             BasicText(q.question, style = ClaveTypography.type(Metrics.textSm, lineHeight = Metrics.proseLineHeight).copy(color = t.textPrimary))
             if (!q.hint.isNullOrBlank()) {
@@ -246,7 +259,7 @@ fun FormCard(
             }
             Spacer(Modifier.weight(1f))
             if (step > 0) {
-                ClaveButton("Back", onClick = { step -= 1; problem = null }, kind = ButtonKind.Ghost, enabled = !answering, modifier = Modifier.heightIn(min = ThumbHeight))
+                ClaveButton("Back", onClick = { goTo(step - 1); problem = null }, kind = ButtonKind.Ghost, enabled = !answering, modifier = Modifier.heightIn(min = ThumbHeight))
             }
             ClaveButton(
                 if (last) primary.second else "Next",
@@ -255,15 +268,15 @@ fun FormCard(
                 busy = answering,
                 modifier = Modifier.heightIn(min = ThumbHeight),
                 onClick = {
-                    val answers = questions.associate { each -> questionKey(each) to answerOf(each, fields[questionKey(each)] ?: FormField()) }
+                    val answers = questions.associate { each -> questionKey(each) to answerOf(each, fieldFor(each)) }
                     if (!last && q != null) {
                         val wrong = answerProblem(q, answers[questionKey(q)])
-                        if (wrong != null) problem = wrong else step += 1
+                        if (wrong != null) problem = wrong else goTo(step + 1)
                         return@ClaveButton
                     }
                     val failing = questions.indexOfFirst { answerProblem(it, answers[questionKey(it)]) != null }
                     if (failing >= 0) {
-                        step = failing
+                        goTo(failing)
                         problem = answerProblem(questions[failing], answers[questionKey(questions[failing])])
                     } else {
                         // An optional question left empty is not sent.

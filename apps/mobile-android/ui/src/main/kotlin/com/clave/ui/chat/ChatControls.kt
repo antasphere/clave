@@ -40,11 +40,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.clave.ui.components.ClaveIconButton
 import com.clave.ui.components.Rule
+import com.clave.ui.components.StatusDot
+import com.clave.ui.components.statusWordInk
 import com.clave.ui.theme.Clave
 import com.clave.ui.theme.ClaveIcon
 import com.clave.ui.theme.ClaveTypography
 import com.clave.ui.theme.Icon
 import com.clave.ui.theme.Metrics
+import com.clave.ui.theme.SessionStatus
 import com.clave.ui.theme.shadow
 
 /** One row of a picker: a model, an effort level, a permission mode. */
@@ -79,7 +82,9 @@ enum class ControlSheet { Model, Effort, Mode }
 
 /**
  * The chat's header: back, the provider's mark, the conversation's title over the machine and
- * the state, and the header's own actions on the right.
+ * the state, and the header's own actions on the right. With a [status] the line under the
+ * title leads with the state's dot (breathing while the agent works) and is set at 12 sp in
+ * the readable ink: it is the one place the chat says what the session is doing.
  */
 @Composable
 fun ChatHeader(
@@ -88,6 +93,7 @@ fun ChatHeader(
     provider: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    status: SessionStatus? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val t = Clave.colors.theme
@@ -113,12 +119,22 @@ fun ChatHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!subtitle.isNullOrEmpty()) {
-                    BasicText(
-                        text = subtitle,
-                        style = ClaveTypography.type(Metrics.textMeta).copy(color = t.textTertiary),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
+                    ) {
+                        if (status != null) StatusDot(status.color(Clave.colors.shared), pulsing = status.pulses)
+                        BasicText(
+                            text = subtitle,
+                            style = if (status != null) {
+                                ClaveTypography.type(Metrics.textXs).copy(color = statusWordInk(t))
+                            } else {
+                                ClaveTypography.type(Metrics.textMeta).copy(color = t.textTertiary)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, content = actions)

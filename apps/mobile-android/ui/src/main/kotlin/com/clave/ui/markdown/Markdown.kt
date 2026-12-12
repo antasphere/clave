@@ -90,6 +90,23 @@ fun Markdown(
     }
 }
 
+/**
+ * One block of an answer, drawn alone. The transcript gives each block of an answer its own
+ * row: the list then holds on to the paragraph being read while the answer grows under it, and
+ * a long answer composes only the blocks on screen. A selection therefore spans one block; the
+ * answer's copy button takes the whole of it.
+ */
+@Composable
+fun MarkdownBlock(
+    block: MdBlock,
+    modifier: Modifier = Modifier,
+    onLink: ((String) -> Unit)? = null,
+) {
+    SelectionContainer(modifier) {
+        Block(block, Clave.colors.theme.textPrimary, onLink)
+    }
+}
+
 @Composable
 private fun Blocks(blocks: List<MdBlock>, ink: Color, onLink: ((String) -> Unit)?, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Metrics.space(3))) {

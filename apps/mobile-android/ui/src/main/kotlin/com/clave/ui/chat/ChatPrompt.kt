@@ -3,21 +3,29 @@ package com.clave.ui.chat
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -28,9 +36,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -38,9 +49,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.clave.core.chat.toolFull
 import com.clave.core.chat.toolPreview
 import com.clave.core.contract.RiskLevel
 import com.clave.ui.components.ButtonKind
@@ -117,6 +130,72 @@ internal fun orderedOptions(options: List<Pair<String, String>>): List<Pair<Stri
     return denies + allows.drop(1).reversed() + allows.take(1)
 }
 
+/** How many characters a label may run to and still share a row with one other option. */
+internal const val SHORT_OPTION_CHARS: Int = 16
+
+/**
+ * Whether a request's options sit side by side: two of them, both short ("Deny", "Allow").
+ * Three or more, or one that says a scope ("Yes, and don't ask again for npm test"), stack
+ * full width, where each label has the room to be read.
+ */
+internal fun optionsShareARow(labels: List<String>): Boolean =
+    labels.size <= 2 && labels.all { it.length <= SHORT_OPTION_CHARS }
+
+/**
+ * One answer to a request: the design system's button at a thumb's height, growing with its
+ * label. The system's own button holds one line, and a provider's option is the scope being
+ * granted: cut short, the person allows what they could not read. Up to three lines here, then
+ * an ellipsis. A [busy] one is on its way: a spinner leads it and it takes no other tap.
+ */
+@Composable
+internal fun OptionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    kind: ButtonKind = ButtonKind.Secondary,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+) {
+    val c = Clave.colors
+    val t = c.theme
+    val shape = RoundedCornerShape(Metrics.controlRadius)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val fill = when (kind) {
+        ButtonKind.Primary -> if (pressed) t.actionHover else t.action
+        ButtonKind.Secondary -> if (pressed) t.surface100 else t.surface50
+        ButtonKind.Ghost, ButtonKind.Destructive -> if (pressed) t.surface100 else Color.Transparent
+    }
+    val animatedFill by animateColorAsState(fill, tween(Metrics.pressMillis), label = "option fill")
+    val ink = if (kind == ButtonKind.Primary) t.actionForeground else t.textPrimary
+    val raised = if (kind == ButtonKind.Secondary) {
+        Modifier.shadow(Clave.shadows.raised, shape).border(Metrics.hairline, c.edge, shape)
+    } else {
+        Modifier
+    }
+    Row(
+        modifier
+            .alpha(if (enabled) 1f else Metrics.disabledAlpha)
+            .then(raised)
+            .clip(shape)
+            .background(animatedFill)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled && !busy, role = Role.Button, onClick = onClick)
+            .heightIn(min = ThumbHeight)
+            .padding(horizontal = Metrics.controlPadding, vertical = Metrics.space(2)),
+        horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(Metrics.controlSmIcon), color = ink, strokeWidth = Metrics.focusRing)
+        BasicText(
+            label,
+            modifier = Modifier.weight(1f, fill = false),
+            style = ClaveTypography.type(Metrics.controlText, lineHeight = Metrics.headingLineHeight).copy(color = ink, textAlign = TextAlign.Center),
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /** The level's words with its glyph for the three that change something; never green. */
 @Composable
 fun RiskPill(level: RiskLevel?, label: String, modifier: Modifier = Modifier) {
@@ -153,6 +232,8 @@ fun CodeBlock(
     modifier: Modifier = Modifier,
     maxHeight: Dp? = null,
     copyable: Boolean = true,
+    /** What the copy button takes when the block draws only a part of it. */
+    copy: String = text,
 ) {
     val c = Clave.colors
     val t = c.theme
@@ -189,7 +270,7 @@ fun CodeBlock(
         if (copyable) {
             ClaveIconButton(
                 icon = ClaveIcon.ClipboardDocument,
-                onClick = { clipboard.setText(AnnotatedString(text)) },
+                onClick = { clipboard.setText(AnnotatedString(copy)) },
                 contentDescription = "Copy code",
                 size = Metrics.controlXsHeight,
                 modifier = Modifier.align(Alignment.TopEnd),
@@ -229,14 +310,16 @@ fun PermissionReadingView(
 }
 
 /**
- * The docked permission card: answered here, in the chat, with buttons a thumb finds. Two
- * options share one row, refusal left and the verb right; more stack, the provider's default
- * last, nearest the thumb.
+ * The permission card, docked above the chat's composer and listed on the Requests screen:
+ * answered with buttons a thumb finds. Two short options share one row, refusal left and the
+ * verb right; more of them, or a label that says a scope, stack full width with the provider's
+ * default last, nearest the thumb, and each label whole ([optionsShareARow]).
  *
  * Every answer names the request the person saw ([onAnswer]'s first argument), and a tap is
  * dropped when the card shows another one by then, when the card was drawn less than
- * [PROMPT_SETTLE_MILLIS] ago, or when an answer is already on its way ([PromptView.answering]:
- * the buttons are disabled and the one tapped spins). [clock] is the monotonic time in ms.
+ * [PROMPT_SETTLE_MILLIS] ago (or moved less than that ago, [settle]), or when an answer is
+ * already on its way ([PromptView.answering]: the buttons are disabled and the one tapped
+ * spins). [clock] is the monotonic time in ms.
  */
 @Composable
 fun PermissionPrompt(
@@ -244,16 +327,24 @@ fun PermissionPrompt(
     onAnswer: (requestId: String, optionId: String) -> Unit,
     modifier: Modifier = Modifier,
     clock: () -> Long = SystemClock::uptimeMillis,
+    /**
+     * Whatever else, when it changes, puts this card somewhere new under the thumb: a list
+     * hands in its order, so the cards that moved up when one left start their settle again.
+     */
+    settle: Any? = null,
 ) {
     val t = Clave.colors.theme
     val shape = RoundedCornerShape(Metrics.radiusXl)
-    val guard = remember(view.id) { AnswerGuard(clock()) }
+    val guard = remember(view.id, settle) { AnswerGuard(clock()) }
     val shownId by rememberUpdatedState(view.id)
     val answering by rememberUpdatedState(view.answering)
     var tapped by remember(view.id) { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedback.current
     val tap = { seenId: String, optionId: String ->
         if (seenId == shownId && !answering && guard.admit(clock())) {
             tapped = optionId
+            // The answer went: the hand feels it, since the card may take a moment to change.
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
             onAnswer(seenId, optionId)
         }
     }
@@ -298,21 +389,24 @@ fun PermissionPrompt(
         val spinning = if (view.answering) tapped ?: primary else null
         val requestId = view.id
         @Composable
-        fun OptionButton(id: String, label: String, sized: Modifier) = ClaveButton(
+        fun Option(id: String, label: String, sized: Modifier) = OptionButton(
             label,
             onClick = { tap(requestId, id) },
             kind = if (id == primary) ButtonKind.Primary else ButtonKind.Secondary,
             enabled = !view.answering || id == spinning,
             busy = id == spinning,
-            modifier = sized.heightIn(min = ThumbHeight),
+            modifier = sized,
         )
-        if (ordered.size <= 2) {
-            Row(Modifier.fillMaxWidth().padding(top = Metrics.space(1)), horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap)) {
-                ordered.forEach { (id, label) -> OptionButton(id, label, Modifier.weight(1f)) }
+        if (optionsShareARow(ordered.map { it.second })) {
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = Metrics.space(1)),
+                horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap),
+            ) {
+                ordered.forEach { (id, label) -> Option(id, label, Modifier.weight(1f).fillMaxHeight()) }
             }
         } else {
             Column(Modifier.fillMaxWidth().padding(top = Metrics.space(1)), verticalArrangement = Arrangement.spacedBy(Metrics.controlGap)) {
-                ordered.forEach { (id, label) -> OptionButton(id, label, Modifier.fillMaxWidth()) }
+                ordered.forEach { (id, label) -> Option(id, label, Modifier.fillMaxWidth()) }
             }
         }
     }
@@ -329,16 +423,25 @@ internal fun guessLanguage(text: String): String? = if (DIFF_LINE.containsMatchI
 
 /**
  * A section's first lines (8 lines or 2000 characters, the desktop's preview), the rest one
- * tap away: opening a call never pours a whole output into the column.
+ * tap away: opening a call never pours a whole output into the column. "Show all" draws up to
+ * the core's ceiling ([toolFull]) and says how much it left out; a log of ten thousand lines
+ * drawn whole would stall the transcript, and the copy button still takes all of it.
  */
 @Composable
 fun ToolSection(section: ToolSectionView, modifier: Modifier = Modifier) {
     val t = Clave.colors.theme
     var full by rememberSaveable(section.text) { mutableStateOf(false) }
-    val preview = toolPreview(section.text)
+    val preview = remember(section.text) { toolPreview(section.text) }
+    val whole = remember(section.text, full) { if (full) toolFull(section.text) else null }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Metrics.space(1))) {
         BasicText(section.label, style = ClaveTypography.type(Metrics.textXs).copy(color = t.textTertiary))
-        CodeBlock(if (full) section.text else preview.text, section.language)
+        CodeBlock(whole?.text ?: preview.text, section.language, copy = section.text)
+        if (whole != null && whole.truncated) {
+            BasicText(
+                "The first ${whole.text.count { it == '\n' } + 1} lines are shown. Copy takes all of it.",
+                style = ClaveTypography.type(Metrics.textXs).copy(color = t.textTertiary),
+            )
+        }
         if (preview.truncated) {
             BasicText(
                 if (full) "Show less" else "Show all",
