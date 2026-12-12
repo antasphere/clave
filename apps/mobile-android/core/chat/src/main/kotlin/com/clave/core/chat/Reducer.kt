@@ -33,6 +33,8 @@ sealed interface Entry : Block {
         val interrupted: Boolean = false,
         /** Taken back before the agent answered anything; undone if an answer arrives. */
         val withdrawn: Boolean = false,
+        /** The id the client sent it under, when the server says it back: how a phone knows its own send. */
+        val clientMessageId: String? = null,
     ) : Entry
 
     data class Assistant(val text: String, val final: Boolean, override val at: Long) : Entry
@@ -225,6 +227,7 @@ private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long): Con
                         final = true,
                         at = at,
                         attachments = event.attachments?.takeIf { it.isNotEmpty() },
+                        clientMessageId = event.clientMessageId,
                     ),
                 )
             }
