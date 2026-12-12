@@ -116,27 +116,53 @@ export function shellQuote(value: string, platform: string = currentPlatform()):
   return `"${value}"`
 }
 
-/** The first token a command writes inside quotes of its own (`"{{page_dir}}"`,
- *  `'{{slug}}'`, `"{{page_dir}}/index.html"`), or null. Clave quotes every
- *  value itself, so a quote around a token would reach the command. */
+const TOKEN_AT = /^\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/
+
+/** The first token a command puts inside quotes of its own (`"{{page_dir}}"`,
+ *  `'{{slug}}'`, `"{{page_dir}}/index.html"`) or next to an escaped quote
+ *  outside any quoting (`\"{{page_dir}}\"`), or null. Clave quotes every
+ *  value itself, so such a quote would reach the command as a character. The
+ *  scan reads quotes as POSIX does: outside quotes and inside double quotes a
+ *  backslash escapes the next character; inside single quotes nothing does. */
 export function quotedToken(command: string): string | null {
+  const isQuote = (c: string | undefined): boolean => c === '"' || c === "'"
   let quote: '"' | "'" | null = null
   for (let i = 0; i < command.length; i++) {
     const c = command[i]!
-    if (quote === null && c === '\\') {
+    if (quote === null) {
+      if (c === '\\') {
+        // An escaped quote right before a token: a literal quote character.
+        if (isQuote(command[i + 1])) {
+          const m = TOKEN_AT.exec(command.slice(i + 2))
+          if (m) return m[1]!
+        }
+        i++
+        continue
+      }
+      if (c === '"' || c === "'") {
+        quote = c
+        continue
+      }
+      if (c === '{') {
+        const m = TOKEN_AT.exec(command.slice(i))
+        if (!m) continue
+        const after = i + m[0].length
+        // ... or right after it.
+        if (command[after] === '\\' && isQuote(command[after + 1])) return m[1]!
+        i = after - 1
+      }
+      continue
+    }
+    if (quote === '"' && c === '\\') {
       i++
       continue
     }
-    if (quote === null && (c === '"' || c === "'")) {
-      quote = c
-      continue
-    }
-    if (quote !== null && c === quote) {
+    if (c === quote) {
       quote = null
       continue
     }
-    if (quote !== null && c === '{' && command[i + 1] === '{') {
-      const m = /^\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/.exec(command.slice(i))
+    if (c === '{') {
+      const m = TOKEN_AT.exec(command.slice(i))
       if (m) return m[1]!
     }
   }
@@ -240,7 +266,7 @@ function checkPage(raw: unknown, at: string): AddonPage {
   if (quoted !== null)
     throw new Refusal(
       field('build'),
-      `{{${quoted}}} is inside quotes: Clave puts every value in as one quoted word itself, so write the token bare`
+      `{{${quoted}}} is inside quotes, or beside an escaped quote: Clave puts every value in as one quoted word itself, so write the token bare`
     )
   if ((build === undefined) === (folder === undefined))
     throw new Refusal(

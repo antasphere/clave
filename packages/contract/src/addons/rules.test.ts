@@ -261,6 +261,41 @@ describe('a token the build quotes itself (verifier round 2, nit)', () => {
   })
 })
 
+describe('the quotes a build scan reads as POSIX does (post-verdict nits)', () => {
+  const withBuild = (build: string): ReturnType<typeof parseAddon> =>
+    parseAddon(
+      JSON.stringify({
+        $schema: 'clave-addon/1.0',
+        id: 'tasks',
+        name: 'Tasks',
+        version: '1.0.0',
+        match: { file: 'manifest.yaml', key: 'project' },
+        pages: [{ id: 'board', title: 'Board', icon: 'bolt', color: 'purple', build }]
+      })
+    )
+
+  it('inside double quotes a backslash escapes the next character: the token after them is bare', () => {
+    expect(withBuild('echo "a\\"b" {{page_dir}}').ok).toBe(true)
+  })
+
+  it('inside single quotes nothing escapes: the quote after a backslash closes them', () => {
+    expect(withBuild("echo 'a\\' {{page_dir}}").ok).toBe(true)
+  })
+
+  it.each([
+    ['x \\"{{page_dir}}\\"', 'page_dir'],
+    ["x \\'{{slug}}\\'", 'slug'],
+    ['x \\"{{page_dir}}/index.html', 'page_dir'],
+    ['x {{slug}}\\"', 'slug']
+  ])('refuses %s, a token beside an escaped quote, naming {{%s}}', (build, token) => {
+    const result = withBuild(build)
+    expect(result.ok).toBe(false)
+    expect(!result.ok && result.reason).toContain(
+      `{{${token}}} is inside quotes, or beside an escaped quote`
+    )
+  })
+})
+
 describe('a placement', () => {
   it('takes every, a server name and workspace:<key>, and refuses a malformed key', () => {
     expect(runsOnProblem('every')).toBeNull()
