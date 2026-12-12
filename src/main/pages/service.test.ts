@@ -253,7 +253,7 @@ describe('a build page', () => {
     expect(s.children).toHaveLength(2)
   })
 
-  it('builds again after a watched change once quiet for two seconds', async () => {
+  it('a held page builds again after a watched change once quiet for two seconds', async () => {
     const s = setup()
     await s.service.hold(s.key)
     finishBuild(s, 0)
@@ -297,6 +297,52 @@ describe('a build page', () => {
     expect(s.watcher.watched()).toContain(join(root, 'later'))
     vi.advanceTimersByTime(2_000)
     expect(s.children).toHaveLength(2)
+  })
+
+  it('a page opened but not held: a change marks it stale with its dot, no build; its next open builds once', async () => {
+    const s = setup()
+    await s.service.hold(s.key)
+    finishBuild(s, 0)
+    // Nobody holds it any more: the windows' holds lapsed.
+    vi.advanceTimersByTime(HOLD_TTL_MS + 1)
+    const before = s.events.length
+    s.watcher.fire(s.src)
+    vi.advanceTimersByTime(2_000)
+    expect(s.children).toHaveLength(1)
+    expect(s.events.slice(before)).toEqual([
+      expect.objectContaining({ key: s.key, updated: true })
+    ])
+    // A second change while stale: still no build.
+    s.watcher.fire(s.src)
+    vi.advanceTimersByTime(2_000)
+    expect(s.children).toHaveLength(1)
+    // The next open builds it, once.
+    const held = await s.service.hold(s.key)
+    expect(s.children).toHaveLength(2)
+    await s.service.hold(s.key, held.holdId)
+    expect(s.children).toHaveLength(2)
+  })
+
+  it('a page released by its window is no longer held: its change builds nothing', async () => {
+    const s = setup()
+    const first = await s.service.hold(s.key)
+    finishBuild(s, 0)
+    const held = await s.service.hold(s.key, first.holdId)
+    await s.service.release(s.key, held.holdId)
+    s.watcher.fire(s.src)
+    vi.advanceTimersByTime(2_000)
+    expect(s.children).toHaveLength(1)
+    expect(s.events.at(-1)).toMatchObject({ key: s.key, updated: true })
+  })
+
+  it('a page never opened since the server started: no dot, no build, until its first open builds it', async () => {
+    const s = setup()
+    s.watcher.fire(s.src)
+    vi.advanceTimersByTime(2_000)
+    expect(s.children).toHaveLength(0)
+    expect(s.events).toEqual([])
+    await s.service.hold(s.key)
+    expect(s.children).toHaveLength(1)
   })
 
   it('refuses a key it does not know', async () => {

@@ -4,10 +4,16 @@
  *
  * A page is named by its key alone (`PageRegistry`, filled by every read of
  * a `.clave` file): a window never hands the server a command. A `build`
- * page runs its command at its first open in this run, then again after
- * every change of what it watches, once the changes have been quiet for
- * `QUIET_MS`; one build of a page at a time (a change during a build runs one
- * more after it). The changes heard from the moment a build starts until
+ * page runs its command at its first open in this run. After that, only
+ * what someone looks at is built again: a change of what a page watches,
+ * once the changes have been quiet for `QUIET_MS`, rebuilds the page when it
+ * is held right now (a window shows it); any other page opened in this run
+ * is only marked stale, its dot lit, and builds when it is next opened (a
+ * sync that writes every record of a machine must not start a build per
+ * project). A page never opened since the server started is left alone: it
+ * has no dot (nothing to compare with) and builds at its first open. One
+ * build of a page at a time (a rebuild asked during a build runs once more
+ * after it). The changes heard from the moment a build starts until
  * `SETTLE_MS` after it ends are the build's own writes and are ignored, so a
  * build writing into a folder it watches never loops. The command runs in a shell, in the record's folder for an
  * add-on's page and in the group's otherwise, with `PAGE_DIR` set to the
@@ -21,8 +27,8 @@
  * waits a few seconds more for a folder that has not been made yet.
  *
  * Every page the registry knows is watched from the moment a read resolved
- * it, shown or not, so a change the person did not see puts a dot on its
- * button (`page.changed` with `updated`).
+ * it, so a change of a page opened in this run that the person is not
+ * looking at puts a dot on its button (`page.changed` with `updated`).
  *
  * The folder is served by the artefacts' preview machinery
  * (`../artefacts/preview-holds.ts`): its holds, its times, its forwarder
@@ -44,7 +50,7 @@ import { dirname, join } from 'node:path'
 import type { PageChanged, PageHold, PageState } from '@clave/contract/addons/model'
 import type { PageDefinition, PageRegistry, PagesService } from '@clave/server'
 import { PageRefusal } from '@clave/server'
-import type { PreviewHolds } from '../artefacts/preview-holds'
+import { HOLD_TTL_MS, type PreviewHolds } from '../artefacts/preview-holds'
 
 /** How long the changes of what a page watches stay quiet before it is built again. */
 export const QUIET_MS = 2_000
@@ -124,6 +130,12 @@ interface Page {
   again: boolean
   /** Built once in this run (a `build` page's first open builds it). */
   built: boolean
+  /** Held once in this run: its changes light its dot from then on. */
+  opened: boolean
+  /** A change came while nobody held it: built at its next open. */
+  stale: boolean
+  /** The windows' holds of it, by hold id, until when each lives. */
+  holds: Map<string, number>
   watchers: Array<{ close(): void }>
   missing: Set<string>
   quiet: ReturnType<typeof setTimeout> | null
@@ -338,15 +350,39 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
     }
   }
 
-  /** A change of what the page watches: built again, or the folder said, once quiet. */
+  /** Whether a window holds the page right now. */
+  const held = (page: Page): boolean => {
+    const at = now()
+    for (const [id, until] of [...page.holds]) if (until <= at) page.holds.delete(id)
+    return page.holds.size > 0
+  }
+
+  /** What changed under a page, once quiet: a held page is built again (a
+   *  folder page said), any other page opened in this run marked stale with
+   *  its dot lit, a page never opened left alone. */
+  const settle = (page: Page): void => {
+    if (!page.opened) return
+    if (!page.definition.build) {
+      folderChanged(page)
+      return
+    }
+    if (held(page)) {
+      build(page)
+      return
+    }
+    page.stale = true
+    page.changedAt = now()
+    tell(page, true)
+  }
+
+  /** A change of what the page watches, settled once quiet. */
   const changed = (page: Page): void => {
     // The build's own writes, during it and just after: never a rebuild.
     if (page.definition.build && (page.child !== null || now() < page.settlesAt)) return
     if (page.quiet) clearTimeout(page.quiet)
     page.quiet = setTimeout(() => {
       page.quiet = null
-      if (page.definition.build) build(page)
-      else folderChanged(page)
+      settle(page)
     }, quietMs)
     page.quiet.unref?.()
   }
@@ -394,9 +430,8 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
       known.definition = definition
       if (moved && !stopped) {
         arm(known)
-        // A changed command or folder: a page shown or built once is built again.
-        if (definition.build && known.built) build(known)
-        else if (!definition.build) folderChanged(known)
+        // A changed command or folder: built again when held, else stale.
+        settle(known)
       }
       return known
     }
@@ -409,6 +444,9 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
       child: null,
       again: false,
       built: false,
+      opened: false,
+      stale: false,
+      holds: new Map(),
       watchers: [],
       missing: new Set(),
       quiet: null,
@@ -441,13 +479,25 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
   return {
     hold: async (key, holdId): Promise<PageHold> => {
       const page = pageOf(key)
-      // The first open of a build page in this run builds it.
-      if (page.definition.build && !page.built) build(page)
+      page.opened = true
+      // The first open of a build page in this run builds it, and so does
+      // the open of a page that changed while nobody held it.
+      if (page.definition.build && (!page.built || page.stale)) {
+        page.stale = false
+        build(page)
+      }
+      // The page is held from now: its next change rebuilds it.
+      const keep = (id: string): string => {
+        if (holdId !== undefined && holdId !== id) page.holds.delete(holdId)
+        page.holds.set(id, now() + HOLD_TTL_MS)
+        return id
+      }
       if (!holdsPage(page.definition.dir))
-        return { holdId: holdId ?? randomUUID(), state: stateOf(page), preview: null }
+        return { holdId: keep(holdId ?? randomUUID()), state: stateOf(page), preview: null }
       try {
         deps.previews.ready()
         const lease = await deps.previews.holds.hold(owner(key), holdId, page.definition.dir)
+        keep(lease.holdId)
         return {
           holdId: lease.holdId,
           state: stateOf(page),
@@ -458,10 +508,12 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
       }
     },
     release: async (key, holdId) => {
+      pages.get(key)?.holds.delete(holdId)
       deps.previews.holds.release(owner(key), holdId)
     },
     rebuild: async (key) => {
       const page = pageOf(key)
+      page.stale = false
       if (page.definition.build) build(page)
       else folderChanged(page)
       return stateOf(page)
