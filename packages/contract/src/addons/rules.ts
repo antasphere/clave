@@ -116,6 +116,33 @@ export function shellQuote(value: string, platform: string = currentPlatform()):
   return `"${value}"`
 }
 
+/** The first token a command writes inside quotes of its own (`"{{page_dir}}"`,
+ *  `'{{slug}}'`, `"{{page_dir}}/index.html"`), or null. Clave quotes every
+ *  value itself, so a quote around a token would reach the command. */
+export function quotedToken(command: string): string | null {
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!
+    if (quote === null && c === '\\') {
+      i++
+      continue
+    }
+    if (quote === null && (c === '"' || c === "'")) {
+      quote = c
+      continue
+    }
+    if (quote !== null && c === quote) {
+      quote = null
+      continue
+    }
+    if (quote !== null && c === '{' && command[i + 1] === '{') {
+      const m = /^\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/.exec(command.slice(i))
+      if (m) return m[1]!
+    }
+  }
+  return null
+}
+
 export type ShellSubstitution =
   | { readonly ok: true; readonly command: string }
   /** The build is never run: `reason` names the token and the character. */
@@ -209,6 +236,12 @@ function checkPage(raw: unknown, at: string): AddonPage {
     )
   const build = text(raw.build, field('build'), { optional: true })
   const folder = text(raw.folder, field('folder'), { optional: true })
+  const quoted = build !== undefined ? quotedToken(build) : null
+  if (quoted !== null)
+    throw new Refusal(
+      field('build'),
+      `{{${quoted}}} is inside quotes: Clave puts every value in as one quoted word itself, so write the token bare`
+    )
   if ((build === undefined) === (folder === undefined))
     throw new Refusal(
       at || 'page',

@@ -103,8 +103,9 @@ Linux the word is single-quoted. On Windows, where the shell is cmd.exe, it is
 double-quoted, and a value holding a `"`, `%`, `!`, `^` or a line break, which cmd.exe
 reads even inside quotes, is refused: the page fails with a line naming the token and
 the character, and its build never runs. Never quote a token in the file
-(`--out "{{page_dir}}"` would hand the command the quotes).
-In every other field (the prompt, `watch`, `folder`, a routine) a token is its plain
+(`--out "{{page_dir}}"` would hand the command the quotes): a token inside quotes is
+refused, the add-on file when it is added and the page of a `.clave` group when it is
+read. In every other field (the prompt, `watch`, `folder`, a routine) a token is its plain
 value.
 
 A routine's own `params` keys stay its `{{param}}`, substituted into its prompt as in

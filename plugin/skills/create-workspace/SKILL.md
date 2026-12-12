@@ -719,7 +719,8 @@ the file builds and serves the page, so it works the same for a connected server
 - `id` (`^[a-z][a-z0-9-]{0,62}$`, unique in the group) and `title` are required; `icon` and
   `color` take the terminals' names above (a colour may also be `#rrggbb`).
 - Exactly one of `build` (a shell command that writes the page, an `index.html`, into the
-  folder named by `$PAGE_DIR`, or `{{page_dir}}` in the command; it runs in the group's
+  folder named by `$PAGE_DIR`, or `{{page_dir}}` in the command, written bare since Clave
+  quotes the value itself and refuses a page whose token sits inside quotes; it runs in the group's
   folder, at the page's first open, and is stopped after 120 s) or `folder` (a folder that
   already holds the page, served as it is).
 - `watch` (optional): files or folders, relative to the `.clave` file's folder like every

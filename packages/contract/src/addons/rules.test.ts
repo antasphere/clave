@@ -229,6 +229,38 @@ describe('the quoting of a build on each platform (verifier round 2, finding 3)'
   })
 })
 
+describe('a token the build quotes itself (verifier round 2, nit)', () => {
+  const withBuild = (build: string): ReturnType<typeof parseAddon> =>
+    parseAddon(
+      JSON.stringify({
+        $schema: 'clave-addon/1.0',
+        id: 'tasks',
+        name: 'Tasks',
+        version: '1.0.0',
+        match: { file: 'manifest.yaml', key: 'project' },
+        pages: [{ id: 'board', title: 'Board', icon: 'bolt', color: 'purple', build }]
+      })
+    )
+
+  it.each([
+    ['tasks page build x --out "{{page_dir}}"', 'page_dir'],
+    ["tasks page build '{{slug}}' --out {{page_dir}}", 'slug'],
+    ['printf x > "{{page_dir}}/index.html"', 'page_dir'],
+    ['tasks --out="{{ page_dir }}"', 'page_dir']
+  ])('refuses %s, naming {{%s}}', (build, token) => {
+    const result = withBuild(build)
+    expect(result.ok).toBe(false)
+    expect(!result.ok && result.field).toBe('pages[0].build')
+    expect(!result.ok && result.reason).toContain(`{{${token}}} is inside quotes`)
+  })
+
+  it('takes a bare token, and quotes around other words', () => {
+    expect(withBuild('tasks page build {{slug}} --out {{page_dir}}').ok).toBe(true)
+    expect(withBuild(`printf '<p>%s</p>' {{slug}} > {{page_dir}}/index.html`).ok).toBe(true)
+    expect(withBuild('echo "it\'s" \\"x {{slug}}').ok).toBe(true)
+  })
+})
+
 describe('a placement', () => {
   it('takes every, a server name and workspace:<key>, and refuses a malformed key', () => {
     expect(runsOnProblem('every')).toBeNull()
