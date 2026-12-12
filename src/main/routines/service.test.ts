@@ -1728,7 +1728,7 @@ describe('an add-on’s routines', () => {
       kind: 'event',
       event: { type: 'session_meta', model: 'm', providerSessionId: 'conv-machine' }
     })
-    await service.report({ sessionId: 's1', status: 'ok', headline: 'h', summary: 's', data: {} })
+    await service.report({ sessionId: 's1', status: 'ok', headline: 'h', summary: 's', data: { n: 1 } })
     host.emit('s1', { kind: 'event', event: { type: 'state_change', state: 'done' } })
     await service.openDiscussion(run.id, 'w1', 'tab')
     expect(host.starts[1].options?.resumeSessionId).toBe('conv-machine')
