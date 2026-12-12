@@ -6,6 +6,8 @@ import {
   parseAddon,
   readTopLevelScalar,
   runsOnProblem,
+  shellQuote,
+  substituteShellTokens,
   substituteTokens,
   tokensIn
 } from './rules'
@@ -163,6 +165,17 @@ describe('the tokens', () => {
   it('lists and substitutes the named ones, leaving the others as written', () => {
     expect(tokensIn('a {{slug}} b {{ record_path }}')).toEqual(['slug', 'record_path'])
     expect(substituteTokens('{{slug}}/{{x}}', { slug: 'acme' })).toBe('acme/{{x}}')
+  })
+
+  it('puts each value into a shell command as one single-quoted word, a quote inside it closed and escaped', () => {
+    expect(shellQuote('acme')).toBe("'acme'")
+    expect(shellQuote("it's $(x) `y`")).toBe("'it'\\''s $(x) `y`'")
+    expect(
+      substituteShellTokens('make {{slug}} --out {{page_dir}} {{x}}', {
+        slug: 'a b',
+        page_dir: "/d/o'k"
+      })
+    ).toBe("make 'a b' --out '/d/o'\\''k' {{x}}")
   })
 })
 
