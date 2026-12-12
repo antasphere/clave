@@ -168,7 +168,7 @@ describe('resolveLaunch', () => {
           looked.push(id)
           return 'Build login'
         },
-        launchModel: (family, launchProfileId, id) => {
+        launchModel: (_family, _launchProfileId, id) => {
           asked.push(id)
           return undefined
         }
