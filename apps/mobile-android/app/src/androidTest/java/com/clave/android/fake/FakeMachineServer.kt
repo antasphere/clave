@@ -89,6 +89,9 @@ class FakeMachineServer(
     /** The client message ids of the writes [failWrites] refused: their status is `unknown`. */
     private val failed = mutableSetOf<String>()
 
+    /** The client message ids [reject] named: their status is `rejected`. */
+    private val rejected = mutableSetOf<String>()
+
     /** When true, `POST /sessions/write` answers 500 and the status route says `unknown` for that id. */
     @Volatile var failWrites = false
 
@@ -120,6 +123,13 @@ class FakeMachineServer(
     fun accept(clientMessageId: String) = synchronized(lock) {
         failed -= clientMessageId
         written += clientMessageId
+    }
+
+    /** The status route says `rejected` for [clientMessageId] from now on, with [DECLARED_REASON]: the provider refused it after all. */
+    fun reject(clientMessageId: String) = synchronized(lock) {
+        failed -= clientMessageId
+        written -= clientMessageId
+        rejected += clientMessageId
     }
 
     /** The next status ask of [clientMessageId] waits until [releaseStatus]. */
@@ -249,6 +259,8 @@ class FakeMachineServer(
     private fun statusOf(asked: String?): MockResponse = synchronized(lock) {
         if (asked in written) {
             json(200, """{"status":"accepted","at":$AT}""")
+        } else if (asked in rejected) {
+            json(200, JSONObject().put("status", "rejected").put("reason", DECLARED_REASON).toString())
         } else if (asked in failed) {
             json(200, """{"status":"unknown"}""")
         } else {
@@ -278,7 +290,11 @@ class FakeMachineServer(
         refuseWritesWith?.let { status -> return json(status, """{"message":"This device may not write to that session."}""") }
         declareWriteFailure?.let { tag ->
             val failure = JSONObject().put("_tag", tag).put("id", SESSION_ID).put("message", DECLARED_REASON)
-            input?.optString("clientMessageId")?.takeIf { it.isNotEmpty() }?.let { failure.put("clientMessageId", it) }
+            input?.optString("clientMessageId")?.takeIf { it.isNotEmpty() }?.let {
+                failure.put("clientMessageId", it)
+                // A server that cannot say whether the write arrived cannot say it on the status route either.
+                if (tag == "SessionWriteUnknown") synchronized(lock) { failed += it }
+            }
             return json(422, failure.toString())
         }
         if (failWrites) {

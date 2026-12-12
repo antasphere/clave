@@ -146,4 +146,36 @@ class ComposerAfterTest {
         assertEquals("and more", fieldAfterFailedSend("", "and more"))
         assertEquals("", fieldAfterFailedSend("", ""))
     }
+
+
+    private val refusedMark = DeliveryMark(DeliveryMark.Kind.Rejected, "m-1", "no", 2)
+
+    @Test
+    fun `found refused later, the message comes back from its card ahead of what the field holds`() {
+        assertEquals("hello\n\nand more" to listOf(file, other), composerAfterRefusedLater(unknown, null, refusedMark, "and more", listOf(other)))
+        assertEquals("hello" to listOf(file), composerAfterRefusedLater(unknown, null, refusedMark, "", emptyList()))
+        // A field that still held it (a build before this one) does not get it twice.
+        assertEquals("hello" to listOf(file), composerAfterRefusedLater(unknown, null, refusedMark, "hello", listOf(file)))
+    }
+
+    @Test
+    fun `nothing comes back while the send still waits, or once it left delivered, discarded or under another send's mark`() {
+        assertNull(composerAfterRefusedLater(unknown, unknown, refusedMark, "and more", emptyList()))
+        assertNull(composerAfterRefusedLater(unknown, null, null, "and more", emptyList()))
+        assertNull(composerAfterRefusedLater(unknown, null, DeliveryMark(DeliveryMark.Kind.Unknown, "m-1", "?", 2), "and more", emptyList()))
+        assertNull(composerAfterRefusedLater(unknown, null, refusedMark.copy(clientMessageId = "m-2"), "and more", emptyList()))
+        assertNull(composerAfterRefusedLater(null, null, refusedMark, "and more", emptyList()))
+    }
+
+    @Test
+    fun `send again leaves the field to the person, takes out a copy a delivered message left there, and gives back one that did not go`() {
+        // Sent, or found already arrived: what was typed and added since stays.
+        assertEquals("and more" to listOf(other), composerAfterSendAgain(unknown, delivered = true, givenBack = false, "and more", listOf(other)))
+        // A field that still held the delivered text and files (a build before this one): that copy goes.
+        assertEquals("" to listOf(other), composerAfterSendAgain(unknown, delivered = true, givenBack = false, "hello", listOf(file, other)))
+        // Nothing changed (its completion has left, the choice not saved): the field is as it was.
+        assertEquals("and more" to listOf(other), composerAfterSendAgain(unknown, delivered = false, givenBack = false, "and more", listOf(other)))
+        // The new send was refused or failed, and no card holds the message: it comes back.
+        assertEquals("hello\n\nand more" to listOf(file, other), composerAfterSendAgain(unknown, delivered = false, givenBack = true, "and more", listOf(other)))
+    }
 }

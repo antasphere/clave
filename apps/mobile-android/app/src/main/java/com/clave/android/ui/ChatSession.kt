@@ -12,6 +12,7 @@ import com.clave.core.chat.NO_FILES_ROUTE
 import com.clave.core.chat.PendingTurn
 import com.clave.core.chat.PickedKind
 import com.clave.core.chat.SendOutcome
+import com.clave.core.chat.UnknownSend
 import com.clave.core.chat.admit
 import com.clave.core.chat.attachmentDraftKey
 import com.clave.core.chat.labelled
@@ -27,6 +28,8 @@ import com.clave.core.contract.SetEffort
 import com.clave.core.contract.SetModel
 import com.clave.core.contract.SetPermissionMode
 import com.clave.core.contract.StopTask
+import com.clave.core.state.ARRIVED_NOTHING_SENT
+import com.clave.core.state.KEPT_NOT_SAVED
 import com.clave.core.state.conversationKey
 import com.clave.core.contract.FileAttachment
 import com.clave.core.contract.FileDelivery
@@ -95,8 +98,12 @@ private val formMemory: MutableMap<OwnerSession, MutableMap<String, Map<String, 
  *
  * A send takes its text and files out of the field at once and holds them as the message on
  * its way, which the transcript draws; the field is free for the next draft. Sent, they are
- * the conversation's. Anything else (refused, failed, unknown) puts them back in the field,
- * before whatever was typed meanwhile, and says why.
+ * the conversation's. Refused or failed, the message did not arrive: its text and files go back
+ * in the field, ahead of whatever was typed meanwhile, and the reason is said. Of unknown
+ * outcome, the machine may hold it: it stays on its card (the ledger's entry), with its choice,
+ * and the field and the stores keep only what the person typed since. So the field never
+ * holds a text that may already be delivered, which one tap would send a second time once a
+ * later check finds it arrived and the card leaves.
  */
 class ChatSession(
     private val owner: OwnerSession,
@@ -309,18 +316,33 @@ class ChatSession(
         val mark = delivery.marks.get(machineId, sessionId)
         val stored = drafts.get(machineId, sessionId)
         // A notice an older build left without its send is shown as the same choice, over the draft kept.
-        val unknown = delivery.sends.forSession(machineId, sessionId).lastOrNull()
-            ?: delivery.orphan(machineId, sessionId)?.let { orphanCard(machineId, sessionId, it, stored) }
+        val entry = delivery.sends.forSession(machineId, sessionId).lastOrNull()
+        val unknown = entry ?: delivery.orphan(machineId, sessionId)?.let { orphanCard(machineId, sessionId, it, stored) }
         val storedFiles = owner.kv.get(attachmentKey)?.let(::decodeAttachments).orEmpty()
+        var givenBack = false
         _state.update {
-            // Delivered meanwhile (the pass, a completion that landed): the composer's copy goes too.
+            // Delivered meanwhile (the pass, a completion that landed): a copy the composer still held goes too.
             val delivered = composerAfterDelivered(it.unknownSend, unknown, mark, stored, storedFiles, it.draft, it.attachments)
-            if (delivered == null) {
-                it.copy(deliveryMark = mark, unknownSend = unknown)
-            } else {
-                it.copy(deliveryMark = mark, unknownSend = unknown, draft = delivered.first, attachments = delivered.second)
-            }
+            // Found refused meanwhile: it never arrived, and comes back from its card to the field. A
+            // send of this session still out gives its own text back at its end, not here.
+            val refused = if (it.sending) null else composerAfterRefusedLater(it.unknownSend, unknown, mark, it.draft, it.attachments)
+            givenBack = refused != null
+            val composer = refused ?: delivered
+            val next = it.copy(deliveryMark = mark, unknownSend = unknown, unknownOrphan = entry == null && unknown != null)
+            if (composer == null) next else next.copy(draft = composer.first, attachments = composer.second)
         }
+        if (givenBack) storeComposer()
+    }
+
+    /**
+     * The stores hold what the composer shows, written last: a write the field's debounce had
+     * begun is let finish first. They are what a process that dies keeps.
+     */
+    private suspend fun storeComposer() {
+        draftWrite?.cancelAndJoin()
+        val shown = _state.value
+        drafts.set(machineId, sessionId, shown.draft)
+        if (shown.attachments.isEmpty()) owner.kv.remove(attachmentKey) else owner.kv.set(attachmentKey, AttachmentJson.encodeList(shown.attachments))
     }
 
     /** The composer's text: shown at once, written to the draft store after a pause. */
@@ -373,21 +395,108 @@ class ChatSession(
     /**
      * Sends the draft and its attachments under a new id. While a send of this conversation
      * has an unknown outcome the store refuses (the composer's Send is disabled too): the
-     * person picks "Send again" or "Discard". Sent clears the draft (when it is still the text
-     * sent) and the attachment draft; Rejected and Failed keep both and say why; Unknown shows
-     * the choice and sends nothing more.
+     * person picks "Send again" or "Discard". Sent, the message is the conversation's; Rejected
+     * and Failed give it back to the field and say why; Unknown leaves it on its card, with the
+     * choice, and sends nothing more.
      */
     fun send() = deliver { text, attachments -> store.send(machineId, sessionId, text, attachments = attachments) }
 
     /**
      * "Send again (may duplicate)", decided at once against any reconnection pass of the machine:
-     * before the pass sends the same-id completion, the unknown send is discarded and the draft
-     * goes under a NEW id. When the first message had already arrived nothing more goes, the
-     * composer empties and it says so; when the completion has left, nothing changes and it says why.
+     * before the pass sends the same-id completion, the unknown send is discarded and its message
+     * goes under a NEW id. What goes is the message on the card, as the ledger keeps it, and
+     * nothing of what the person typed since, which stays in the field. When the first message
+     * had already arrived nothing more goes and it says so; when the completion has left, nothing
+     * changes and it says why.
      */
     fun resend() {
-        val unknown = _state.value.unknownSend ?: return
-        deliver { text, attachments -> store.resend(machineId, sessionId, unknown.clientMessageId, text, attachments) }
+        val current = _state.value
+        val unknown = current.unknownSend ?: return
+        if (current.unknownOrphan) {
+            // A notice an older build left without its send has no message of its own: its card
+            // stands for the draft, and the draft is what goes.
+            deliver { text, attachments -> store.resend(machineId, sessionId, unknown.clientMessageId, text, attachments) }
+        } else {
+            sendAgain(unknown)
+        }
+    }
+
+    /** Sends the message of [unknown] again under a new id; the field is not read and stays the person's. */
+    private fun sendAgain(unknown: UnknownSend) {
+        val current = _state.value
+        if (current.sending || current.uploads > 0) return
+        val text = sentText(unknown)
+        val files = sentFiles(unknown)
+        val conversation = store.state.value.conversations[conversationKey(machineId, sessionId)]
+        val onItsWay = PendingTurn(
+            text = text,
+            attachments = files,
+            startedAt = System.currentTimeMillis(),
+            mark = conversation?.takeIf { it.cursor.loaded }?.let { markOf(it.conversation) },
+        )
+        _state.update { it.copy(sending = true, error = null, errorRetry = false, pending = onItsWay) }
+        scope.launch {
+            var delivered = false
+            // The message did not go and is on no card: it comes back to the field.
+            var givenBack = false
+            var sentence: String? = null
+            var retry = false
+            var sentAs: String? = null
+            try {
+                when (val outcome = store.resend(machineId, sessionId, unknown.clientMessageId, text, files)) {
+                    is SendOutcome.Sent -> {
+                        delivered = true
+                        // Answered with the first id: that message had arrived, none went now.
+                        if (outcome.clientMessageId == unknown.clientMessageId) sentence = ARRIVED_NOTHING_SENT else sentAs = outcome.clientMessageId
+                    }
+                    // Refused, the new send or the first one found so: it never arrived. Its mark says why.
+                    is SendOutcome.Rejected -> givenBack = true
+                    is SendOutcome.Failed -> {
+                        sentence = outcome.reason
+                        // Under the first id nothing changed (its completion has left, its write is still
+                        // out, the choice could not be saved, it was settled meanwhile): its card, or its
+                        // settling, still answers for the message. Under another, the new send failed.
+                        if (outcome.clientMessageId != unknown.clientMessageId) {
+                            givenBack = true
+                            retry = true
+                        }
+                    }
+                    // The new send's outcome is unknown in its turn: it has its own card.
+                    is SendOutcome.Unknown -> Unit
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                sentence = messageOf(e)
+                // Whatever broke, the message is given back unless the ledger still holds a send of this conversation.
+                givenBack = delivery.sends.forSession(machineId, sessionId).isEmpty()
+            } finally {
+                val awaited = sentAs?.let { onItsWay.copy(clientMessageId = it) }
+                _state.update {
+                    val composer = composerAfterSendAgain(unknown, delivered, givenBack, it.draft, it.attachments)
+                    it.copy(
+                        draft = composer.first,
+                        attachments = composer.second,
+                        pending = if (it.pending === onItsWay) awaited else it.pending,
+                        error = sentence ?: it.error,
+                        errorRetry = if (sentence != null) retry else it.errorRetry,
+                    )
+                }
+                storeComposer()
+                readDelivery()
+                _state.update { it.copy(sending = false) }
+                awaitEcho(awaited)
+            }
+        }
+    }
+
+    /** The phone's copy of an accepted message goes when the conversation has not said it after [ECHO_WAIT_MS]. */
+    private fun awaitEcho(awaited: PendingTurn?) {
+        if (awaited == null) return
+        scope.launch {
+            delay(ECHO_WAIT_MS)
+            _state.update { if (it.pending === awaited) it.copy(pending = null) else it }
+        }
     }
 
     private fun deliver(call: suspend (text: String, attachments: List<Attachment>) -> SendOutcome) {
@@ -429,7 +538,6 @@ class ChatSession(
                         back = if (after.draft.isEmpty() && after.attachments.isEmpty()) null else after.draft to after.attachments
                         // Drawn until the conversation says it; a Send again that sent nothing draws nothing.
                         if (after.error == null) sentAs = outcome.clientMessageId
-                        if (after.clearsStoredFiles) owner.kv.remove(attachmentKey)
                     }
                     // The rejection's mark says why above the draft, and stays through a restart.
                     is SendOutcome.Rejected -> Unit
@@ -437,7 +545,10 @@ class ChatSession(
                         sentence = outcome.reason
                         retry = true
                     }
-                    is SendOutcome.Unknown -> Unit
+                    // The machine may hold it: it stays on its card, and nothing of it goes back in the
+                    // field. Only a send the phone could not even record did not leave and is promised
+                    // no card: that one comes back.
+                    is SendOutcome.Unknown -> if (outcome.reason != KEPT_NOT_SAVED) back = null
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -457,25 +568,14 @@ class ChatSession(
                         errorRetry = if (sentence != null) retry else it.errorRetry,
                     )
                 }
-                // What the field holds now is the draft, and the store holds it too, written last:
-                // a write the field's debounce had begun is let finish first. A text given back is
-                // always written, whatever the store is believed to hold: the person may have typed
-                // and deleted while the send was out, and the store is what a process that dies keeps.
-                val field = _state.value.draft
-                draftWrite?.cancelAndJoin()
-                if (given == null && field.isEmpty()) {
-                    drafts.clear(machineId, sessionId)
-                } else {
-                    drafts.set(machineId, sessionId, field)
-                }
+                // What the field and its chips hold now is the draft, and the stores hold it too: a text
+                // given back is always written, whatever the store is believed to hold (the person may
+                // have typed and deleted while the send was out), and a message left on its card leaves
+                // the stores with it, so a process that dies brings back only what was typed since.
+                storeComposer()
                 readDelivery()
                 _state.update { it.copy(sending = false) }
-                if (awaited != null) {
-                    scope.launch {
-                        delay(ECHO_WAIT_MS)
-                        _state.update { if (it.pending === awaited) it.copy(pending = null) else it }
-                    }
-                }
+                awaitEcho(awaited)
             }
         }
     }

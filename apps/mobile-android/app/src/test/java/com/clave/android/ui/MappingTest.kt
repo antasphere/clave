@@ -16,6 +16,8 @@ import com.clave.core.chat.Reachability as CoreReachability
 import com.clave.core.chat.UnknownSend
 import com.clave.core.contract.AgentQuestion
 import com.clave.core.contract.AgentState
+import com.clave.core.contract.FileAttachment
+import com.clave.core.contract.FileDelivery
 import com.clave.core.contract.IdLabel
 import com.clave.core.contract.RiskLevel
 import com.clave.core.contract.SessionEvent
@@ -45,6 +47,7 @@ import com.clave.ui.screens.AddressRow
 import com.clave.ui.screens.ComposerNoticeView
 import com.clave.ui.screens.PendingTurnView
 import com.clave.ui.screens.RequestSessionView
+import com.clave.ui.screens.UnknownSendView
 import kotlinx.serialization.json.Json
 import com.clave.ui.theme.Reachability
 import com.clave.ui.theme.SessionStatus
@@ -407,6 +410,11 @@ class MappingTest {
         val chat = ChatSessionState(draft = "Bump the version", unknownSend = send, deliveryMark = mark)
         val idle = chatState(StoreState(), "m", "s", chat, now)
         assertEquals("Bump the version", idle.unknownSend?.text)
+        // The card is where the message is, with its files: the field holds none of it.
+        val doc = FileAttachment(id = "f-1", path = "/tmp/notes.txt", name = "notes.txt", mimeType = "text/plain", size = 3, delivery = FileDelivery.Reference)
+        val carried = chatState(StoreState(), "m", "s", ChatSessionState(draft = "and more", unknownSend = send.copy(attachments = listOf(doc))), now)
+        assertEquals(UnknownSendView("Bump the version", listOf("File notes.txt")), carried.unknownSend)
+        assertEquals("and more", carried.composer.text)
         assertEquals("Delivery has not been confirmed.", idle.composer.deliveryMark)
         assertEquals("Bump the version", idle.composer.text)
         val sending = chatState(StoreState(), "m", "s", chat.copy(sending = true), now)

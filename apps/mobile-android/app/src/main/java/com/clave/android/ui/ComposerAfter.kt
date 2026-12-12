@@ -3,6 +3,7 @@ package com.clave.android.ui
 import com.clave.core.chat.DeliveryController
 import com.clave.core.chat.DeliveryMark
 import com.clave.core.chat.UnknownSend
+import com.clave.core.chat.draftGivenBack
 import com.clave.core.contract.Attachment
 import com.clave.core.state.ARRIVED_NOTHING_DISCARDED
 import com.clave.core.state.ARRIVED_NOTHING_SENT
@@ -24,8 +25,45 @@ internal data class ComposerAfter(
 )
 
 /** The text and files of [unknown] as the composer held them when it was sent. */
-private fun sentText(unknown: UnknownSend): String = unknown.draftText ?: unknown.text
-private fun sentFiles(unknown: UnknownSend): List<Attachment> = unknown.attachments ?: emptyList()
+internal fun sentText(unknown: UnknownSend): String = unknown.draftText ?: unknown.text
+internal fun sentFiles(unknown: UnknownSend): List<Attachment> = unknown.attachments ?: emptyList()
+
+/**
+ * The composer once the conversation's unknown send has left the ledger under a Rejected mark of its
+ * own: a later check found the machine had refused it, so it never arrived, and what it carried comes
+ * back, its text ahead of what the field holds and its files ahead of the files there (neither twice).
+ * Null when that is not what happened: the send still waits, or it left delivered or discarded.
+ */
+internal fun composerAfterRefusedLater(
+    previous: UnknownSend?,
+    now: UnknownSend?,
+    mark: DeliveryMark?,
+    draft: String,
+    attachments: List<Attachment>,
+): Pair<String, List<Attachment>>? {
+    if (previous == null || now != null) return null
+    if (mark?.kind != DeliveryMark.Kind.Rejected || mark.clientMessageId != previous.clientMessageId) return null
+    return draftGivenBack(sentText(previous), draft) to (sentFiles(previous).filterNot { it in attachments } + attachments)
+}
+
+/**
+ * The field and its files after "Send again" went for the message on the card. The field is the
+ * person's own all along and stays so, with two exceptions. The message did not go and is on no
+ * card ([givenBack]): it comes back ahead of the field. The message is delivered (sent now, or found
+ * already arrived) while the field still holds its text, as a build before this one left it: that
+ * copy goes, or one tap would send it again.
+ */
+internal fun composerAfterSendAgain(
+    unknown: UnknownSend,
+    delivered: Boolean,
+    givenBack: Boolean,
+    draft: String,
+    attachments: List<Attachment>,
+): Pair<String, List<Attachment>> = when {
+    givenBack -> draftGivenBack(sentText(unknown), draft) to (sentFiles(unknown).filterNot { it in attachments } + attachments)
+    delivered -> (if (draft == sentText(unknown)) "" else draft) to withoutSent(attachments, unknown)
+    else -> draft to attachments
+}
 
 /** [attachments] without the records [unknown] sent: a file the person added since stays, the one
  *  delivered never sits beside it one tap from going again under a new id. */

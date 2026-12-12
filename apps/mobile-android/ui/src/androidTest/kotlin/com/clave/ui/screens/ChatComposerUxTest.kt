@@ -231,6 +231,17 @@ class ChatComposerUxTest {
     }
 
     @Test
+    fun theCardHoldsTheMessageWithItsFilesWhileTheFieldHoldsWhatWasTypedSince() {
+        show(state("and more").copy(unknownSend = UnknownSendView("Also bump the version", listOf("[Image #1] chart.png"))))
+        rule.onNodeWithText("Delivery unknown").assertIsDisplayed()
+        rule.onNodeWithText("Also bump the version").assertIsDisplayed()
+        rule.onNodeWithText("[Image #1] chart.png").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Message").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, androidx.compose.ui.text.AnnotatedString("and more")))
+        // The choice is the card's; the composer's own Send waits for it.
+        rule.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+    }
+
+    @Test
     fun stopAndAnAnswerAreFelt() {
         val answers = mutableListOf<Pair<String, String>>()
         show(

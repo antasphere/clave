@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -107,6 +109,7 @@ import com.clave.ui.chat.WorkCards
 import com.clave.ui.chat.WorkingRow
 import com.clave.ui.chat.WritingDot
 import com.clave.ui.components.ButtonKind
+import com.clave.ui.components.Chip
 import com.clave.ui.components.ClaveButton
 import com.clave.ui.components.ClaveIconButton
 import com.clave.ui.components.EmptyState
@@ -157,9 +160,13 @@ data class PendingTurnView(val text: String, val attachments: List<String> = emp
 @Immutable
 data class ComposerNoticeView(val text: String, val retry: Boolean = false)
 
-/** A message whose delivery the phone could not confirm: the person decides, never the app. */
+/**
+ * A message whose delivery the phone could not confirm: the person decides, never the app. The
+ * card is where that message is, with its files: the field keeps only what was typed since,
+ * since the machine may already hold this one, and "Send again" sends what the card shows.
+ */
 @Immutable
-data class UnknownSendView(val text: String)
+data class UnknownSendView(val text: String, val attachments: List<String> = emptyList())
 
 /**
  * One conversation as the chat draws it. [blocks] are the core's grouped transcript, oldest
@@ -974,6 +981,7 @@ private fun SingleTool(tool: Entry.Tool, key: String, expanded: Set<String>, onT
  * confuse: Discard on the left in the neutral kind, Send again on the right as the verb. A
  * wrong tap here is a duplicate message or a lost one, so neither is a small text link.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UnknownSendCard(send: UnknownSendView, onResend: () -> Unit, onDiscard: () -> Unit) {
     val c = Clave.colors
@@ -992,12 +1000,22 @@ private fun UnknownSendCard(send: UnknownSendView, onResend: () -> Unit, onDisca
             // The red is the triangle's; the words take the primary ink, readable in every theme.
             BasicText("Delivery unknown", style = ClaveTypography.type(Metrics.textControl).copy(color = c.theme.textPrimary))
         }
-        BasicText(
-            send.text,
-            style = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight).copy(color = t.textSecondary),
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (send.text.isNotBlank()) {
+            BasicText(
+                send.text,
+                style = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight).copy(color = t.textSecondary),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (send.attachments.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
+                verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
+            ) {
+                send.attachments.forEach { Chip(it, icon = ClaveIcon.Document) }
+            }
+        }
         Row(
             Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = Metrics.space(1)),
             horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap),

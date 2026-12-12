@@ -85,6 +85,8 @@ data class ChatSessionState(
     val forms: Map<String, FormDraft> = emptyMap(),
     /** The send of this conversation whose delivery the phone could not confirm. */
     val unknownSend: UnknownSend? = null,
+    /** [unknownSend] is a notice an older build left without its send: its card stands for the draft itself. */
+    val unknownOrphan: Boolean = false,
     val deliveryMark: DeliveryMark? = null,
     val expanded: Set<String> = emptySet(),
     /** The session's provider takes pictures; false until the server said so. */
@@ -358,7 +360,9 @@ fun chatState(
                 DeliveryMark.Kind.Rejected -> "Not delivered: ${mark.reason}"
             },
         ),
-        unknownSend = chat.unknownSend?.takeIf { !chat.sending }?.let { UnknownSendView(it.text) },
+        unknownSend = chat.unknownSend?.takeIf { !chat.sending }?.let {
+            UnknownSendView(it.text, it.attachments.orEmpty().map(::attachmentChip))
+        },
         pendingRequests = waiting.size,
         pendingLabel = waiting.firstOrNull()?.let {
             if (it.kind == RequestKind.Permission) "Waiting for your approval" else "Waiting for your answer"

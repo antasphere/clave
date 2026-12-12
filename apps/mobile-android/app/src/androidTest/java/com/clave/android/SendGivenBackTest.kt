@@ -19,7 +19,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -27,16 +26,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * A send that did not land gives its text back to the field, and the draft store holds what the
- * field then shows, whatever the person did in the field while the write was out. The store is
- * what a process that dies keeps: a field that shows the words over a store that holds none
- * loses a failed message silently, and leaves "Send again" with nothing to send.
+ * A send that did not arrive gives its text back to the field, and the draft store holds what
+ * the field then shows, whatever the person did in the field while the write was out. The store
+ * is what a process that dies keeps: a field that shows the words over a store that holds none
+ * loses a failed message silently.
  *
- * One test per way a send does not land, each naming the answer that makes it: the machine
- * forbids the write (403, a failure the person may retry), the provider refuses the message (a
- * declared SessionWriteRefused, a rejection with its reason), the server cannot say whether it
- * arrived (a declared SessionWriteUnknown, the choice to send again or discard). ChatSession is
- * driven directly against the stand-in with the write held.
+ * One test per way a send is known not to have arrived, each naming the answer that makes it:
+ * the machine forbids the write (403, a failure the person may retry), the provider refuses the
+ * message (a declared SessionWriteRefused, a rejection with its reason). A send of unknown
+ * outcome is another matter, since the machine may hold it: UnknownSendSettledTest. ChatSession
+ * is driven directly against the stand-in with the write held.
  */
 @RunWith(AndroidJUnit4::class)
 class SendGivenBackTest {
@@ -138,8 +137,6 @@ class SendGivenBackTest {
 
     private fun refuse() { server.declareWriteFailure = "SessionWriteRefused" }
 
-    private fun cannotSay() { server.declareWriteFailure = "SessionWriteUnknown" }
-
     /** The machine forbids the write: a failure, said with the way to try again. */
     private fun assertFailed(state: ChatSessionState) {
         assertEquals(FORBIDDEN, state.error)
@@ -152,12 +149,6 @@ class SendGivenBackTest {
         assertEquals(DeliveryMark.Kind.Rejected, state.deliveryMark?.kind)
         assertEquals(FakeMachineServer.DECLARED_REASON, state.deliveryMark?.reason)
         assertNull("no choice is owed", state.unknownSend)
-    }
-
-    /** The server cannot say whether it arrived: the choice to send again or discard. */
-    private fun assertUnknown(state: ChatSessionState) {
-        assertNotNull("the choice is owed", state.unknownSend)
-        assertEquals(TEXT, state.unknownSend?.text)
     }
 
     @Test
@@ -200,24 +191,6 @@ class SendGivenBackTest {
     fun aRejectedSendGoesBackAheadOfWhatWasTypedSince() = runBlocking {
         refuse()
         assertRejected(sendThatDoesNotLand(Meanwhile.TypedAndKept))
-    }
-
-    @Test
-    fun aSendOfUnknownOutcomeGivesItsTextBackToTheFieldAndTheStore() = runBlocking {
-        cannotSay()
-        assertUnknown(sendThatDoesNotLand(Meanwhile.Nothing))
-    }
-
-    @Test
-    fun aSendOfUnknownOutcomeIsStoredAgainAfterTheFieldWasTypedInAndEmptied() = runBlocking {
-        cannotSay()
-        assertUnknown(sendThatDoesNotLand(Meanwhile.TypedThenDeleted))
-    }
-
-    @Test
-    fun aSendOfUnknownOutcomeIsStoredAgainWhenTheFieldWasEmptiedAsItEnded() = runBlocking {
-        cannotSay()
-        assertUnknown(sendThatDoesNotLand(Meanwhile.TypedThenDeletedAtTheEnd))
     }
 
     private companion object {
