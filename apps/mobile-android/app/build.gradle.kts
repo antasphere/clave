@@ -17,8 +17,8 @@ android {
         applicationId = "com.clave.app.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The callback scheme names the platform and is not the prototype's clave://.
         manifestPlaceholders["oauthScheme"] = "clave-android"
