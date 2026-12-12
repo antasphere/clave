@@ -18,6 +18,8 @@ import {
   type RestartOverrides
 } from '../pty-manager'
 import { workspaceManager } from '../workspace-manager'
+import { claudeAccountsManager } from '../claude-accounts'
+import { matchWorkspaceAccount, workspaceAccountRefusal } from '../../shared/workspace-types'
 import * as titleGenerator from '../title-generator'
 import { clearState as clearAgentState } from '../agent-state-manager'
 import { sessionWindows } from './windows'
@@ -95,6 +97,44 @@ export function trackInput(id: string, data: string): void {
   inputBuffers.set(id, buf)
 }
 
+/** A Claude spawn that names no account and resumes nothing (`adoptSessionId`:
+ *  a Resume or a record keeps what it had) takes the account its workspace
+ *  names (PRDCT-6183), by the exact label, one account. Strict: an account
+ *  holding no sign-in is used all the same (the session shows that account's
+ *  own sign-in message), and a label that no longer resolves throws the
+ *  refusal sentence, so the spawn rejects rather than starting on another
+ *  project's sign-in. */
+export function withWorkspaceAccount(
+  options: PtySpawnOptions | undefined,
+  workspaceId: string | undefined,
+  facts: {
+    claudeAccountOf: (workspaceId: string) => string | undefined
+    workspaceName: (workspaceId: string) => string | undefined
+    accounts: () => readonly { id: string; label: string }[]
+  } = {
+    claudeAccountOf: (id) => workspaceManager.claudeAccountOf(id),
+    workspaceName: (id) => workspaceManager.nameOf(id),
+    accounts: () => claudeAccountsManager.list()
+  }
+): PtySpawnOptions | undefined {
+  if (!workspaceId || !options) return options
+  if (options.claudeProfileId !== undefined || options.adoptSessionId) return options
+  if (familyOfOptions(options) !== 'claude') return options
+  const label = facts.claudeAccountOf(workspaceId)
+  if (label === undefined) return options
+  const match = matchWorkspaceAccount(facts.accounts(), label)
+  if (!match.ok) {
+    throw new Error(
+      workspaceAccountRefusal(facts.workspaceName(workspaceId) ?? workspaceId, label, match)
+    )
+  }
+  return {
+    ...options,
+    claudeProfileId: match.account.id,
+    claudeProfileLabel: match.account.label
+  }
+}
+
 /** The spawn, for the window that asked (by its key; null for a windowless
  *  caller): the session, its listeners and its window binding. `pty:spawn`,
  *  `pty:restart` and the server's `StartSession` share it, so a restart on
@@ -103,23 +143,28 @@ export function trackInput(id: string, data: string): void {
 export async function spawnSession(
   windowKey: string | null,
   cwd: string,
-  options?: PtySpawnOptions
+  requested?: PtySpawnOptions
 ): Promise<SessionInfoResult> {
   const windows = sessionWindows()
   // tmux mode is a global app setting, ON by default. Honour it unless a
   // caller overrides per-spawn or the user explicitly turned it off. (When
   // tmux isn't installed the spawn transparently falls back to a plain shell.)
-  const tmuxMode = options?.tmuxMode ?? tmuxPreference() !== false
+  const tmuxMode = requested?.tmuxMode ?? tmuxPreference() !== false
   // Central workspace stamp: every spawn defaults to the workspace of the
   // WINDOW that asked (the registry's truth, never the state file — another
   // window may have switched or written last). Explicit values win (pin
   // launches into a hidden workspace, MCP caller inheritance, adoption); the
   // persisted last-active workspace survives only for a windowless caller.
   const workspaceId =
-    options?.workspaceId ??
+    requested?.workspaceId ??
     (windowKey ? windows.workspaceOf(windowKey) : null) ??
     workspaceManager.getLastActiveWorkspaceId() ??
     undefined
+  // Nothing picked, in a workspace naming a Claude account (PRDCT-6183): the
+  // spawn runs on that account, before the record, the stored spawn and the
+  // title read the options. A window launching on a server names no account
+  // (`launchOnServer`), and lands here.
+  const options = withWorkspaceAccount(requested, workspaceId)
   // The spawn finds tmux and the agents on the login shell's PATH: waited
   // for here, so it never takes the synchronous read that freezes the
   // process for as long as the person's profile runs (PRDCT-3527).

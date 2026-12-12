@@ -86,6 +86,7 @@ export {
   resolveGroupRef
 } from './served-core'
 import { listedStyle } from '../../shared/open-session-modes'
+import { connectionOfWorkspace } from './served-accounts'
 
 // ── The tools ──
 
@@ -575,6 +576,10 @@ async function launchOptions(ctx: Ctx): Promise<LaunchOptions> {
     selectedConnectionId: (pool) =>
       isAccountPoolId(pool) ? shell.selectedAccountId(pool) : undefined,
     preferRecommended: shell.useRecommendedAccount?.() ?? false,
+    // The window's workspace naming a Claude account (PRDCT-6183) suggests
+    // that one and no other, as an open naming none lands on it, or says
+    // the sentence such an open is refused with.
+    workspaceConnection: (pool) => connectionOfWorkspace(shell, pool, workspaceId),
     launchModel: (pool, profileId) =>
       isAccountPoolId(pool as ConnectionPoolId)
         ? shell.launchModel?.(pool as 'claude' | 'codex', profileId, workspaceId)

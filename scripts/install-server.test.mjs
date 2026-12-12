@@ -361,3 +361,125 @@ describe('the clave launcher install-server.sh writes', () => {
     }
   })
 })
+
+// A server started by hand (PRDCT-6182): `--no-service` builds and switches
+// the release, writes the same `clave` launcher a service install writes and
+// prints the command that starts the server. The real script runs to its end
+// under a home of its own, with a `git` and an `npm` that lay down a release
+// instead of cloning and building one; no service is touched.
+describe('install-server.sh --no-service', () => {
+  const SHA = 'fedcba9876543210fedcba9876543210fedcba98'
+  function noService({ ownLauncher, name = 'e2e' } = {}) {
+    const home = mkdtempSync(path.join(tmpdir(), 'clave-install-noservice-'))
+    const bin = path.join(home, 'bin')
+    mkdirSync(bin)
+    const stub = (name, lines) => {
+      writeFileSync(path.join(bin, name), ['#!/bin/bash', ...lines, ''].join('\n'))
+      chmodSync(path.join(bin, name), 0o700)
+    }
+    stub('git', [
+      `case " $* " in`,
+      `  *" ls-remote "*) printf '${SHA}\\trefs/tags/v9.9.9\\n' ;;`,
+      `  *" rev-parse "*) echo ${SHA} ;;`,
+      '  *" clone "*)',
+      '    dest="${@: -1}"',
+      '    mkdir -p "$dest/src/main" "$dest/scripts"',
+      `    echo "'--daemon'" > "$dest/src/main/server-entry.ts"`,
+      `    echo 'console.log(JSON.stringify({ script: process.argv[1], dataDir: process.env.CLAVE_DATA_DIR, args: process.argv.slice(2) }))' > "$dest/scripts/clave.mjs"`,
+      '    ;;',
+      '  *) exit 1 ;;',
+      'esac'
+    ])
+    stub('npm', [
+      'if [[ "$1" == run && "$2" == build ]]; then',
+      '  mkdir -p out/main && touch out/main/server-entry.js out/main/terminal-process.js',
+      'fi'
+    ])
+    for (const tool of ['cc', 'make', 'python3']) stub(tool, ['exit 0'])
+    if (ownLauncher) {
+      mkdirSync(path.join(home, '.local', 'bin'), { recursive: true })
+      writeFileSync(path.join(home, '.local', 'bin', 'clave'), ownLauncher)
+    }
+    const data = path.join(home, 'data dir')
+    const result = spawnSync(
+      '/bin/bash',
+      [
+        SCRIPT,
+        '--name',
+        name,
+        '--ref',
+        'v9.9.9',
+        '--host',
+        '127.0.0.1',
+        '--data-dir',
+        data,
+        '--no-service'
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          HOME: home,
+          USER: 'e2e',
+          SHELL: '/bin/sh',
+          PATH: `${bin}:${path.join(home, '.local', 'bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`
+        }
+      }
+    )
+    return { home, data, result, target: path.join(home, '.local', 'bin', 'clave') }
+  }
+
+  it('writes the clave launcher, aimed at the install data folder and its release, and names it', () => {
+    const { home, data, result, target } = noService()
+    try {
+      expect(result.stderr).toBe('')
+      expect(result.status).toBe(0)
+      const current = path.join(home, '.local', 'lib', 'e2e', 'current')
+      // The start command first, then the launcher.
+      const out = result.stdout
+      expect(out).toContain('Start the server with:')
+      expect(out).toContain('out/main/server-entry.js')
+      expect(out).toContain(`The clave command: ${target}`)
+      expect(out.indexOf(`The clave command: ${target}`)).toBeGreaterThan(
+        out.indexOf('server-entry.js')
+      )
+      const text = readFileSync(target, 'utf8')
+      expect(text.split('\n')[1]).toBe(
+        '# clave-launcher: written by install-server.sh (e2e); it rewrites this file at each install.'
+      )
+      expect(text).toContain(`${current}/scripts/clave.mjs`)
+      expect(statSync(target).mode & 0o777).toBe(0o755)
+      const ran = JSON.parse(
+        execFileSync('/bin/sh', [target, 'status'], {
+          encoding: 'utf8',
+          env: { PATH: '/usr/bin:/bin' }
+        })
+      )
+      expect(ran).toEqual({
+        script: `${current}/scripts/clave.mjs`,
+        dataDir: data,
+        args: ['status']
+      })
+      // The release it runs is the one the install switched to.
+      expect(readFileSync(path.join(current, '.clave-ref'), 'utf8').trim()).toBe('v9.9.9')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("leaves a person's own clave file as it is, says so, and names no launcher", () => {
+    // The default install, the one that would replace a launcher of Clave's.
+    const { home, result, target } = noService({
+      ownLauncher: '#!/bin/sh\necho mine\n',
+      name: 'clave-server'
+    })
+    try {
+      expect(result.status).toBe(0)
+      expect(result.stderr).toContain('is not a Clave launcher, so it is left as it is')
+      expect(result.stdout).toContain('Start the server with:')
+      expect(result.stdout).not.toContain('The clave command:')
+      expect(readFileSync(target, 'utf8')).toBe('#!/bin/sh\necho mine\n')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+})

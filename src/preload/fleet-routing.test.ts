@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   exposed: new Map<string, unknown>(),
   invoke: vi.fn(),
   disabled: new Set<string>(),
+  /** The stamp each saved connection reports (its address and credential's digest). */
+  stamps: new Map<string, string>(),
   calls: [] as Array<{ owner: string; method: string; args: unknown[] }>,
   /** What a server's `nest` throws instead of answering, when set. */
   nestAnswers: null as unknown,
@@ -176,7 +178,12 @@ vi.mock('@clave/client/node', () => ({
             },
             // The server's add (PRDCT-5822), its rule in small: the folder
             // checked, the same root answered, an overlap or a taken key refused.
-            add: async (input: { rootDir: string; key?: string; name?: string }) => {
+            add: async (input: {
+              rootDir: string
+              key?: string
+              name?: string
+              claudeAccount?: string
+            }) => {
               mocks.calls.push({ owner, method: 'add', args: [input] })
               if (mocks.addMissing.has(owner))
                 throw Object.assign(new Error('needs an update'), { _tag: 'WorkspaceAddMissing' })
@@ -224,7 +231,8 @@ vi.mock('@clave/client/node', () => ({
                 rootDir: root,
                 profileFile: null,
                 createdAt: 4,
-                ...(input.key !== undefined && { key: input.key })
+                ...(input.key !== undefined && { key: input.key }),
+                ...(input.claudeAccount !== undefined && { claudeAccount: input.claudeAccount })
               }
               mocks.registries.set(owner, [...list, workspace])
               mocks.revisions.set(owner, revision + 1)
@@ -391,6 +399,7 @@ beforeEach(async () => {
   vi.resetModules()
   mocks.calls.length = 0
   mocks.disabled.clear()
+  mocks.stamps.clear()
   mocks.events.clear()
   mocks.registries.clear()
   mocks.revisions.clear()
@@ -419,7 +428,8 @@ async function defaultInvoke(channel: string, ...args: unknown[]): Promise<unkno
         id,
         name: id,
         url: `http://owner-${id}`,
-        enabled: !mocks.disabled.has(id)
+        enabled: !mocks.disabled.has(id),
+        stamp: mocks.stamps.get(id) ?? 'one'
       }))
     if (channel === 'server:fleet:disconnect') {
       mocks.disabled.add(String(args[0]))
@@ -457,6 +467,40 @@ afterEach(() => {
 })
 
 describe('desktop owner routing', () => {
+  it('connects again when the address or credential changed elsewhere (PRDCT-6217)', async () => {
+    const endpointReads = (): number =>
+      mocks.invoke.mock.calls.filter(
+        ([channel, id]) => channel === 'server:fleet:endpoint' && id === 'a'
+      ).length
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    const first = endpointReads()
+    expect(first).toBeGreaterThan(0)
+    // The same stamp: the connection is kept, its endpoint not read again.
+    await api.fleetList()
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    expect(endpointReads()).toBe(first)
+    // A token replaced by `clave server add` (or another window): connected again.
+    mocks.stamps.set('a', 'two')
+    await api.fleetList()
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    expect(endpointReads()).toBeGreaterThan(first)
+  })
+  it('drops its connection when the server is turned off elsewhere, the stamp unchanged (PRDCT-6217)', async () => {
+    const endpointReads = (): number =>
+      mocks.invoke.mock.calls.filter(
+        ([channel, id]) => channel === 'server:fleet:endpoint' && id === 'a'
+      ).length
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    const first = endpointReads()
+    // Another window (or `clave server rm`'s neighbour) turns it off, then on.
+    mocks.disabled.add('a')
+    await api.fleetList()
+    mocks.disabled.delete('a')
+    await api.fleetList()
+    // The connection was torn down while it was off: this window connects again.
+    await api.sessionsTimeline(resourceKey('session', 'a', 'same'))
+    expect(endpointReads()).toBeGreaterThan(first)
+  })
   it('reads a timeline from its qualified owner, retaining cursor/positions and scoping session references', async () => {
     for (const owner of ['a', 'b']) {
       const page = await api.sessionsTimeline(resourceKey('session', owner, 'same'), 5, 20)
@@ -840,6 +884,55 @@ describe('server workspaces', () => {
       }
     })
     expect(heard.at(-1)?.workspaces[0].key).toBe('acme')
+  })
+
+  it("carries a workspace's Claude account to the server and back, and keeps it on the relayed list (PRDCT-6183)", async () => {
+    const added = await api.fleetAddWorkspace('a', {
+      rootDir: '/srv/acme',
+      claudeAccount: 'Build login'
+    })
+    expect(added).toMatchObject({ rootDir: '/srv/acme', claudeAccount: 'Build login' })
+    expect(mocks.calls.filter((c) => c.method === 'add').at(-1)?.args).toEqual([
+      { rootDir: '/srv/acme', claudeAccount: 'Build login' }
+    ])
+    // The list the server pushes keeps it on the scoped workspace, and a
+    // workspace naming none carries no field.
+    const heard: Array<{ workspaces: Array<{ claudeAccount?: string }> }> = []
+    api.onFleetWorkspaces((update) => heard.push(update))
+    mocks.events.get('a')!({
+      event: {
+        _tag: 'workspaces.state_changed',
+        workspaces: [
+          {
+            id: 'k',
+            name: 'K',
+            rootDir: '/k',
+            profileFile: null,
+            createdAt: 3,
+            claudeAccount: 'Build login'
+          },
+          { id: 'n', name: 'N', rootDir: '/n', profileFile: null, createdAt: 3 }
+        ],
+        pins: [],
+        origin: null,
+        revision: 9,
+        instance: 'a'
+      }
+    })
+    expect(heard.at(-1)?.workspaces[0].claudeAccount).toBe('Build login')
+    expect(heard.at(-1)?.workspaces[1]).not.toHaveProperty('claudeAccount')
+    // And the read for the caller alone.
+    mocks.registries.set('a', [
+      {
+        id: 'k',
+        name: 'K',
+        rootDir: '/k',
+        profileFile: null,
+        createdAt: 3,
+        claudeAccount: 'Build login'
+      }
+    ])
+    expect((await api.fleetWorkspaces('a'))[0]).toMatchObject({ claudeAccount: 'Build login' })
   })
 
   it('answers the same root as the workspace it already is', async () => {

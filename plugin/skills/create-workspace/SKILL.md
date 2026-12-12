@@ -112,7 +112,7 @@ Set at most one agent mode. If `antigravityMode`, `codexMode`, `piMode`, `openco
 
 > **Deprecated:** `geminiMode` is the retired name for `antigravityMode`. Files using it still load (it is read as an alias), but Clave writes `antigravityMode` whenever it saves the file back. Don't emit `geminiMode` in new files.
 | `prompt` | string | Optional. A one-shot message auto-submitted to the agent the moment the session launches, so it starts already primed. Agent modes only (claude / antigravity / codex / pi / opencode) — ignored for plain terminals and `claude agents`. Free text; supports the path tokens below. |
-| `account` | string | Optional. The account (subscription) the session starts on, by its **name** as set in Settings → Accounts (`"Work"`), or `"any"` for whichever account of the pool has headroom. Claude and Codex sessions only. Names, not ids: the file is shared between machines. A name that does not exist on this machine falls back to the Default account, and Clave says so. |
+| `account` | string | Optional. The account (subscription) the session starts on, by its **name** as set in Settings → Accounts (`"Work"`), or `"any"` for whichever account of the pool has headroom. Claude and Codex sessions only. Names, not ids: the file is shared between machines. A name that does not exist on this machine falls back to the Default account, and Clave says so. In a workspace that names a Claude account, `"any"` gets that account (it is not a pick), and a name that does not exist counts as none: the session starts on the workspace's account, or is refused when that one no longer resolves either. |
 | `rootSession` | boolean | Optional. `true` = spawn the session at the **workspace root** (the folder whose `.clave/workspaces/` the umbrella auto-discovered), instead of at `cwd`. `cwd` still names the project dir that feeds the prompt tokens. It also anchors the group's `+`: a tab opened there later starts at the root too, so every tab in the group sits where the declared one does. No effect when the file is opened standalone (no umbrella root known). |
 
 **Prompt path tokens** (substituted at launch, only useful with `rootSession: true`):
@@ -593,6 +593,7 @@ A profile `.clave` (the file a workspace is registered with, e.g. `.clave/worksp
 - **Top level only.** It is a hint for the registry, not a group field: a `key` inside a group means nothing. Clave keeps a top-level `key` when it saves the file, and never writes one itself.
 - **Refusals:** a file whose `key` is not a valid key is refused at the add; so is a different key given with the add (`--key` of `clave workspace add`, or the API's `key`). So is a profile file that cannot be read, whose top level is not an object, or whose `key` is not a string. A profile that is not strict JSON is read as carrying no key.
 - Put the same key in the profile on every machine that checks the tree out (commit it), and the copies find each other.
+- **Not the workspace's Claude account.** The Claude account a server's workspace runs its sessions on when none is picked is set on the registry with `clave workspace add <dir> --account <label>`, never in a `.clave` file: a top-level `account` means nothing there (a session's own `account` is unchanged). That account is strict: a session naming no `account` runs on it even at its limit, and a label that no longer resolves refuses the session rather than falling back to Default.
 
 ## Routines: agent sessions Clave runs on a schedule
 
@@ -655,7 +656,8 @@ opening a tab, resolved the way `clave_open_session` resolves them: `agent` (`cl
 `codex`, `pi`, `antigravity`; default `claude`), `form` (`chat` or `terminal`; a routine
 runs in the chat view by default, whichever its agent), `model`, `effort`
 (Claude's reasoning effort), `thinking` and `provider` (Pi's), `profile` (a launch profile by
-id or name), `account` (an id, a label, or `any` for the pool), `dangerousMode` (permissions
+id or name), `account` (an id, a label, or `any` for the pool; in a workspace that names a Claude
+account, `any` gets that account), `dangerousMode` (permissions
 off; the brief's `dangerous` is read the same), `permissionMode` (`default`, `acceptEdits` or
 `plan`, for a Claude run that keeps its permissions). A missing field takes the workspace's
 launch default. **An invalid value fails the run with the reason on the badge**, never a

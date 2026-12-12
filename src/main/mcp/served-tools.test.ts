@@ -1013,6 +1013,48 @@ describe('launchOptions, served: what this machine can launch', () => {
     }
   })
 
+  // PRDCT-6183, verifier T1: the window's workspace naming a Claude account
+  // is what an open naming none lands on, strictly, so it is the one
+  // suggested, at its limit too; a label that no longer resolves is said.
+  it("suggests the account the window's workspace names and no other, or says why it cannot", async () => {
+    vi.useFakeTimers({ now: NOW })
+    try {
+      const h = setup()
+      const claude: ServedPoolAccount[] = [
+        { id: 'default', label: 'Default', usable: true, usage: week(20) },
+        { id: 'build', label: 'Build login', usable: true, usage: week(100, NOW + 86_400_000) }
+      ]
+      const claudeOf = async (
+        label: string | undefined
+      ): Promise<LaunchOptions['harnesses'][number]> =>
+        (
+          (await serveCommand(
+            'launchOptions',
+            {},
+            full(h, {
+              accounts: (pool) => (pool === 'claude' ? claude : []),
+              useRecommendedAccount: () => true,
+              workspaceClaudeAccount: (id) => (id === 'ws1' ? label : undefined),
+              workspaceName: (id) => (id === 'ws1' ? 'Client A' : undefined)
+            })
+          )) as LaunchOptions
+        ).harnesses.find((x) => x.id === 'claude')!
+      const named = await claudeOf('Build login')
+      expect(named.connections.filter((c) => c.suggested).map((c) => c.id)).toEqual(['build'])
+      expect(named.connectionNote).toBeNull()
+      // No account named: the usual pick, off the spent one.
+      const none = await claudeOf(undefined)
+      expect(none.connections.filter((c) => c.suggested).map((c) => c.id)).toEqual(['default'])
+      const gone = await claudeOf('Gone login')
+      expect(gone.connections.some((c) => c.suggested)).toBe(false)
+      expect(gone.connectionNote).toBe(
+        'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   // PRDCT-5166: the machine's writing styles, asked of the server that
   // launches the tab, never of main's own process (a packaged app's server is
   // a process apart, and main then holds no store).

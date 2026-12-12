@@ -497,6 +497,89 @@ describe('the settings source over the real managers', () => {
     }
   })
 
+  // PRDCT-6183: the add names the workspace's Claude account, matched
+  // against this server's own accounts.
+  it('adds a workspace with its Claude account, replaces it on the same root, and refuses a label naming no account', async () => {
+    const source = settingsSourceFromManagers(managers)
+    const events: SettingsEvent[] = []
+    source.subscribe((event) => events.push(event))
+    await source.claudeAccounts.add('Build login')
+    await source.claudeAccounts.add('Other login')
+    const root = fs.realpathSync(tempDataDir('clave-source-add-'))
+    try {
+      const added = await source.workspaces.add(
+        { rootDir: root, claudeAccount: 'Build login' },
+        undefined
+      )
+      expect(added).toMatchObject({
+        ok: true,
+        created: true,
+        accountChanged: false,
+        workspace: { rootDir: root, claudeAccount: 'Build login' }
+      })
+      expect(events.filter((e) => e._tag === 'workspaces.state_changed')).toHaveLength(1)
+      // Another label on the same root replaces it, and every window hears it.
+      const replaced = await source.workspaces.add(
+        { rootDir: root, claudeAccount: 'Other login' },
+        undefined
+      )
+      expect(replaced).toMatchObject({
+        ok: true,
+        created: false,
+        accountChanged: true,
+        workspace: { claudeAccount: 'Other login' }
+      })
+      const told = events.filter((e) => e._tag === 'workspaces.state_changed')
+      expect(told).toHaveLength(2)
+      expect(told[1]).toMatchObject({ workspaces: [{ claudeAccount: 'Other login' }] })
+      // The same root with no account: as it stands.
+      expect(await source.workspaces.add({ rootDir: root }, 'w1')).toMatchObject({
+        ok: true,
+        created: false,
+        accountChanged: false,
+        workspace: { claudeAccount: 'Other login' }
+      })
+      expect(await source.workspaces.add({ rootDir: root, claudeAccount: 'Gone' }, 'w1')).toEqual({
+        ok: false,
+        reason: 'unknown-account',
+        message:
+          'No Claude account is labelled "Gone" on this server: add it first (clave account add).'
+      })
+      expect(
+        await source.workspaces.add({ rootDir: root, claudeAccount: 'Default' }, 'w1')
+      ).toMatchObject({ ok: false, reason: 'default-account' })
+      // What a renderer sends over IPC is checked: a label that is not a string is a bad label.
+      expect(
+        await source.workspaces.add({ rootDir: root, claudeAccount: 7 as unknown as string }, 'w1')
+      ).toMatchObject({ ok: false, reason: 'invalid-account' })
+      expect(events.filter((e) => e._tag === 'workspaces.state_changed')).toHaveLength(2)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a registry entry with a Claude account, and refuses a malformed one (PRDCT-6183)', async () => {
+    const source = settingsSourceFromManagers(managers)
+    const ws = (claudeAccount: string): Workspace => ({
+      id: 'one',
+      name: 'one',
+      rootDir: '/srv/one',
+      profileFile: null,
+      createdAt: 1,
+      claudeAccount
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await source.workspaces.updateRegistry([ws('a\nb')], undefined)).toEqual({
+      ok: false,
+      reason: 'invalid'
+    })
+    error.mockRestore()
+    expect(await source.workspaces.updateRegistry([ws('Build login')], undefined)).toMatchObject({
+      ok: true
+    })
+    expect((await source.workspaces.load()).workspaces[0].claudeAccount).toBe('Build login')
+  })
+
   it('answers and tells an add whose root the trust store failed to take', async () => {
     const source = settingsSourceFromManagers({
       ...managers,

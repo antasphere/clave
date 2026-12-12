@@ -105,6 +105,7 @@ import { ownServerName } from './server/server-name'
 import { launchFactsFromManagers } from './routines/facts'
 import { contractPluginDir, defaultReportDir } from './routines/skill'
 import { claudeAccountsManager } from './claude-accounts'
+import { workspaceManager } from './workspace-manager'
 import { codexAccountsManager } from './codex-accounts'
 import { usageManager } from './usage-manager'
 import { codexUsageManager } from './codex-usage'
@@ -486,7 +487,10 @@ async function main(): Promise<void> {
     preference: (key) => preferencesManager.get(key as keyof Preferences),
     launchModel: rememberedSpawnModel,
     // An account on Pi or OpenCode names a stored connection (PRDCT-4496).
-    providerConnections: providerConnectionsManager
+    providerConnections: providerConnectionsManager,
+    // The Claude account a workspace names for its sessions (PRDCT-6183).
+    workspaceClaudeAccount: (id) => workspaceManager.claudeAccountOf(id),
+    workspaceName: (id) => workspaceManager.nameOf(id)
   })
   // Lane C of the harness wave (PRDCT-4496): the stored connections reach the spawn
   wireProviderConnections(providerConnectionsManager)

@@ -628,6 +628,9 @@ const servedShell: ServedShell<NonNullable<BrowserWindowLike>> = {
           return { ...connection, ...poolAccountOf(connection) }
         }),
   useRecommendedAccount: () => getPreference('useRecommendedAccount') === true,
+  // The Claude account a workspace names for its sessions (PRDCT-6183).
+  workspaceClaudeAccount: (workspaceId) => workspaceManager.claudeAccountOf(workspaceId),
+  workspaceName: (workspaceId) => workspaceManager.nameOf(workspaceId),
   selectedAccountId: (provider) => {
     const raw = getPreference(
       provider === 'codex' ? 'selectedCodexAccountId' : 'selectedClaudeProfileId'
@@ -1203,7 +1206,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
           .max(128)
           .optional()
           .describe(
-            `The connection (a subscription or a key) the new tab runs on: its id or exact name as Settings → Connections lists it ("default" is the machine login), or "any" for whichever connection of the pool has headroom, judged on the model the tab will run. Harnesses with a connection pool only (${OPEN_POOLED_HARNESS_NAMES}). Omit to follow Settings → Connections: the selected connection, or the recommended one when enabled, moved along the pool when exhausted. On Pi and OpenCode, a stored provider connection by its label or its id, or "any" for the first one with a key; omitted, they run on the login inside the harness. Unknown names error with the list; clave_launch_options lists them with their headroom.`
+            `The connection (a subscription or a key) the new tab runs on: its id or exact name as Settings → Connections lists it ("default" is the machine login), or "any" for whichever connection of the pool has headroom, judged on the model the tab will run. In a workspace that names a Claude account, "any" gets that account: it is not a pick. An account named explicitly (a label or an id) still wins, whoever names it. Harnesses with a connection pool only (${OPEN_POOLED_HARNESS_NAMES}). Omit to follow Settings → Connections: the selected connection, or the recommended one when enabled, moved along the pool when exhausted. On Pi and OpenCode, a stored provider connection by its label or its id, or "any" for the first one with a key; omitted, they run on the login inside the harness. Unknown names error with the list; clave_launch_options lists them with their headroom.`
           ),
         permissionMode: z
           .enum([...SPAWN_PERMISSION_MODES, 'accept-edits'])
@@ -1551,7 +1554,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
   server.registerTool(
     'clave_switch_account',
     {
-      description: `Switch a tab to another connection (a subscription or a key) when the one it runs on is about to hit its limit, or when the user asks to move it: the same tab, its agent restarted on the other connection with the conversation resumed. Tabs on a harness with a connection pool only (${POOLED_HARNESS_NAMES}). "mine" moves your own tab (your process restarts; finish what you are writing first). The connection is an id, an exact name from Settings → Connections, or "any" for whichever connection of the pool has headroom. Per the mode set in Settings the switch is made at once or proposed to the user first; the answer says which.`,
+      description: `Switch a tab to another connection (a subscription or a key) when the one it runs on is about to hit its limit, or when the user asks to move it: the same tab, its agent restarted on the other connection with the conversation resumed. Tabs on a harness with a connection pool only (${POOLED_HARNESS_NAMES}). "mine" moves your own tab (your process restarts; finish what you are writing first). The connection is an id, an exact name from Settings → Connections, or "any" for whichever connection of the pool has headroom. In a workspace that names a Claude account, "any" gets that account: it is not a pick. An account named explicitly (a label or an id) still wins, whoever names it. Per the mode set in Settings the switch is made at once or proposed to the user first; the answer says which.`,
       inputSchema: {
         sessionId: z.string().describe('Id of the session to move, or "mine" for the calling tab'),
         account: z
@@ -1559,7 +1562,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
           .min(1)
           .max(128)
           .describe(
-            'Connection id, exact name, or "any" for the pool\'s next connection with headroom'
+            'Connection id, exact name, or "any" for the pool\'s next connection with headroom (in a workspace that names a Claude account, "any" gets that account: it is not a pick)'
           )
       }
     },

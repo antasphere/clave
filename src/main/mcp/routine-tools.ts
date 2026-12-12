@@ -538,7 +538,9 @@ const launchArgs = {
     .string()
     .max(128)
     .optional()
-    .describe('An account id or label, or "any" for the pool; the workspace default otherwise'),
+    .describe(
+      'An account id or label, or "any" for the pool; the workspace default otherwise. In a workspace that names a Claude account, "any" gets that account: it is not a pick. An account named explicitly (a label or an id) still wins, whoever names it.'
+    ),
   effort: z.string().max(32).optional().describe("Claude's reasoning effort"),
   dangerous: z
     .boolean()

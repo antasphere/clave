@@ -55,6 +55,8 @@ vi.mock('./switch-account', () => ({
   accountProviderOf: (s: { claudeMode?: boolean; codexMode?: boolean }) =>
     s.claudeMode ? 'claude' : s.codexMode ? 'codex' : null,
   resolveSessionAccountRef: switchAccount.resolveSessionAccountRef,
+  sessionAccountId: (s: { claudeProfileId?: string; codexAccountId?: string }, p: string) =>
+    (p === 'codex' ? s.codexAccountId : s.claudeProfileId) ?? 'default',
   switchSessionAccount: switchAccount.switchSessionAccount
 }))
 vi.mock('./session-accounts', () => ({
@@ -1434,16 +1436,45 @@ describe('the account of a window-road Pi or OpenCode open', () => {
 })
 
 describe('the account of a window-road open', () => {
+  // PRDCT-6183: the open's workspace goes to the pick, which takes the
+  // Claude account that workspace names when the open names none.
+  it("is asked in the open's workspace", async () => {
+    useWorkspaceStore.setState({
+      activeWorkspaceId: 'acme',
+      workspaces: [
+        { id: 'acme', name: 'Client A', rootDir: '/acme', profileFile: null, createdAt: 1 }
+      ]
+    })
+    try {
+      switchAccount.resolveAccountRef.mockClear()
+      await openSessionProgrammatically({ cwd: '/acme/repo', mode: 'claude', workspace: 'acme' })
+      expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
+        'claude',
+        undefined,
+        undefined,
+        'acme'
+      )
+    } finally {
+      useWorkspaceStore.setState({ workspaces: [], activeWorkspaceId: null })
+    }
+  })
   it('is judged for the model the tab will run (PRDCT-4253)', async () => {
     switchAccount.resolveAccountRef.mockClear()
     await openSessionProgrammatically({ cwd: '/repo', mode: 'claude', model: 'claude-fable-5-1' })
+    // The fourth is the open's workspace (PRDCT-6183): none here.
     expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
       'claude',
       undefined,
-      'claude-fable-5-1'
+      'claude-fable-5-1',
+      undefined
     )
     await openSessionProgrammatically({ cwd: '/repo', mode: 'claude', account: 'Work' })
-    expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith('claude', 'Work', undefined)
+    expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
+      'claude',
+      'Work',
+      undefined,
+      undefined
+    )
     await openSessionProgrammatically({ cwd: '/repo', mode: 'codex', model: 'gpt-5.3-codex-spark' })
     expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
       'codex',
@@ -1482,7 +1513,8 @@ describe('the account of a window-road open', () => {
     expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
       'claude',
       undefined,
-      'claude-fable-5-1'
+      'claude-fable-5-1',
+      undefined
     )
     expect(spawned().model).toBeUndefined()
     await openSessionProgrammatically({ cwd: '/repo', mode: 'codex', chat: true })
@@ -1497,7 +1529,8 @@ describe('the account of a window-road open', () => {
     expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
       'claude',
       undefined,
-      'claude-opus-5-5'
+      'claude-opus-5-5',
+      undefined
     )
     await openSessionProgrammatically({
       cwd: '/repo',
@@ -1505,7 +1538,12 @@ describe('the account of a window-road open', () => {
       chat: true,
       resumeSessionId: '11111111-1111-4111-8111-111111111111'
     })
-    expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith('claude', undefined, undefined)
+    expect(switchAccount.resolveAccountRef).toHaveBeenLastCalledWith(
+      'claude',
+      undefined,
+      undefined,
+      undefined
+    )
   })
 })
 
@@ -1586,6 +1624,151 @@ describe('an agent switches the account of a server tab', () => {
     expect(
       useSessionStore.getState().sessions.find((s) => s.id === SERVER_TAB)?.accountProposal
     ).toMatchObject({ rungs: [{ kind: 'account', accountId: 'srv-two', label: 'Play' }] })
+  })
+})
+
+/* PRDCT-6183, verifier F1 and F4: an agent's clave_switch_account on a tab of
+   a workspace of this Mac naming a Claude account: `any` is that account, so
+   a tab already on it stays and the answer says why; a label still moves it. */
+describe('an agent switches the account of a tab of a workspace naming one', () => {
+  const dispatch = async (
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; result?: unknown; error?: string }> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ ok: boolean; result?: unknown; error?: string }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: 'switch', command: 'switchAccount', payload })
+    try {
+      return await response
+    } finally {
+      unsubscribe()
+    }
+  }
+  beforeEach(() => {
+    switchAccount.resolveSessionAccountRef.mockReset()
+    switchAccount.switchSessionAccount.mockClear()
+    useWorkspaceStore.setState({
+      workspaces: [
+        {
+          id: 'acme',
+          name: 'Client A',
+          rootDir: '/acme',
+          profileFile: null,
+          createdAt: 1,
+          claudeAccount: 'Build login'
+        }
+      ]
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'tab-acme',
+          name: 'Agent',
+          sessionType: 'local',
+          claudeMode: true,
+          alive: true,
+          workspaceId: 'acme',
+          accountSwitchMode: 'automatic',
+          claudeProfileId: 'acc-build'
+        } as never
+      ]
+    })
+  })
+  afterEach(() => {
+    useWorkspaceStore.setState({ workspaces: [] })
+    useSessionStore.setState({ sessions: [] })
+    switchAccount.resolveSessionAccountRef.mockReset()
+    switchAccount.resolveSessionAccountRef.mockImplementation(() => ({
+      id: 'srv-two',
+      label: 'Play'
+    }))
+  })
+
+  it('"any" stays on the workspace\'s account, and says why', async () => {
+    switchAccount.resolveSessionAccountRef.mockReturnValue({
+      id: 'acc-build',
+      label: 'Build login'
+    })
+    const answer = await dispatch({ sessionId: 'tab-acme', account: 'any' })
+    expect(answer).toMatchObject({
+      ok: true,
+      result: {
+        sessionId: 'tab-acme',
+        account: { id: 'acc-build', label: 'Build login' },
+        resumed: false,
+        switched: false,
+        proposed: false,
+        reason:
+          'The workspace "Client A" names the Claude account "Build login": "any" stays on it. Name another account to move this tab.'
+      }
+    })
+    expect(switchAccount.switchSessionAccount).not.toHaveBeenCalled()
+  })
+
+  it('"any" on a server tab of a server workspace naming its account stays too', async () => {
+    const remote = resourceKey('workspace', 'srv', 'acme')
+    const tab = resourceKey('session', 'srv', 'tab-1')
+    useWorkspaceStore.setState({
+      serverWorkspaces: {
+        srv: [
+          {
+            id: remote,
+            name: 'Client A',
+            rootDir: '/acme',
+            profileFile: null,
+            createdAt: 1,
+            claudeAccount: 'Spare login'
+          }
+        ]
+      }
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: tab,
+          name: 'Agent',
+          sessionType: 'local',
+          claudeMode: true,
+          alive: true,
+          workspaceId: remote,
+          accountSwitchMode: 'automatic',
+          claudeProfileId: 'srv-spare'
+        } as never
+      ]
+    })
+    // The server's own account of that label, as resolveSessionAccountRef finds it.
+    switchAccount.resolveSessionAccountRef.mockReturnValue({
+      id: 'srv-spare',
+      label: 'Spare login'
+    })
+    try {
+      const answer = await dispatch({ sessionId: tab, account: 'any' })
+      expect(answer).toMatchObject({
+        ok: true,
+        result: {
+          account: { id: 'srv-spare' },
+          switched: false,
+          reason:
+            'The workspace "Client A" names the Claude account "Spare login": "any" stays on it. Name another account to move this tab.'
+        }
+      })
+      expect(switchAccount.switchSessionAccount).not.toHaveBeenCalled()
+    } finally {
+      useWorkspaceStore.setState({ serverWorkspaces: {} })
+    }
+  })
+
+  it('an explicit label still moves it', async () => {
+    switchAccount.resolveSessionAccountRef.mockReturnValue({ id: 'acc-2', label: 'Second' })
+    const answer = await dispatch({ sessionId: 'tab-acme', account: 'Second' })
+    expect(answer).toMatchObject({ ok: true, result: { switched: true, account: { id: 'acc-2' } } })
+    expect(switchAccount.switchSessionAccount).toHaveBeenCalledWith('tab-acme', 'acc-2')
   })
 })
 
@@ -2004,6 +2187,75 @@ describe('clave_launch_options on the window road lists the writing styles', () 
     expect(fleetWritingStyles).toHaveBeenCalledWith('srv')
     expect(launchInput.server.mock.calls[0][3]).toMatchObject({ writingStyles: null })
     expect(answer.result).toMatchObject({ styles: [], defaultStyle: null })
+  })
+})
+
+describe("clave_launch_options for a server reads the caller's workspace (PRDCT-6183)", () => {
+  const remote = resourceKey('workspace', 'srv', 'acme')
+  const askAs = async (payload: Record<string, unknown>): Promise<unknown> => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const response = new Promise<{ ok: boolean; result?: unknown }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: 'options', command: 'launchOptions', payload })
+    try {
+      return await response
+    } finally {
+      unsubscribe()
+    }
+  }
+  beforeEach(() => {
+    useFleetStore.setState({
+      connections: [{ id: 'srv', name: 'Studio box', url: 'http://srv', enabled: true }] as never,
+      statuses: { srv: { serverId: 'srv', state: 'connected' } } as never
+    })
+    launchInput.server.mockReset()
+    launchInput.server.mockImplementation((serverId: string, name: string) => ({
+      machine: { id: serverId, name },
+      harnesses: [],
+      presence: () => undefined,
+      profiles: () => [],
+      defaultProfileId: () => undefined,
+      openProfileId: () => undefined,
+      models: () => 'unavailable',
+      harnessSettings: {},
+      interactionMode: 'chat',
+      connections: () => [],
+      selectedConnectionId: () => undefined,
+      preferRecommended: false,
+      launchModel: () => undefined,
+      writingStyles: null,
+      now: 1
+    }))
+  })
+  afterEach(() => {
+    useFleetStore.setState({ connections: [], statuses: {} } as never)
+    useSessionStore.setState({ sessions: [] })
+    useWorkspaceStore.setState({ activeWorkspaceId: null })
+    launchInput.server.mockReset()
+  })
+  const workspaceArg = (): unknown => launchInput.server.mock.calls.at(-1)?.[4]
+
+  it("hands the calling tab's workspace to the server's input", async () => {
+    useSessionStore.setState({
+      sessions: [{ id: 'caller', name: 'Agent', workspaceId: remote } as never]
+    })
+    await askAs({ server: 'srv', callerSessionId: 'caller' })
+    expect(workspaceArg()).toBe(remote)
+  })
+
+  it("with no calling tab, the active workspace only when it is that server's", async () => {
+    useWorkspaceStore.setState({ activeWorkspaceId: remote })
+    await askAs({ server: 'srv' })
+    expect(workspaceArg()).toBe(remote)
+    useWorkspaceStore.setState({ activeWorkspaceId: 'acme' })
+    await askAs({ server: 'srv' })
+    expect(workspaceArg()).toBeUndefined()
   })
 })
 
