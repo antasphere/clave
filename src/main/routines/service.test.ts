@@ -1810,6 +1810,33 @@ describe('an add-on’s routines', () => {
     })
   })
 
+  it('declares a project routine once when two workspaces read the record, in the workspace holding its key (verifier M2)', async () => {
+    const file = workspace([])
+    writeFileSync(join(root, 'manifest.yaml'), 'project: acme\n')
+    const files = new WorkspaceFiles(memoryWorkspaceFilesStorage())
+    files.trustRoot(root)
+    files.addAddon(addonText(), '/home/acme/tasks.json')
+    const host = fakeHost()
+    const service = await build(file, host, memory(), {
+      files,
+      defaultTemplate: tpl(),
+      // The root workspace reads the record first, as auto-discovery does;
+      // the keyed one is registered after it.
+      workspaces: async () => [
+        { id: 'w-root', name: 'Root', rootDir: root, profileFile: file },
+        { id: 'ws', name: 'W', rootDir: root, profileFile: file, key: 'tasks.acme' }
+      ]
+    })
+    const brains = service
+      .list()
+      .routines.filter((v) => v.routine.key === 'addon:tasks/acme::Brain')
+      .map((v) => v.routine)
+    expect(brains).toHaveLength(1)
+    expect(brains[0]).toMatchObject({ workspaceId: 'ws', runsHere: true })
+    await service.runNow('addon:tasks/acme::Brain')
+    expect(host.starts[0]?.options?.workspaceId).toBe('ws')
+  })
+
   it('removing the add-on removes its routines', async () => {
     const { files, service } = await setup('tasks.acme')
     files.removeAddon('tasks')

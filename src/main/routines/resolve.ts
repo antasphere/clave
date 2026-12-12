@@ -362,9 +362,17 @@ export async function resolveRoutines(
     const key = addonRoutineKey(stored.id, slug, resolved.name)
     if (addonKeys.has(key)) return
     addonKeys.add(key)
+    // A routine placed on a workspace takes that workspace's context (its
+    // account, the workspace its tab opens in), never that of whichever
+    // workspace read the record first; when no workspace here holds the key
+    // it does not run here, and the reader's stays only to list it.
+    const placement = placementOf(resolved)
+    const holder =
+      placement.kind === 'workspace' ? workspaces.find((w) => w.key === placement.key) : undefined
     declarations.push(
       declare(resolved, {
         ...context,
+        ...(holder ? { workspace: holder } : {}),
         template,
         ...(identity ? { identity } : {}),
         workspaceKeys,
