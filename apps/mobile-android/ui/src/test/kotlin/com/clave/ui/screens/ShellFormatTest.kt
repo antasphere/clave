@@ -152,6 +152,27 @@ class ShellFormatTest {
     }
 
     @Test
+    fun theListNeverHoldsAGroupOrASessionTwice() {
+        val twice = listOf(
+            SessionSectionView("g1", "Parser", "blue", collapsed = false, rows = listOf(titled("s1", "One", SessionStatus.Idle), titled("s1", "One", SessionStatus.Idle))),
+            SessionSectionView(null, "Other sessions", null, collapsed = false, rows = listOf(titled("s2", "Two", SessionStatus.Idle))),
+            // The same group id again, with a session listed already and a new one.
+            SessionSectionView("g1", "Parser", "blue", collapsed = false, rows = listOf(titled("s2", "Two", SessionStatus.Idle), titled("s3", "Three", SessionStatus.Idle))),
+            SessionSectionView("g2", "Empty once deduplicated", null, collapsed = false, rows = listOf(titled("s3", "Three", SessionStatus.Idle))),
+        )
+        val clean = withoutDuplicates(twice)
+        assertEquals(listOf("g1", null), clean.map { it.groupId })
+        assertEquals(listOf(listOf("s1", "s3"), listOf("s2")), ids(clean))
+        // Every key the list draws with is used once.
+        val keys = clean.map(::sectionKeyOf) + clean.flatMap { s -> s.rows.map { "session:${it.session.id}" } }
+        assertEquals(keys.distinct(), keys)
+        // A group whose id spells the old key of the ungrouped section is still its own.
+        assertEquals("group:other", sectionKeyOf(SessionSectionView("other", "Other", null, false, emptyList())))
+        assertEquals("ungrouped", sectionKeyOf(SessionSectionView(null, "Other sessions", null, false, emptyList())))
+        assertEquals(sections, withoutDuplicates(sections))
+    }
+
+    @Test
     fun theSearchMatchesEveryWordOfTheTitleWhateverTheCase() {
         assertEquals(listOf(listOf("s1", "s2")), ids(visibleSections(sections, SessionFilter.All, "PARSER")))
         assertEquals(listOf(listOf("s2")), ids(visibleSections(sections, SessionFilter.All, " parser  review ")))

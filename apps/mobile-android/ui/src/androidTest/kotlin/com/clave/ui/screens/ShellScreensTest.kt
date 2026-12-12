@@ -226,6 +226,27 @@ class ShellScreensTest {
     }
 
     @Test
+    fun aListHandedTheSameGroupAndTheSameSessionTwiceStillDraws() {
+        // What a server listing an id twice, or two desktop windows carrying one group, would give:
+        // a lazy list refuses a key used twice, so each is drawn once.
+        val one = SessionRow(session("s1", "Fix the parser"), SessionStatus.Working)
+        val two = SessionRow(session("s2", "Notes"), SessionStatus.Idle)
+        sessions({
+            sessionsState(
+                listOf(
+                    SessionSectionView("g1", "Parser", "blue", collapsed = false, rows = listOf(one, one)),
+                    SessionSectionView("g1", "Parser", "blue", collapsed = false, rows = listOf(two)),
+                    SessionSectionView(null, "Other sessions", null, collapsed = false, rows = listOf(two, one)),
+                ),
+            )
+        })
+        rule.onNodeWithContentDescription("Parser, 2").assertIsDisplayed()
+        rule.onAllNodesWithText("Fix the parser").assertCountEquals(1)
+        rule.onAllNodesWithText("Notes").assertCountEquals(1)
+        rule.onAllNodesWithText("Other sessions", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
     fun aShortListHasNoSearchAndASearchWithNoMatchSaysSo() {
         val rows = (1..12).map { SessionRow(session("s$it", "Session $it"), SessionStatus.Idle) }
         var sections by mutableStateOf(listOf(SessionSectionView(null, "Other sessions", null, false, rows.take(11))))

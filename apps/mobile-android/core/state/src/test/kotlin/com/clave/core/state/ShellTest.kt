@@ -233,6 +233,42 @@ class ShellTest {
         assertNull(defaultChatProfile(emptyList(), p, null))
     }
 
+    @Test
+    fun aSessionTheServerListsTwiceIsOneRow() {
+        // In a group, and loose: the same id twice in the server's list.
+        val overview = SidebarOverview(listOf(SidebarWindowView("main", null, listOf("g1"), listOf(group("g1", "s1")))))
+        val sessions = listOf(session("s1"), session("s2", createdAt = 5), session("s2", createdAt = 5), session("s1"), session("s3"))
+        val sections = sessionSections(overview, sessions)
+        assertEquals(listOf("g1" to listOf("s1"), "other" to listOf("s2", "s3")), ids(sections))
+        val all = sections.flatMap { it.sessions.map { s -> s.id } }
+        assertEquals("no id twice", all.distinct(), all)
+        // Without an overview too, where every session is in the one last section.
+        assertEquals(listOf("other" to listOf("s2", "s1", "s3")), ids(sessionSections(null, sessions)))
+    }
+
+    @Test
+    fun aGroupIdTwoWindowsCarryIsOneSection() {
+        val overview = SidebarOverview(
+            listOf(
+                SidebarWindowView("main", null, listOf("g1", "g2"), listOf(group("g1", "s1"), group("g2", "s2"))),
+                // A second window carrying g1 again, with another member and one already placed.
+                SidebarWindowView("second", null, listOf("g1"), listOf(group("g1", "s3", "s1"))),
+            ),
+        )
+        val sections = sessionSections(overview, listOf(session("s1"), session("s2"), session("s3")))
+        assertEquals(listOf("g1" to listOf("s1", "s3"), "g2" to listOf("s2")), ids(sections))
+        val groups = sections.map { it.groupId }
+        assertEquals("no group id twice", groups.distinct(), groups)
+    }
+
+    @Test
+    fun homesListsHoldASessionListedTwiceOnce() {
+        val sessions = listOf(session("s1", createdAt = 9), session("s1", createdAt = 9), session("s2"))
+        assertEquals(listOf("s1", "s2"), recentSessions(sessions, emptyMap()).map { it.id })
+        val needs = needsYou(sessions, listOf(request("r1", "s1")), emptyMap(), waits = { true })
+        assertEquals(listOf("s1", "s2"), needs.sessions.map { it.session.id })
+    }
+
     // ── what needs the person ──
 
     private fun request(id: String, sessionId: String, createdAt: Long = 1) =

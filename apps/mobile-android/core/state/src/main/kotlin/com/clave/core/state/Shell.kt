@@ -52,6 +52,10 @@ private fun inWorkspace(session: Session, workspaceId: String?, stamps: Map<Stri
  * under [OTHER_SESSIONS]: first the loose ones in the sidebar's order, then the rest newest
  * first.
  *
+ * No id is ever listed twice, whatever the server sent: a session the list holds twice is
+ * one session (the first), and a group id two windows both carry is one section, at the
+ * first one's place, holding the members of both. The screens key their rows on these ids.
+ *
  * With a [workspaceId], a group stamped for another workspace (its own stamp, else its
  * window's) is left out, and so is a session of another workspace; a group with no session
  * left to show is not shown. Without an overview (an older Mac) every session is in the one
@@ -64,7 +68,7 @@ public fun sessionSections(
     stamps: Map<String, String?> = emptyMap(),
     roots: List<WorkspaceRoot> = emptyList(),
 ): List<SessionSection> {
-    val visible = sessions.filter { inWorkspace(it, workspaceId, stamps, roots) }
+    val visible = sessions.distinctBy { it.id }.filter { inWorkspace(it, workspaceId, stamps, roots) }
     val byId = visible.associateBy { it.id }
     val placed = HashSet<String>()
     val looseOrder = mutableListOf<String>()
@@ -85,7 +89,12 @@ public fun sessionSections(
             if (workspaceId != null && home != null && home != workspaceId) continue
             val members = group.sessionIds.mapNotNull { sid -> byId[sid]?.takeIf { placed.add(sid) } }
             if (members.isEmpty()) continue
-            sections += SessionSection(group.id, group.name, group.color, group.collapsed, members)
+            val at = sections.indexOfFirst { it.groupId == group.id }
+            if (at >= 0) {
+                sections[at] = sections[at].copy(sessions = sections[at].sessions + members)
+            } else {
+                sections += SessionSection(group.id, group.name, group.color, group.collapsed, members)
+            }
         }
     }
     val rest = looseOrder.mapNotNull { id -> byId[id]?.takeIf { placed.add(id) } } +
@@ -103,10 +112,11 @@ public fun groupNameOf(overview: SidebarOverview?, sessionId: String): String? =
 /**
  * The sessions most recently active, across workspaces: by the last activity the phone heard
  * of ([activity], session id → epoch ms, from the push events' times), else by creation;
- * newest first, at most [limit].
+ * newest first, at most [limit]. A session the list holds twice is listed once.
  */
 public fun recentSessions(sessions: List<Session>, activity: Map<String, Long>, limit: Int = 8): List<Session> =
     sessions
+        .distinctBy { it.id }
         .sortedWith(compareByDescending<Session> { lastActiveOf(it, activity) }.thenBy { it.id })
         .take(limit)
 
@@ -126,7 +136,8 @@ public data class NeedsYou(val sessions: List<NeedingSession>, val unlisted: Lis
  * Every session of the machine the person is needed in, whatever its age and its workspace:
  * one a request is pending for, and one whose own state says so ([waits]: waiting, or stopped
  * on an error). The one heard of last comes first. A request whose session is not in
- * [sessions] is kept apart ([NeedsYou.unlisted]), so nothing pending is ever left unsaid.
+ * [sessions] is kept apart ([NeedsYou.unlisted]), so nothing pending is ever left unsaid. A
+ * session the list holds twice is listed once.
  */
 public fun needsYou(
     sessions: List<Session>,
@@ -136,6 +147,7 @@ public fun needsYou(
 ): NeedsYou {
     val asked = pending.groupBy { it.sessionId }
     val needing = sessions
+        .distinctBy { it.id }
         .filter { it.id in asked || waits(it) }
         .map { NeedingSession(it, asked[it.id].orEmpty().sortedBy { r -> r.createdAt }, lastActiveOf(it, activity)) }
         .sortedWith(compareByDescending<NeedingSession> { it.lastActive }.thenBy { it.session.id })

@@ -143,6 +143,26 @@ internal fun passes(row: SessionRow, filter: SessionFilter): Boolean = when (fil
 }
 
 /**
+ * The sections with no id twice: a section whose group id an earlier one carries is merged
+ * into it, and a session listed already is dropped, so the list's keys (one per group, one
+ * per session) are each used once whatever the caller handed in. The mapping already
+ * answers such sections; the list must not crash the day it does not.
+ */
+internal fun withoutDuplicates(sections: List<SessionSectionView>): List<SessionSectionView> {
+    val listed = HashSet<String>()
+    val merged = LinkedHashMap<String?, SessionSectionView>()
+    for (section in sections) {
+        val rows = section.rows.filter { listed.add(it.session.id) }
+        val held = merged[section.groupId]
+        merged[section.groupId] = held?.copy(rows = held.rows + rows) ?: section.copy(rows = rows)
+    }
+    return merged.values.filter { it.rows.isNotEmpty() }
+}
+
+/** The list's key of a section's header: a group by its id, the sessions in none by a key no group id can spell. */
+internal fun sectionKeyOf(section: SessionSectionView): String = section.groupId?.let { "group:$it" } ?: "ungrouped"
+
+/**
  * The sections as [filter] and the search [query] leave them: a row stays when it passes the
  * filter and its title holds every word of the query, whatever the case; a section with no
  * row left is not shown. While either narrows the list, a folded group is opened, so what
@@ -230,7 +250,7 @@ fun SessionsScreen(
             )
         },
     ) { padding ->
-        val all = state.sections.orEmpty()
+        val all = withoutDuplicates(state.sections.orEmpty())
         val rows = all.flatMap { it.rows }
         val sections = visibleSections(all, filter, query)
         PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
@@ -312,12 +332,12 @@ fun SessionsScreen(
                 }
                 when {
                     sections.isNotEmpty() -> sections.forEach { section ->
-                        val sectionKey = section.groupId ?: "other"
-                        stickyHeader(key = "group:$sectionKey") {
+                        val sectionKey = sectionKeyOf(section)
+                        stickyHeader(key = sectionKey) {
                             GroupHeader(section, onToggle = { g -> onToggleGroup(g, !section.collapsed) })
                         }
                         if (!section.collapsed) {
-                            items(section.rows, key = { "$sectionKey:${it.session.id}" }) { row ->
+                            items(section.rows, key = { "session:${it.session.id}" }) { row ->
                                 SessionListRow(row, state.workspaceName, state.now, onOpen, onMacOnly)
                             }
                         }
