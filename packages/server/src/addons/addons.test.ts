@@ -340,7 +340,7 @@ describe('a group’s own pages in the file', () => {
     // The build is kept as written for the file; the registry substitutes it.
     expect(group.pages?.[1]?.build).toBe('make {{page_dir}}')
     const key = group.pages?.[1]?.key as string
-    expect(plain.pages.get(key)?.build).toBe(`make ${join(root, 'pages', ...key.split('/'))}`)
+    expect(plain.pages.get(key)?.build).toBe(`make '${join(root, 'pages', ...key.split('/'))}'`)
     plain.write(file, {
       ...group,
       pages: [

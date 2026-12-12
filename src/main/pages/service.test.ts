@@ -402,7 +402,7 @@ describe('a build through the real shell', () => {
         title: 'Board',
         icon: 'bolt',
         color: 'purple',
-        build: 'printf "<p>{{slug}}</p>" > {{page_dir}}/index.html'
+        build: "printf '<p>%s</p>' {{slug}} > {{page_dir}}/index.html"
       }
     ],
     routines: [],
@@ -439,7 +439,7 @@ describe('a build through the real shell', () => {
         await files.read(file)
         const key = 'tasks/acme/board'
         expect(files.pages.get(key)?.build).toBe(
-          `printf "<p>'acme'</p>" > '${files.pages.dirOf(key)}'/index.html`
+          `printf '<p>%s</p>' 'acme' > '${files.pages.dirOf(key)}'/index.html`
         )
         const service = createPageService({
           registry: files.pages,
