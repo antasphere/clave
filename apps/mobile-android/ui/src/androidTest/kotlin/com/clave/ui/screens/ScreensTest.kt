@@ -563,7 +563,7 @@ class ScreensTest {
             ),
         )
         chat({ chatState(blocks) }, events)
-        rule.onNodeWithText("Read  File read", substring = true).performClick()
+        rule.onNodeWithText("Read").performClick()
         rule.onNodeWithText("Allow").performClick()
         rule.runOnIdle {
             assertEquals(listOf("tools-t1"), events.toggled)

@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -30,8 +33,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -39,13 +44,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.clave.core.chat.Block
 import com.clave.core.chat.Entry
 import com.clave.core.chat.GroupStatus
@@ -56,7 +64,6 @@ import com.clave.core.chat.decisionWord
 import com.clave.core.chat.describeApproval
 import com.clave.core.chat.describeToolHead
 import com.clave.core.chat.failureCount
-import com.clave.core.chat.groupHint
 import com.clave.core.chat.groupStatus
 import com.clave.core.chat.isQuestion
 import com.clave.core.chat.markerOf
@@ -66,16 +73,16 @@ import com.clave.core.chat.formAnswerText
 import com.clave.core.chat.refused
 import com.clave.core.chat.relativeTime
 import com.clave.core.chat.toolGroupSummary
-import com.clave.core.chat.toolHint
 import com.clave.core.chat.toolLine
 import com.clave.core.chat.toolPanel
+import com.clave.core.chat.toolRowHint
 import com.clave.core.contract.Attachment
 import com.clave.core.contract.FormAnswer
 import com.clave.core.contract.FileAttachment
 import com.clave.core.contract.GroupAttachment
 import com.clave.core.contract.SessionAttachment
+import com.clave.ui.chat.AnswerFoot
 import com.clave.ui.chat.ApprovalCard
-import com.clave.ui.chat.AssistantProse
 import com.clave.ui.chat.ChatControlsView
 import com.clave.ui.chat.ChatHeader
 import com.clave.ui.chat.ChoiceSheet
@@ -83,6 +90,8 @@ import com.clave.ui.chat.Composer
 import com.clave.ui.chat.ComposerStatusRow
 import com.clave.ui.chat.ControlSheet
 import com.clave.ui.chat.FormCard
+import com.clave.ui.chat.FormDraft
+import com.clave.ui.chat.OptionButton
 import com.clave.ui.chat.PermissionPrompt
 import com.clave.ui.chat.SlashCommandView
 import com.clave.ui.chat.SlashMenu
@@ -95,12 +104,20 @@ import com.clave.ui.chat.ToolStatus
 import com.clave.ui.chat.UserTurn
 import com.clave.ui.chat.WorkCardView
 import com.clave.ui.chat.WorkCards
+import com.clave.ui.chat.WorkingRow
+import com.clave.ui.chat.WritingDot
+import com.clave.ui.components.ButtonKind
+import com.clave.ui.components.ClaveButton
+import com.clave.ui.components.ClaveIconButton
 import com.clave.ui.components.EmptyState
 import com.clave.ui.components.ListRow
 import com.clave.ui.components.Notice
 import com.clave.ui.components.NoticeAction
 import com.clave.ui.components.NoticeKind
 import com.clave.ui.components.ScreenScaffold
+import com.clave.ui.markdown.MarkdownBlock
+import com.clave.ui.markdown.MdBlock
+import com.clave.ui.markdown.parseMarkdown
 import com.clave.ui.theme.Clave
 import com.clave.ui.theme.ClaveIcon
 import com.clave.ui.theme.ClaveTypography
@@ -111,7 +128,8 @@ import com.clave.ui.theme.SessionStatus
 
 /**
  * What the composer holds: the draft, its attachments by label, whether a send is in
- * flight, and the last delivery's mark ("Delivered to the desktop").
+ * flight, the last delivery's mark ("Delivered to the desktop"), and how many picked files
+ * are still being read and uploaded.
  */
 @Immutable
 data class ChatComposerState(
@@ -119,7 +137,23 @@ data class ChatComposerState(
     val attachments: List<String>,
     val sending: Boolean,
     val deliveryMark: String?,
+    val uploading: Int = 0,
 )
+
+/**
+ * The message this phone just sent, as the transcript draws it at once: dimmed, at the end,
+ * until the conversation says it itself. It is the phone's copy of the message, never a second
+ * send of it.
+ */
+@Immutable
+data class PendingTurnView(val text: String, val attachments: List<String> = emptyList())
+
+/**
+ * A sentence about the last send or the last attachment, said directly above the composer
+ * where the thumb just was. [retry]: it is a failed send's, and the draft can go again.
+ */
+@Immutable
+data class ComposerNoticeView(val text: String, val retry: Boolean = false)
 
 /** A message whose delivery the phone could not confirm: the person decides, never the app. */
 @Immutable
@@ -164,6 +198,22 @@ data class ChatScreenState(
     val answering: Set<String> = emptySet(),
     /** The composer chips' pictures, in their order (a content URI); null draws the file glyph. */
     val attachmentThumbnails: List<String?> = emptyList(),
+    /**
+     * Each block's key, in the order of [blocks] (the core's `transcriptOf`): the key stays the
+     * block's own when a block arrives at the end or a page of the past is put in front. Without
+     * them (a fixed transcript) a block is keyed by its place counted from the oldest.
+     */
+    val blockKeys: List<String> = emptyList(),
+    /** The message just sent from here that the conversation has not said yet. */
+    val pendingTurn: PendingTurnView? = null,
+    /** Since when the agent has been on its turn (epoch ms), for the "Working…" row; null draws no time. */
+    val workingSince: Long? = null,
+    /** The last send's or attachment's sentence, above the composer. */
+    val notice: ComposerNoticeView? = null,
+    /** What the person has filled in on each open form, by request id. */
+    val forms: Map<String, FormDraft> = emptyMap(),
+    /** The workspace the session ran in, by name: an ended session offers a new chat there. */
+    val workspaceName: String? = null,
 )
 
 /**
@@ -182,6 +232,14 @@ data class ChatActions(
     val onStopTask: (String) -> Unit = {},
     /** A question's answers as the form gives them, a multi-select as a list; null sends one line each through onAnswer. */
     val onAnswerForm: ((requestId: String, optionId: String, answers: Map<String, FormAnswer>) -> Unit)? = null,
+    /** The person filled in or moved on a form: the host keeps it per request. Null leaves it to the card. */
+    val onFormChange: ((requestId: String, draft: FormDraft) -> Unit)? = null,
+    /** The sentence above the composer was read. */
+    val onDismissNotice: () -> Unit = {},
+    /** The machine does not answer: try it again now. Null offers no retry. */
+    val onRetryConnection: (() -> Unit)? = null,
+    /** The session has ended: start another in its workspace. Null offers none. */
+    val onNewChat: (() -> Unit)? = null,
 )
 
 /** An attachment as a chip says it: its marker ("[Image #1]") or its kind, then its name. */
@@ -222,8 +280,13 @@ internal fun approvalAnswered(entry: Entry.Permission): String? {
  * One conversation, in the desktop chat view's shapes: the transcript newest at the bottom,
  * paged backwards as the reader scrolls up to the oldest message; the composer, the requests
  * dock and the delivery notices pinned above the keyboard. The machine's reachability is a
- * notice of its own, never folded into the session's state. A message whose delivery is
- * unknown is never sent again on its own: the reader picks "Send again" or "Discard".
+ * line of its own, never folded into the session's state: quiet while the phone connects, a
+ * notice with a retry when the machine does not answer. A message whose delivery is unknown is
+ * never sent again on its own: the reader picks "Send again" or "Discard".
+ *
+ * A send puts the keyboard away on purpose, so the answer has the screen, and brings the
+ * transcript to its end, where the message appears at once (dimmed until the conversation
+ * says it) and the agent's work is said until its first word.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -249,6 +312,18 @@ fun ChatScreen(
 ) {
     var attaching by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<ControlSheet?>(null) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Counts the reader's own sends: each one brings the transcript to its end.
+    var sends by remember { mutableIntStateOf(0) }
+    // Counts the taps on the dock that ask for the question's card.
+    var reveals by remember { mutableIntStateOf(0) }
+    val leaveForTheAnswer = {
+        focus.clearFocus()
+        keyboard?.hide()
+        sends++
+    }
+    val openQuestion = state.blocks.any { it.isOpenQuestion(state.answeredHere) }
     ScreenScaffold(
         modifier = modifier,
         header = {
@@ -258,6 +333,7 @@ fun ChatScreen(
                 provider = state.provider,
                 onBack = onBack,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                status = state.status,
                 actions = { RequestsAction(state.pendingRequests, onRequests) },
             )
         },
@@ -267,22 +343,62 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(Metrics.space(2)),
             ) {
                 val unknown = state.unknownSend
-                if (unknown != null) UnknownSendCard(unknown, onResend, onDiscard)
+                if (unknown != null) {
+                    UnknownSendCard(
+                        unknown,
+                        onResend = {
+                            leaveForTheAnswer()
+                            onResend()
+                        },
+                        onDiscard = onDiscard,
+                    )
+                }
                 if (state.ended) {
-                    Notice("This session has ended" + (state.exitCode?.let { " (exit $it)" } ?: ""))
+                    val newChat = actions.onNewChat
+                    Notice(
+                        "This session has ended" + (state.exitCode?.let { " (exit $it)" } ?: ""),
+                        action = if (newChat != null && state.workspaceName != null) {
+                            NoticeAction("New chat in ${state.workspaceName}", newChat)
+                        } else {
+                            null
+                        },
+                    )
                 }
                 val prompt = state.prompt
                 if (prompt != null && !state.ended) {
                     PermissionPrompt(prompt, onAnswer = { requestId, optionId -> onAnswer(requestId, optionId, emptyMap()) })
                 } else {
-                    PromptDock(state.pendingRequests, state.pendingLabel ?: "Waiting for your answer", onRequests)
+                    // A question's card is in the transcript: the bar brings it. Anything else
+                    // this chat does not draw (a secret) is answered on the Requests screen.
+                    PromptDock(
+                        state.pendingRequests,
+                        state.pendingLabel ?: "Waiting for your answer",
+                        onOpen = { if (openQuestion) reveals++ else onRequests() },
+                    )
                 }
                 if (!state.ended) WorkCards(state.work, onStop = actions.onStopTask)
                 if (!state.ended) SlashMenu(state.slashCommands, onPick = { onTextChange(it.insert) })
-                Composer(
+                val notice = state.notice
+                if (notice != null) {
+                    ComposerNotice(
+                        notice,
+                        onRetry = {
+                            leaveForTheAnswer()
+                            onSend()
+                        },
+                        onDismiss = actions.onDismissNotice,
+                    )
+                }
+                // An ended session takes no message: its composer goes, unless it still holds
+                // words or files the person may want to read back.
+                val kept = state.composer.text.isNotEmpty() || state.composer.attachments.isNotEmpty()
+                if (!state.ended || kept) Composer(
                     text = state.composer.text,
                     onTextChange = onTextChange,
-                    onSend = onSend,
+                    onSend = {
+                        leaveForTheAnswer()
+                        onSend()
+                    },
                     onStop = onStop,
                     onAttach = { attaching = true },
                     working = state.working,
@@ -291,17 +407,18 @@ fun ChatScreen(
                     thumbnails = state.attachmentThumbnails,
                     onRemoveAttachment = onRemoveAttachment,
                     deliveryMark = state.composer.deliveryMark,
-                    placeholder = if (state.ended) "This session has ended" else "Write a message…",
+                    placeholder = "Write a message…",
                     enabled = !state.ended,
                     sendBlocked = state.unknownSend != null,
+                    uploading = state.composer.uploading,
                 )
                 val refusal = state.controls.refusal
                 if (refusal != null) {
                     Notice(refusal, kind = NoticeKind.Warning, action = NoticeAction("Dismiss", actions.onDismissRefusal))
                 }
-                ComposerStatusRow(
+                if (!state.ended) ComposerStatusRow(
                     controls = state.controls,
-                    enabled = !state.ended,
+                    enabled = true,
                     onOpen = {
                         actions.onOpenControls()
                         sheet = it
@@ -312,12 +429,16 @@ fun ChatScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             val notices = Modifier.padding(horizontal = Metrics.gutter).padding(top = Metrics.space(2))
+            val machine = state.machineName ?: "The machine"
             when (state.reachability) {
                 Reachability.Reachable -> Unit
-                Reachability.Connecting, Reachability.Unreachable -> Notice(
-                    "${state.reachability.label}: the machine is not answering right now.",
+                // Connecting is the ordinary first moment of every chat: said quietly, in a line.
+                Reachability.Connecting -> Connecting(state.machineName, notices)
+                Reachability.Unreachable -> Notice(
+                    "Not reachable: $machine is not answering.",
                     kind = NoticeKind.Warning,
                     modifier = notices,
+                    action = actions.onRetryConnection?.let { NoticeAction("Retry", it) },
                 )
                 Reachability.Refused -> Notice(
                     "Token refused: pair this phone with this machine again.",
@@ -327,14 +448,22 @@ fun ChatScreen(
             }
             if (state.error != null) Notice(state.error, kind = NoticeKind.Destructive, modifier = notices)
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                // A message on its way is a transcript already, whatever the first page says.
+                val nothing = state.blocks.isEmpty() && state.pendingTurn == null && !state.working
                 when {
-                    state.blocks.isEmpty() && !state.loaded -> Loading()
-                    state.blocks.isEmpty() -> EmptyState(
+                    nothing && !state.loaded -> Loading()
+                    nothing -> EmptyState(
                         ClaveIcon.ChatBubbleLeftRight,
                         "Start a conversation",
                         text = "Ask a question or describe what you want to build.",
                     )
-                    else -> Transcript(state, onLoadOlder, onAnswer, onToggle, onLink, actions.onAnswerForm)
+                    else -> Transcript(
+                        state, onLoadOlder, onAnswer, onToggle, onLink, actions,
+                        sends = sends,
+                        reveals = reveals,
+                        // The bar above the composer already points at the question.
+                        pointAtQuestion = state.prompt != null || state.pendingRequests <= 0,
+                    )
                 }
             }
         }
@@ -362,9 +491,97 @@ fun ChatScreen(
     }
 }
 
+/** Whether a block is a question the person can still answer here. */
+private fun Block.isOpenQuestion(answeredHere: Set<String>): Boolean =
+    this is Entry.Permission && isQuestion(request) && approvalAnswered(this) == null && request.id !in answeredHere
+
+/** How close to the end still counts as being there: the desktop's 80 px, in dp. */
+private val FOLLOW_WITHIN = 80.dp
+
+/**
+ * One row of the list. A block is one row, except an answer: each of its Markdown blocks is a
+ * row of its own, so the list holds on to the paragraph being read while the answer grows
+ * under it, and a long answer composes only what is on screen.
+ */
+private sealed interface TranscriptRow {
+    val key: String
+
+    data class Whole(override val key: String, val block: Block) : TranscriptRow
+    data class Prose(override val key: String, val block: MdBlock) : TranscriptRow
+
+    /** Under an answer: the dot while it is being written, else its copy button and stamp. */
+    data class Foot(override val key: String, val answer: Entry.Assistant) : TranscriptRow
+    data class Pending(val turn: PendingTurnView) : TranscriptRow {
+        override val key: String get() = "pending-turn"
+    }
+    data class Working(val since: Long?) : TranscriptRow {
+        override val key: String get() = "working"
+    }
+}
+
+/**
+ * The parsed Markdown of each answer on screen, by the answer itself: an answer that did not
+ * change is the same entry, so only the one being written is parsed again when a delta lands.
+ */
+private class ProseCache {
+    private var parsed = java.util.IdentityHashMap<Entry.Assistant, List<MdBlock>>()
+
+    /** The blocks of every answer in [blocks]; what is no longer in the transcript is let go. */
+    fun read(blocks: List<Block>): (Entry.Assistant) -> List<MdBlock> {
+        val next = java.util.IdentityHashMap<Entry.Assistant, List<MdBlock>>()
+        for (block in blocks) if (block is Entry.Assistant) next[block] = parsed[block] ?: parseMarkdown(block.text)
+        parsed = next
+        return { next[it].orEmpty() }
+    }
+}
+
+/**
+ * The rows of a transcript, oldest first. An exchange is the person's message and everything
+ * said until their next one: its last answer carries the one copy button and stamp, and only
+ * once the exchange is over ([turnOpen] false, or a later message exists), so nothing appears
+ * and goes under an answer while the agent is still at it.
+ */
+private fun transcriptRows(
+    blocks: List<Block>,
+    keys: List<String>,
+    prose: (Entry.Assistant) -> List<MdBlock>,
+    turnOpen: Boolean,
+): List<TranscriptRow> {
+    // Walking back from the end: the first answer met in each exchange is its last.
+    val closing = HashSet<Int>()
+    var answered = false
+    var latest = true
+    for (index in blocks.indices.reversed()) {
+        val block = blocks[index]
+        if (block is Entry.User || block is Block.DeliveryGroup) {
+            answered = false
+            latest = false
+        } else if (block is Entry.Assistant && !answered) {
+            answered = true
+            if (block.final && !(latest && turnOpen)) closing += index
+        }
+    }
+    val rows = ArrayList<TranscriptRow>(blocks.size)
+    blocks.forEachIndexed { index, block ->
+        val key = keys[index]
+        if (block !is Entry.Assistant) {
+            rows += TranscriptRow.Whole(key, block)
+            return@forEachIndexed
+        }
+        prose(block).forEachIndexed { i, md -> rows += TranscriptRow.Prose("$key#$i", md) }
+        if (!block.final || index in closing) rows += TranscriptRow.Foot("$key#foot", block)
+    }
+    return rows
+}
+
 /**
  * The transcript, upside down so the newest sits at the bottom and the keyboard pushes it
  * up. Reaching the oldest block asks for the page before it, once per arrival there.
+ *
+ * It follows the conversation for a reader who is at its end (within [FOLLOW_WITHIN] of it),
+ * and always after their own send ([sends]); a reader who scrolled up stays where they are and
+ * is offered the way back. The list alone does neither: it holds on to the row it shows, so a
+ * row added at the end lands below the screen.
  */
 @Composable
 private fun Transcript(
@@ -373,17 +590,51 @@ private fun Transcript(
     onAnswer: (requestId: String, optionId: String, answers: Map<String, String>) -> Unit,
     onToggle: (blockKey: String) -> Unit,
     onLink: (String) -> Unit,
-    onAnswerForm: ((String, String, Map<String, FormAnswer>) -> Unit)? = null,
+    actions: ChatActions,
+    sends: Int,
+    reveals: Int,
+    pointAtQuestion: Boolean,
 ) {
     val blocks = state.blocks
-    val newestFirst = blocks.asReversed()
+    val keys = remember(blocks, state.blockKeys) {
+        if (state.blockKeys.size == blocks.size) state.blockKeys else blocks.mapIndexed { index, block -> blockKey(block) { index } }
+    }
+    val cache = remember { ProseCache() }
+    val turnOpen = state.working || state.prompt != null
+    val rows = remember(blocks, keys, turnOpen) { transcriptRows(blocks, keys, cache.read(blocks), turnOpen) }
+    // The agent's work is said while it writes nothing: an answer being written breathes by itself.
+    val silent = state.working && !(blocks.lastOrNull().let { it is Entry.Assistant && !it.final })
+    val newestFirst = remember(rows, state.pendingTurn, silent, state.workingSince) {
+        buildList {
+            if (silent) add(TranscriptRow.Working(state.workingSince))
+            state.pendingTurn?.let { add(TranscriptRow.Pending(it)) }
+            addAll(rows.asReversed())
+        }
+    }
     val list = rememberLazyListState()
+    val followWithin = with(LocalDensity.current) { FOLLOW_WITHIN.roundToPx() }
+
+    // Before the list lays the new rows out: a reader at the end is taken to the new end.
+    val newest = newestFirst.firstOrNull()?.key
+    val shown = remember { arrayOfNulls<String>(1) }
+    SideEffect {
+        if (shown[0] != newest) {
+            val atEnd = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= followWithin
+            if (shown[0] != null && atEnd) list.requestScrollToItem(0)
+            shown[0] = newest
+        }
+    }
+    LaunchedEffect(sends) { if (sends > 0) list.scrollToItem(0) }
+
     val loadOlder by rememberUpdatedState(onLoadOlder)
+    val count by rememberUpdatedState(newestFirst.size + if (state.loadingOlder) 1 else 0)
     val atOldest by remember(list) {
         derivedStateOf {
             val info = list.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            info.totalItemsCount > 0 && last >= info.totalItemsCount - 1
+            // While the counts differ the list has not laid these rows out yet, and its last
+            // row is the one before the change: a page just put in front is not "the oldest".
+            info.totalItemsCount == count && count > 0 && last >= count - 1
         }
     }
     LaunchedEffect(atOldest, state.hasOlder, state.loadingOlder) {
@@ -391,9 +642,7 @@ private fun Transcript(
     }
     val scope = rememberCoroutineScope()
     // The newest question still open, by its place in the upside-down list.
-    val question = newestFirst.indexOfFirst {
-        it is Entry.Permission && isQuestion(it.request) && approvalAnswered(it) == null && it.request.id !in state.answeredHere
-    }
+    val question = newestFirst.indexOfFirst { it is TranscriptRow.Whole && it.block.isOpenQuestion(state.answeredHere) }
     // Null while the question is on screen (or none waits); else whether it sits above what
     // is read. Derived, so a layout pass that changes nothing recomposes nothing.
     val questionAbove by remember(list, question) {
@@ -403,7 +652,11 @@ private fun Transcript(
             else question > visible.last().index
         }
     }
-    val awayFromLatest by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    LaunchedEffect(reveals) { if (reveals > 0 && question >= 0) list.animateScrollToItem(question) }
+    // By how far, not only by which row: inside a long last row the index is still the first.
+    val awayFromLatest by remember(list, followWithin) {
+        derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > followWithin }
+    }
     Box(Modifier.fillMaxSize()) {
     LazyColumn(
         state = list,
@@ -412,16 +665,19 @@ private fun Transcript(
         contentPadding = PaddingValues(horizontal = Metrics.gutter, vertical = Metrics.space(3)),
         verticalArrangement = Arrangement.spacedBy(Metrics.space(3)),
     ) {
-        itemsIndexed(
-            newestFirst,
-            key = { i, block -> blockKey(block) { blocks.size - 1 - i } },
-        ) { i, block ->
-            val key = blockKey(block) { blocks.size - 1 - i }
-            TranscriptBlock(
-                block, key, state.expanded, onAnswer, onToggle, onLink,
-                docked = state.prompt != null, now = state.now, answeredHere = state.answeredHere, onAnswerForm = onAnswerForm,
-                answering = state.answering,
-            )
+        items(newestFirst, key = { it.key }, contentType = { it::class }) { row ->
+            when (row) {
+                is TranscriptRow.Whole -> TranscriptBlock(
+                    row.block, row.key, state.expanded, onAnswer, onToggle, onLink,
+                    docked = state.prompt != null, now = state.now, answeredHere = state.answeredHere, actions = actions,
+                    answering = state.answering, forms = state.forms,
+                )
+                is TranscriptRow.Prose -> MarkdownBlock(row.block, Modifier.fillMaxWidth(), onLink = onLink)
+                is TranscriptRow.Foot ->
+                    if (row.answer.final) AnswerFoot(row.answer.text, stamp(row.answer.at, state.now)) else WritingDot()
+                is TranscriptRow.Pending -> UserTurn(row.turn.text, attachmentLabels = row.turn.attachments, pending = true)
+                is TranscriptRow.Working -> WorkingRow(row.since)
+            }
         }
         if (state.loadingOlder) {
             item(key = "loading-older") {
@@ -445,7 +701,7 @@ private fun Transcript(
     ) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             val above = questionAbove
-            if (above != null) {
+            if (above != null && pointAtQuestion) {
                 // An older question, above what is read, points up; a newer one, down.
                 FloatingPill("The agent asks you something", ClaveIcon.ChevronDown, flip = above) { scope.launch { list.animateScrollToItem(question) } }
             }
@@ -454,6 +710,56 @@ private fun Transcript(
             FloatingRound(ClaveIcon.ChevronDown, "Jump to latest") { scope.launch { list.animateScrollToItem(0) } }
         }
     }
+    }
+}
+
+/** The machine is being reached: a spinner and a few words, no alarm. */
+@Composable
+private fun Connecting(machineName: String?, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
+    ) {
+        SmallSpinner()
+        BasicText(
+            if (machineName == null) "Connecting…" else "Connecting to $machineName…",
+            style = ClaveTypography.type(Metrics.textXs).copy(color = Clave.colors.theme.textSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * The last send's or attachment's sentence, directly above the composer: read where the thumb
+ * just was, put away with the cross, and for a failed send sent again with Retry (the text is
+ * back in the field, so it is the same message under a new id, by the person's own tap).
+ */
+@Composable
+private fun ComposerNotice(notice: ComposerNoticeView, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    val c = Clave.colors
+    val t = c.theme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Metrics.radiusLg))
+            .background(t.surface100)
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .padding(start = Metrics.space(3), top = Metrics.space(1), bottom = Metrics.space(1))
+            .testTag("composer-notice"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
+    ) {
+        Icon(ClaveIcon.ExclamationTriangle, contentDescription = null, tint = c.shared.destructive, size = Metrics.chatGlyph)
+        // The red is the triangle's; the words take the primary ink, readable in every theme.
+        BasicText(
+            notice.text,
+            modifier = Modifier.weight(1f).padding(vertical = Metrics.space(1.5f)),
+            style = ClaveTypography.type(Metrics.textControl, lineHeight = Metrics.proseLineHeight).copy(color = t.textPrimary),
+        )
+        if (notice.retry) ClaveButton("Retry", onClick = onRetry, kind = ButtonKind.Secondary)
+        ClaveIconButton(ClaveIcon.XMark, onClick = onDismiss, contentDescription = "Dismiss")
     }
 }
 
@@ -511,13 +817,17 @@ private fun TranscriptBlock(
     docked: Boolean = false,
     now: Long = 0,
     answeredHere: Set<String> = emptySet(),
-    onAnswerForm: ((String, String, Map<String, FormAnswer>) -> Unit)? = null,
+    actions: ChatActions = ChatActions(),
     answering: Set<String> = emptySet(),
+    forms: Map<String, FormDraft> = emptyMap(),
 ) {
     val t = Clave.colors.theme
+    val onAnswerForm = actions.onAnswerForm
+    val onFormChange = actions.onFormChange
     when (block) {
         is Entry.User -> DeliveredOrOwnTurn(block, stamp(block.at, now))
-        is Entry.Assistant -> AssistantProse(block.text, streaming = !block.final, onLink = onLink, timestamp = stamp(block.at, now))
+        // An answer is drawn by its own rows, one per Markdown block, never as one block.
+        is Entry.Assistant -> Unit
         is Entry.Tool -> SingleTool(block, key, expanded, onToggle)
         is Block.ToolGroup -> {
             if (block.tools.size == 1) {
@@ -527,7 +837,8 @@ private fun TranscriptBlock(
                 Column {
                     ToolRow(
                         summary = toolGroupSummary(block.tools),
-                        hint = groupHint(block.tools),
+                        // The summary counts the calls by kind already ("Read 2 files · Ran 1 command").
+                        hint = "",
                         status = groupStatus(block.tools).toToolStatus(),
                         expanded = open,
                         onToggle = { onToggle(key) },
@@ -570,6 +881,8 @@ private fun TranscriptBlock(
                 answered = approvalAnswered(block) ?: if (request.id in answeredHere) "Answered" else null,
                 onLink = onLink,
                 answering = request.id in answering,
+                state = if (onFormChange != null) forms[request.id] ?: FormDraft() else null,
+                onStateChange = onFormChange?.let { keep -> { draft -> keep(request.id, draft) } },
             )
         }
         is Entry.Permission -> {
@@ -644,7 +957,7 @@ private fun SingleTool(tool: Entry.Tool, key: String, expanded: Set<String>, onT
     val panel = if (open) toolPanel(tool) else null
     ToolRow(
         summary = toolLine(tool),
-        hint = toolHint(tool),
+        hint = toolRowHint(tool),
         status = toolStatusOf(tool),
         expanded = open,
         onToggle = { onToggle(key) },
@@ -654,13 +967,15 @@ private fun SingleTool(tool: Entry.Tool, key: String, expanded: Set<String>, onT
     )
 }
 
-/** "Delivery unknown": the message, and the two ways forward as two separate actions. */
+/**
+ * "Delivery unknown": the message, and the two ways forward as two buttons a thumb cannot
+ * confuse: Discard on the left in the neutral kind, Send again on the right as the verb. A
+ * wrong tap here is a duplicate message or a lost one, so neither is a small text link.
+ */
 @Composable
 private fun UnknownSendCard(send: UnknownSendView, onResend: () -> Unit, onDiscard: () -> Unit) {
     val c = Clave.colors
     val t = c.theme
-    val link = ClaveTypography.type(Metrics.textControl, lineHeight = Metrics.proseLineHeight)
-        .copy(color = t.textPrimary, textDecoration = TextDecoration.Underline)
     Column(
         Modifier
             .fillMaxWidth()
@@ -668,7 +983,7 @@ private fun UnknownSendCard(send: UnknownSendView, onResend: () -> Unit, onDisca
             .background(t.surface100)
             .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = Metrics.space(3), vertical = Metrics.space(2.5f)),
-        verticalArrangement = Arrangement.spacedBy(Metrics.space(1)),
+        verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)), verticalAlignment = Alignment.CenterVertically) {
             Icon(ClaveIcon.ExclamationTriangle, contentDescription = null, tint = c.shared.destructive, size = Metrics.chatGlyph)
@@ -681,9 +996,17 @@ private fun UnknownSendCard(send: UnknownSendView, onResend: () -> Unit, onDisca
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(Metrics.space(4))) {
-            BasicText("Send again (may duplicate)", modifier = Modifier.clickable(role = Role.Button, onClick = onResend), style = link)
-            BasicText("Discard", modifier = Modifier.clickable(role = Role.Button, onClick = onDiscard), style = link)
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = Metrics.space(1)),
+            horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap),
+        ) {
+            OptionButton("Discard", onClick = onDiscard, modifier = Modifier.weight(1f).fillMaxHeight())
+            OptionButton(
+                "Send again (may duplicate)",
+                onClick = onResend,
+                kind = ButtonKind.Primary,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
         }
     }
 }
