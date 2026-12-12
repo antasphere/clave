@@ -125,9 +125,19 @@ class ChatComposerUxTest {
         val field = rule.onNodeWithContentDescription("Message")
         field.performTextInput("Also bump the version")
         field.assertIsFocused()
-        // Measured against the transcript above it: the keyboard may come and go under both.
-        fun gap() = field.fetchSemanticsNode().boundsInRoot.top -
-            rule.onNodeWithTag("chat-transcript").fetchSemanticsNode().boundsInRoot.bottom
+        // Measured against the transcript above it, and at rest: the keyboard comes and goes under both.
+        fun gap(): Float {
+            fun now() = field.fetchSemanticsNode().boundsInRoot.top -
+                rule.onNodeWithTag("chat-transcript").fetchSemanticsNode().boundsInRoot.bottom
+            var read = now()
+            rule.waitUntil("the composer at rest", 10_000) {
+                Thread.sleep(300)
+                rule.waitForIdle()
+                val next = now()
+                (next == read).also { read = next }
+            }
+            return read
+        }
         val before = gap()
         rule.onNodeWithContentDescription("Send message").performClick()
         rule.waitForIdle()

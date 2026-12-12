@@ -306,7 +306,7 @@ class ChatSendUxTest {
         try {
             fun chat() = ChatSession(owner, id, FakeMachineServer.SESSION_ID, app.files, scope, { true }, {})
             val draft = FormDraft(fields = mapOf("n" to FormField(words = "3")), step = 1)
-            val first = withContext(Dispatchers.Main) { chat().also { it.setForm("f1", draft) } }
+            val first = withContext(Dispatchers.Main) { chat().also { it.changeForm("f1") { draft } } }
             withContext(Dispatchers.Main) { first.close() }
             // Left for good and opened again: another session over the same conversation.
             val second = withContext(Dispatchers.Main) { chat() }
@@ -314,7 +314,7 @@ class ChatSendUxTest {
             // Another conversation of the same owner sees none of it.
             val other = withContext(Dispatchers.Main) { ChatSession(owner, id, "another-session", app.files, scope, { true }, {}) }
             assertTrue(other.state.value.forms.isEmpty())
-            withContext(Dispatchers.Main) { second.setForm("f1", FormDraft()) }
+            withContext(Dispatchers.Main) { second.changeForm("f1") { FormDraft() } }
         } finally {
             scope.cancel()
         }

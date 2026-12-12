@@ -342,9 +342,9 @@ class ChatSession(
         _state.update { it.copy(error = null, errorRetry = false) }
     }
 
-    /** What the person has filled in on the form of [requestId], kept until the form is answered. */
-    fun setForm(requestId: String, draft: FormDraft) {
-        _state.update { it.copy(forms = it.forms + (requestId to draft)) }
+    /** The person filled in or moved on the form of [requestId]: [change] is applied to what is kept, until the form is answered. */
+    fun changeForm(requestId: String, change: (FormDraft) -> FormDraft) {
+        _state.update { it.copy(forms = it.forms + (requestId to change(it.forms[requestId] ?: FormDraft()))) }
         rememberForms()
     }
 

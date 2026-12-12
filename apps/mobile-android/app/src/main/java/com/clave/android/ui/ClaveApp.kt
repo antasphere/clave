@@ -488,7 +488,7 @@ private fun ChatRoute(
             onDismissRefusal = { chat?.dismissRefusal() },
             onStopTask = { chat?.stopTask(it) },
             onAnswerForm = { requestId, optionId, answers -> chat?.answerForm(requestId, optionId, answers) },
-            onFormChange = { requestId, draft -> chat?.setForm(requestId, draft) },
+            onFormChange = { requestId, change -> chat?.changeForm(requestId, change) },
             onDismissNotice = { chat?.dismissError() },
             onRetryConnection = { chat?.retryConnection() },
             onNewChat = workspaceId?.let { id -> { nav.navigate(Routes.launch(machineId, id)) } },

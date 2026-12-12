@@ -103,7 +103,9 @@ private fun keyboardOf(kind: InputKind?): KeyboardOptions = when (kind) {
  *
  * What the person has filled in is [state], changed through [onStateChange]: the chat keeps it
  * per request, so the card comes back as it was left after it scrolled away or the chat was
- * left. Without the pair (a preview, a test of the card alone) the card keeps it itself.
+ * left. Without the pair (a preview, a test of the card alone) the card keeps it itself. A
+ * change is handed over as what to do to the latest value, never as a whole value built from
+ * the one this composition drew: two changes in one frame (a key and a tap) both land.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -119,7 +121,7 @@ fun FormCard(
     onLink: (String) -> Unit = {},
     answering: Boolean = false,
     state: FormDraft? = null,
-    onStateChange: ((FormDraft) -> Unit)? = null,
+    onStateChange: ((change: (FormDraft) -> FormDraft) -> Unit)? = null,
 ) {
     val c = Clave.colors
     val t = c.theme
@@ -127,17 +129,17 @@ fun FormCard(
     var own by remember(questions) { mutableStateOf(FormDraft()) }
     // Kept by the host only when it both hands the value in and takes its changes.
     val form = if (state != null && onStateChange != null) state else own
-    val change: (FormDraft) -> Unit = { next -> if (state != null && onStateChange != null) onStateChange(next) else own = next }
+    val change: ((FormDraft) -> FormDraft) -> Unit = { next -> if (state != null && onStateChange != null) onStateChange(next) else own = next(own) }
     // A field the person has not touched follows the agent's draft, whenever it lands.
     fun fieldFor(q: AgentQuestion): FormField = form.fields[questionKey(q)] ?: fieldOf(q, draft[questionKey(q)])
     val step = form.step.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
     var problem by remember(questions) { mutableStateOf<String?>(null) }
     val q = questions.getOrNull(step)
     fun edit(key: String, field: FormField) {
-        change(form.copy(fields = form.fields + (key to field)))
+        change { it.copy(fields = it.fields + (key to field)) }
         problem = null
     }
-    fun goTo(next: Int) = change(form.copy(step = next))
+    fun goTo(next: Int) = change { it.copy(step = next) }
     Column(
         modifier
             .fillMaxWidth()

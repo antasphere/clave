@@ -91,10 +91,29 @@ class ChatTranscriptUxTest {
                     onStop = {}, onPickPhotos = {}, onTakePhoto = {}, onPickDocuments = {},
                     onRemoveAttachment = {}, onAnswer = { id, option, _ -> answers += id to option }, onToggle = {},
                     onResend = {}, onDiscard = {}, onLink = {},
-                    actions = if (keepForms) ChatActions(onFormChange = { id, draft -> forms = forms + (id to draft) }) else ChatActions(),
+                    actions = if (keepForms) {
+                        ChatActions(onFormChange = { id, change -> forms = forms + (id to change(forms[id] ?: FormDraft())) })
+                    } else {
+                        ChatActions()
+                    },
                 )
             }
         }
+    }
+
+    /**
+     * A tap as a person makes it: once the keyboard the typing opened has stopped moving the
+     * screen. A tap injected while its target still moves can land where the target was.
+     */
+    private fun tapAtRest(text: String) {
+        val node = rule.onNodeWithText(text)
+        rule.waitUntil("\"$text\" at rest", 10_000) {
+            val before = node.fetchSemanticsNode().boundsInWindow
+            Thread.sleep(300)
+            rule.waitForIdle()
+            before == node.fetchSemanticsNode().boundsInWindow
+        }
+        node.performClick()
     }
 
     private fun messages(range: IntRange): List<Entry> = range.map { Entry.User("Message $it", final = true, at = now + it) }
@@ -217,7 +236,7 @@ class ChatTranscriptUxTest {
         transcript.performScrollToIndex(40)
         rule.onNodeWithText("1 of 2").assertIsDisplayed()
         rule.onNodeWithText("Your answer").performTextInput("3")
-        rule.onNodeWithText("Next").performClick()
+        tapAtRest("Next")
         rule.onNodeWithText("2 of 2").assertExists()
         rule.onNodeWithText("Your answer").performTextInput("The release is on Thursday")
         // Away to re-read the latest, far enough for the list to throw the card away (it keeps
@@ -229,7 +248,7 @@ class ChatTranscriptUxTest {
         // Composed again from what the host kept (the keyboard may hide the card's top: it only has to be there).
         rule.onNodeWithText("2 of 2").assertExists()
         rule.onNodeWithText("The release is on Thursday").assertExists()
-        rule.onNodeWithText("Back").performClick()
+        tapAtRest("Back")
         rule.onNodeWithText("3").assertExists()
         // The host holds it, per request: that is what brought it back.
         rule.runOnIdle { assertEquals(0, forms.getValue("f1").step) }

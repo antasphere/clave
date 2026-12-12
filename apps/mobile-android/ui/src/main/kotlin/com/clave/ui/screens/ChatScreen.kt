@@ -232,8 +232,8 @@ data class ChatActions(
     val onStopTask: (String) -> Unit = {},
     /** A question's answers as the form gives them, a multi-select as a list; null sends one line each through onAnswer. */
     val onAnswerForm: ((requestId: String, optionId: String, answers: Map<String, FormAnswer>) -> Unit)? = null,
-    /** The person filled in or moved on a form: the host keeps it per request. Null leaves it to the card. */
-    val onFormChange: ((requestId: String, draft: FormDraft) -> Unit)? = null,
+    /** The person filled in or moved on a form: the host applies the change to what it keeps for the request. Null leaves it to the card. */
+    val onFormChange: ((requestId: String, change: (FormDraft) -> FormDraft) -> Unit)? = null,
     /** The sentence above the composer was read. */
     val onDismissNotice: () -> Unit = {},
     /** The machine does not answer: try it again now. Null offers no retry. */
@@ -882,7 +882,7 @@ private fun TranscriptBlock(
                 onLink = onLink,
                 answering = request.id in answering,
                 state = if (onFormChange != null) forms[request.id] ?: FormDraft() else null,
-                onStateChange = onFormChange?.let { keep -> { draft -> keep(request.id, draft) } },
+                onStateChange = onFormChange?.let { keep -> { change -> keep(request.id, change) } },
             )
         }
         is Entry.Permission -> {
