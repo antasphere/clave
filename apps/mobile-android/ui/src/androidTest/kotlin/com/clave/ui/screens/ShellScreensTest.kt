@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.clave.core.contract.AgentState
 import com.clave.core.contract.Session
@@ -354,6 +355,79 @@ class ShellScreensTest {
         rule.onNodeWithText("Forget this machine").performClick()
         rule.onNodeWithText("Forget this machine").performClick()
         rule.runOnIdle { assertEquals(listOf(studio.id), events.forgotten) }
+    }
+
+    @Test
+    fun leavingAConfirmSheetByBackDoesNothingWhateverItAsked() {
+        val events = machines({ Samples.machines() })
+        // Forget this machine, left by the system's Back.
+        rule.onNodeWithContentDescription("More about Studio").performClick()
+        rule.onNodeWithText("Forget this machine").performClick()
+        rule.onNodeWithText("Forget Studio?").assertIsDisplayed()
+        Espresso.pressBack()
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Forget Studio?").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty() }
+        // Remove this address.
+        rule.onNodeWithContentDescription("More about the address Team relay").performClick()
+        rule.onNodeWithText("Remove this address").performClick()
+        rule.onNodeWithText("Remove Team relay?").assertIsDisplayed()
+        Espresso.pressBack()
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Remove Team relay?").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty() }
+        // Sign out.
+        rule.onNodeWithText("Sign out").performClick()
+        rule.onNodeWithText("Sign out?").assertIsDisplayed()
+        Espresso.pressBack()
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Sign out?").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty() }
+        rule.runOnIdle {
+            assertTrue("Back forgot nothing: ${events.forgotten}", events.forgotten.isEmpty())
+            assertTrue("Back removed nothing: ${events.removed}", events.removed.isEmpty())
+            assertEquals("Back signed nobody out", 0, events.signOuts)
+        }
+        // The screen is as it was: the machine, the address and the account are all still listed.
+        rule.onNodeWithText("Studio").assertIsDisplayed()
+        rule.onNodeWithText("Team relay").assertIsDisplayed()
+        rule.onNodeWithText("Ada Lovelace").assertIsDisplayed()
+    }
+
+    @Test
+    fun aConfirmSheetsOwnDismissalNeverConfirms() {
+        var confirmed = 0
+        var dismissed = 0
+        var open by mutableStateOf(true)
+        rule.setContent {
+            ClaveTheme(Appearance.Dark) {
+                if (open) {
+                    ConfirmSheet(
+                        title = "Sign out?",
+                        consequence = SIGN_OUT_CONSEQUENCE,
+                        confirm = "Sign out",
+                        onConfirm = { confirmed++ },
+                        onDismiss = {
+                            dismissed++
+                            open = false
+                        },
+                    )
+                }
+            }
+        }
+        rule.onNodeWithText("Sign out?").assertIsDisplayed()
+        // Cancel is a dismissal, and so is the system's Back: neither is the answer "yes".
+        rule.onNodeWithText("Cancel").performClick()
+        rule.runOnIdle {
+            assertEquals(1, dismissed)
+            assertEquals(0, confirmed)
+        }
+        open = true
+        rule.onNodeWithText("Sign out?").assertIsDisplayed()
+        Espresso.pressBack()
+        rule.waitUntil(5_000) { !open }
+        rule.runOnIdle {
+            assertEquals(2, dismissed)
+            assertEquals("Back confirmed nothing", 0, confirmed)
+        }
+        // The sheet's own button is the one way to confirm, and it does so once.
+        open = true
+        rule.onNodeWithText("Sign out").performClick()
+        rule.runOnIdle { assertEquals(1, confirmed) }
     }
 
     @Test
