@@ -144,7 +144,7 @@ class ClaveFlowTest {
         waitForText("Idle")
         rule.onNodeWithText("Echo chat").performClick()
 
-        // 5. The chat: the past from the timeline, the machine in the subtitle, the request waiting.
+        // 5. The chat: the past from the timeline, the machine in the subtitle after the state, the request waiting.
         waitForText("Hello from the test")
         waitForText("Hello back.")
         waitForText(" · $machineName", substring = true)
