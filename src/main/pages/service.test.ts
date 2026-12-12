@@ -471,7 +471,9 @@ describe('a build through the real shell', () => {
         await service.hold(key)
         const page = join(files.pages.dirOf(key), 'index.html')
         const until = Date.now() + 10_000
-        while (!existsSync(page) && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
+        // The shell creates the file before printf fills it: wait for its text, not for the file.
+        const written = (): boolean => existsSync(page) && readFileSync(page, 'utf-8') !== ''
+        while (!written() && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
         expect(readFileSync(page, 'utf-8')).toBe('<p>acme</p>')
         // Nothing written beside it, and no command the folder's name held ran.
         expect(existsSync(join(repo, 'X'))).toBe(false)
