@@ -9177,12 +9177,12 @@ button.term-agent-model:focus-visible {
   min-height: var(--control-h-md);
   padding: calc(var(--spacing) * 1) calc(var(--spacing) * 2) 0 calc(var(--spacing) * 4);
 }
+/* A long title wraps beside its note rather than being cut (PRDCT-6246: "On
+   the machine where the workspace … is registered"). */
 .routines-section-title {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: 11px;
   font-weight: var(--font-weight-medium);
   letter-spacing: 0.02em;

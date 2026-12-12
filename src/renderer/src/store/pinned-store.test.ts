@@ -1167,3 +1167,43 @@ it('moves the saved pin and its tab when Re-sync meets a group that moved and ke
   expect(pinOf()).toMatchObject({ name: 'Clave', cwd: '/repo/moved' })
   expect(pinOf().sessions).toMatchObject([{ name: 'Clave', cwd: '/repo/moved' }])
 })
+
+it("writes a group's own pages back to its file, never an add-on's nor the server's key (PRDCT-6246)", async () => {
+  useLocalWorkspace()
+  const pg: PinnedGroup = {
+    id: 'pin-pages',
+    name: 'Acme',
+    cwd: '/repo/acme',
+    color: null,
+    sessions: [],
+    terminals: [],
+    pages: [
+      { id: 'board', title: 'Board', icon: 'bolt', build: 'make board', key: 'file/abc/board' },
+      {
+        id: 'tasks',
+        title: 'Tasks',
+        folder: '/repo/acme/out',
+        key: 'tasks/acme/tasks',
+        source: 'addon:tasks'
+      }
+    ],
+    addons: [{ id: 'tasks', slug: 'acme', recordPath: '/repo/acme' }],
+    createdAt: 0,
+    activeGroupId: null,
+    visible: true
+  }
+  pinned.usePinnedStore.setState({ pinnedGroups: [pg] })
+  const writeClaveFile = vi.fn(async () => {})
+  window.electronAPI = { ...window.electronAPI, writeClaveFile } as unknown as Window['electronAPI']
+  await pinned.exportClaveFile(pg.id, '/repo/.clave', 'acme.clave', false)
+  const written = (writeClaveFile.mock.calls[0] as unknown[])[1] as { pages?: unknown }
+  expect(written.pages).toEqual([
+    { id: 'board', title: 'Board', icon: 'bolt', build: 'make board' }
+  ])
+  expect(JSON.stringify(writeClaveFile.mock.calls[0])).not.toContain('addon:')
+  // The live group's buttons carry every page the server named, with their server.
+  expect(pinned.livePagesOf(pg).map((p) => [p.key, p.serverId, p.source])).toEqual([
+    ['file/abc/board', 'local', undefined],
+    ['tasks/acme/tasks', 'local', 'addon:tasks']
+  ])
+})

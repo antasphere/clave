@@ -43,6 +43,8 @@ import { speechClient, type SpeechClient } from './speech'
 import { decisionsClient, type DecisionsClient } from './decisions'
 // ── PRDCT-4472: the artefacts ──
 import { artefactsClient, type ArtefactsClient } from './artefacts'
+// ── PRDCT-6246: the add-ons and the pages ──
+import { addonsClient, type AddonsClient } from './addons'
 
 export interface ApiClientOptions {
   readonly url: string
@@ -107,6 +109,8 @@ export interface ClaveApiClient {
   readonly decisions: DecisionsClient
   // ── PRDCT-4472: the artefacts (`./artefacts.ts`) ──
   readonly artefacts: ArtefactsClient
+  // ── PRDCT-6246: the add-ons and the pages (`./addons.ts`) ──
+  readonly addons: AddonsClient
   // ── Issue #407: the relay address and the relay client's state (`./devices.ts`) ──
   readonly devices: DevicesClient
   // ── Lane B: terminals ──
@@ -201,6 +205,8 @@ export function createApiClient(options: ApiClientOptions): ClaveApiClient {
     decisions: decisionsClient(call, patientCall),
     // ── PRDCT-4472: the artefacts ──
     artefacts: artefactsClient(call, patientCall),
+    // ── PRDCT-6246: the add-ons and the pages ──
+    addons: addonsClient(call),
     // ── Issue #407: the relay address and the relay client's state ──
     devices: devicesClient(call),
     health: {

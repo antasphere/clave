@@ -81,6 +81,8 @@ import { speechGroup } from './speech'
 import { artefactsGroup } from './artefacts'
 // ── PRDCT-5179: the decisions the server a tab runs on asks Jev (`decisions.ts`) ──
 import { decisionsGroup } from './decisions'
+// ── PRDCT-6246: the add-ons and the pages (`addons/`) ──
+import { addonsGroup } from './addons/api'
 
 // ── Sessions (lane A) ──
 export const sessionsGroup = ApiGroup.make('sessions')
@@ -188,6 +190,8 @@ export { speechGroup }
 export { artefactsGroup }
 // ── PRDCT-5179: the decisions ──
 export { decisionsGroup }
+// ── PRDCT-6246: the add-ons and the pages ──
+export { addonsGroup }
 
 // ── Lane B: terminals ──
 
@@ -223,6 +227,8 @@ export const ClaveApi = Api.make('clave')
   .add(artefactsGroup)
   // ── PRDCT-5179: the decisions ──
   .add(decisionsGroup)
+  // ── PRDCT-6246: the add-ons and the pages ──
+  .add(addonsGroup)
   .add(Health.group)
   .pipe(annotate({ title: 'Clave', version: '1', description: "Clave's server API" }))
 export type ClaveApi = typeof ClaveApi

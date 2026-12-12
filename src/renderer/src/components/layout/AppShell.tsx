@@ -52,7 +52,9 @@ import { GitDiffPreview } from '../git/GitDiffPreview'
 import { GitJourneyPanel } from '../git/GitJourneyPanel'
 import { Bars3BottomLeftIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
 import { cn } from '@clave/ui/components'
-import { usePinnedStore, initClaveFileWatchers } from '../../store/pinned-store'
+import { usePinnedStore, initClaveFileWatchers, livePagesOf } from '../../store/pinned-store'
+import { listenToPages } from '../../store/page-store'
+import { PageButtons } from '../session/PageButtons'
 import {
   allWorkspaces,
   findWorkspace,
@@ -414,6 +416,8 @@ export function AppShell(): React.JSX.Element {
         .getState()
         .applyWorkspaceSwitch(null, useWorkspaceStore.getState().activeWorkspaceId)
       initClaveFileWatchers()
+      // PRDCT-6246: every page change of every server, for the dots on the buttons.
+      listenToPages()
       void refreshActiveWorkspacePins()
       // The boot is complete: the saved layout is merged, the survivors are
       // back, persistence is on. The end-to-end harness waits for this mark
@@ -1385,6 +1389,9 @@ function ToolbarQuickActions(): React.JSX.Element | null {
               </ToolbarTerminalPopover>
             )
           })}
+          {/* The group's pages (PRDCT-6246): shown over the pane like a
+              sidebar group's, under the pin's live group when it runs. */}
+          <PageButtons groupId={pg.activeGroupId ?? `pin:${pg.id}`} pages={livePagesOf(pg)} />
         </div>
       ))}
       <div className="w-px h-3.5 bg-border-subtle mx-0.5 flex-shrink-0" />

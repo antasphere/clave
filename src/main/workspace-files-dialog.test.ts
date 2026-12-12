@@ -35,6 +35,20 @@ describe('the review dialog text', () => {
     expect(text.detail).toMatch(/Only trust this file if you recognise/)
   })
 
+  it('lists the pages it would show, a page with no build included', () => {
+    const text = reviewDialogText({
+      ...review,
+      autoCommands: [],
+      prompts: [],
+      dangerous: false,
+      pages: ['Site (site): the folder /w/site']
+    })
+    expect(text.detail).toContain(
+      'Pages it would show inside Clave:\n  • Site (site): the folder /w/site'
+    )
+    expect(reviewDialogText(review).detail).not.toContain('Pages it would show')
+  })
+
   it('says only what applies', () => {
     const text = reviewDialogText({ ...review, autoCommands: [], dangerous: false })
     expect(text.detail).not.toContain('Commands that would run')

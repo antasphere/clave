@@ -58,14 +58,45 @@ export interface NormalizedGroup {
   cwd: string | null
   terminals: NormalizedTerminal[]
   prompt?: string | null
+  launchPrompt?: string | null
   rootSession?: boolean
   templateId?: string
   /** Named by Clave from its tabs' projects (PRDCT-5179). */
   autoNamed?: boolean
   color?: string | null
   view?: { url: string; title?: string; terminalId?: string | null } | null
+  pages?: NormalizedPage[]
   workspaceId?: string
 }
+
+/** A page button of a live group (PRDCT-6246). */
+export interface NormalizedPage {
+  key: string
+  id: string
+  title: string
+  icon?: string
+  color?: string
+  serverId: string
+  source?: string
+}
+
+const normalizePages = (x: unknown): NormalizedPage[] =>
+  (Array.isArray(x) ? x : []).flatMap((raw): NormalizedPage[] => {
+    if (!isRecord(raw)) return []
+    const { key, id, title, serverId } = raw
+    if (typeof key !== 'string' || typeof id !== 'string' || typeof serverId !== 'string') return []
+    const page: NormalizedPage = {
+      key,
+      id,
+      title: typeof title === 'string' ? title : id,
+      serverId
+    }
+    for (const field of ['icon', 'color', 'source'] as const) {
+      const value = raw[field]
+      if (typeof value === 'string') page[field] = value
+    }
+    return [page]
+  })
 
 export interface NormalizedLayout {
   groups: NormalizedGroup[]
@@ -103,6 +134,10 @@ export function normalizeLayout(data: unknown): NormalizedLayout {
       terminals: normalizeTerminals(raw.terminals)
     }
     if (typeof raw.prompt === 'string' || raw.prompt === null) group.prompt = raw.prompt
+    if (typeof raw.launchPrompt === 'string' || raw.launchPrompt === null)
+      group.launchPrompt = raw.launchPrompt
+    const pages = normalizePages(raw.pages)
+    if (pages.length > 0) group.pages = pages
     if (raw.rootSession === true) group.rootSession = true
     if (typeof raw.templateId === 'string' && raw.templateId.length > 0)
       group.templateId = raw.templateId

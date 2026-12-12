@@ -25,6 +25,10 @@ export interface RoutineState {
    *  version per run, and the one named share link minted for it (a bearer
    *  URL, kept here under the server's own data and nowhere else). */
   publish?: RoutinePublishState | null
+  /** A person's own word on an add-on's routine (PRDCT-6246): true they
+   *  paused it, false they resumed it; absent, the declaration's `paused`
+   *  decides. Kept by key, so a re-add of the add-on keeps it. */
+  personPaused?: boolean
 }
 
 export interface RoutinePublishState {
@@ -173,6 +177,17 @@ export class RoutinesStore {
     delete doc.routines[key]
     this.save()
     return true
+  }
+
+  /** A person's pause or resume of an add-on's routine (PRDCT-6246). */
+  personPaused(key: string): boolean | undefined {
+    const value = this.load().routines[key]?.personPaused
+    return typeof value === 'boolean' ? value : undefined
+  }
+
+  setPersonPaused(key: string, paused: boolean): void {
+    this.seen(key).personPaused = paused
+    this.save()
   }
 
   publishState(key: string): RoutinePublishState | null {

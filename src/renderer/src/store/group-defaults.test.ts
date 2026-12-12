@@ -172,3 +172,29 @@ describe('resolveGroupLaunchCwd', () => {
     expect(resolveGroupLaunchCwd({ ...live, cwd: null }, [])).toEqual({ kind: 'workspace-root' })
   })
 })
+
+describe('the add-ons’ wrapped brief (PRDCT-6246)', () => {
+  const session = (extra: Partial<PinnedGroupSession>): PinnedGroupSession => ({
+    cwd: '/repo/acme',
+    name: 'acme',
+    claudeMode: true,
+    antigravityMode: false,
+    codexMode: false,
+    dangerousMode: false,
+    ...extra
+  })
+  it('gives the `+` the wrapped brief, the brief itself staying what is pinned', () => {
+    const d = resolveGroupDefaults({
+      prompt: null,
+      sessions: [session({ rootSession: true, prompt: 'Work', launchPrompt: 'Before\n\nWork' })]
+    })
+    expect(d).toEqual({ prompt: 'Work', launchPrompt: 'Before\n\nWork', rootSession: true })
+  })
+  it('a group-level prompt wins, unwrapped', () => {
+    const d = resolveGroupDefaults({
+      prompt: 'Group',
+      sessions: [session({ prompt: 'Work', launchPrompt: 'Before\n\nWork' })]
+    })
+    expect(d).toEqual({ prompt: 'Group', rootSession: false })
+  })
+})

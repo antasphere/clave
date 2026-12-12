@@ -15,6 +15,7 @@ import type { SessionHostService, StartInput } from '@clave/server'
 import type { RoutineRun } from '@clave/contract/routines'
 import type { Session, SessionInfo, SessionStream } from '@clave/contract/sessions'
 import { WorkspaceFiles, memoryWorkspaceFilesStorage } from '@clave/server/workspace-files'
+import { MACHINE_ROUTINE_WORKSPACE } from '@clave/contract/server-name'
 import { DECKS_DIR, MAX_TEMPLATE_BYTES, escapeForScript } from './deck'
 import type { LaunchFacts } from './launch'
 import { PublishFailure, type PublishInput, type PublishOutcome } from './publisher'
@@ -1619,5 +1620,227 @@ describe('a created routine moved into a file (verifier rounds 1 and 2, F1 and G
     ])
     expect(outcomes.map((o) => o.status).sort()).toEqual(['fulfilled', 'rejected'])
     expect(service.list().routines).toHaveLength(1)
+  })
+})
+
+// PRDCT-6246: the routines of an add-on, through the same declare() as a
+// file's: a project's once per matched project, a machine's once, the
+// person's pause or resume kept by key over what the add-on declares.
+describe('an add-on’s routines', () => {
+  const tpl = (): string => join(root, '.clave', 'routines', 'ok')
+  const addonText = (overrides: Record<string, unknown> = {}): string =>
+    JSON.stringify({
+      $schema: 'clave-addon/1.0',
+      id: 'tasks',
+      name: 'Tasks',
+      version: '1.0.0',
+      match: { file: 'manifest.yaml', key: 'project' },
+      pages: [],
+      routines: [
+        {
+          name: 'Brain',
+          for: 'project',
+          runsOn: 'workspace:tasks.{{slug}}',
+          paused: true,
+          schedule: '0 6 * * *',
+          prompt: '/tasks:brain {{slug}} in {{record_path}}'
+        },
+        {
+          name: 'Capture',
+          for: 'machine',
+          runsOn: 'every',
+          schedule: '0 5 * * *',
+          prompt: '/tasks:capture'
+        }
+      ],
+      terminals: [],
+      ...overrides
+    })
+
+  async function setup(
+    keyOfWorkspace: string | undefined,
+    storage = memory()
+  ): Promise<{
+    file: string
+    files: WorkspaceFiles
+    host: ReturnType<typeof fakeHost>
+    service: Awaited<ReturnType<typeof build>>
+    storage: ReturnType<typeof memory>
+  }> {
+    const file = workspace([])
+    writeFileSync(join(root, 'manifest.yaml'), 'project: acme\n')
+    const files = new WorkspaceFiles(memoryWorkspaceFilesStorage())
+    files.trustRoot(root)
+    files.addAddon(addonText(), '/home/acme/tasks.json')
+    const host = fakeHost()
+    const service = await build(file, host, storage, {
+      files,
+      defaultTemplate: tpl(),
+      workspaces: async () => [
+        {
+          id: 'ws',
+          name: 'W',
+          rootDir: root,
+          profileFile: file,
+          ...(keyOfWorkspace !== undefined && { key: keyOfWorkspace })
+        }
+      ]
+    })
+    return { file, files, host, service, storage }
+  }
+
+  it('declares a project routine per matched project and a machine routine per server, keyed stably', async () => {
+    const { file, service } = await setup('tasks.acme')
+    const routines = service.list().routines.map((v) => v.routine)
+    expect(routines.map((r) => r.key)).toEqual(['addon:tasks/acme::Brain', 'addon:tasks::Capture'])
+    const [brain, capture] = routines
+    expect(brain).toMatchObject({
+      name: 'Brain',
+      file,
+      source: 'addon:tasks',
+      origin: 'file',
+      cwd: root,
+      prompt: `/tasks:brain acme in ${root}`,
+      runsOn: 'workspace:tasks.acme',
+      runsHere: true,
+      paused: true,
+      invalid: null,
+      report: { template: tpl() }
+    })
+    expect(capture).toMatchObject({
+      source: 'addon:tasks',
+      // In no workspace: the reserved id, never an empty one an older app fails on.
+      workspaceId: MACHINE_ROUTINE_WORKSPACE,
+      file: '/home/acme/tasks.json',
+      runsOn: 'every',
+      runsHere: true,
+      paused: false,
+      invalid: null
+    })
+  })
+
+  it('runs the machine routine, and opens its discussion, in no workspace; a project routine in its own', async () => {
+    const { host, service } = await setup('tasks.acme')
+    const run = await service.runNow('addon:tasks::Capture')
+    expect(run.state).toBe('running')
+    expect(host.starts[0].options).not.toHaveProperty('workspaceId')
+    host.emit('s1', {
+      kind: 'event',
+      event: { type: 'session_meta', model: 'm', providerSessionId: 'conv-machine' }
+    })
+    await service.report({
+      sessionId: 's1',
+      status: 'ok',
+      headline: 'h',
+      summary: 's',
+      data: { n: 1 }
+    })
+    host.emit('s1', { kind: 'event', event: { type: 'state_change', state: 'done' } })
+    await service.openDiscussion(run.id, 'w1', 'tab')
+    expect(host.starts[1].options?.resumeSessionId).toBe('conv-machine')
+    expect(host.starts[1].options).not.toHaveProperty('workspaceId')
+    // The project routine keeps its workspace (paused by its declaration; run now still runs it).
+    await service.runNow('addon:tasks/acme::Brain')
+    expect(host.starts[2].options?.workspaceId).toBe('ws')
+  })
+
+  it('places workspace:<key> on the server holding that key, case-sensitively', async () => {
+    expect((await setup('tasks.acme')).service.list().routines[0]?.routine.runsHere).toBe(true)
+    expect((await setup('Tasks.Acme')).service.list().routines[0]?.routine.runsHere).toBe(false)
+    expect((await setup(undefined)).service.list().routines[0]?.routine.runsHere).toBe(false)
+  })
+
+  it('a declared pause holds until a person resumes; the resume survives a re-add; a declaration unpauses unless the person paused', async () => {
+    const { files, host, service } = await setup('tasks.acme')
+    const brain = 'addon:tasks/acme::Brain'
+    const paused = (): boolean | undefined =>
+      service.list().routines.find((v) => v.routine.key === brain)?.routine.paused
+    expect(paused()).toBe(true)
+    // Run now works on a paused add-on routine.
+    const run = await service.runNow(brain)
+    expect(run.state).toBe('running')
+    expect(host.starts).toHaveLength(1)
+    // The person resumes; a re-add that still says paused keeps the resume.
+    expect((await service.pause(brain, false)).routine.paused).toBe(false)
+    files.addAddon(addonText({ version: '1.0.1' }), '/home/acme/tasks.json')
+    await service.refresh()
+    expect(paused()).toBe(false)
+    // The person pauses; a declaration that unpauses does not override them.
+    await service.pause(brain, true)
+    const unpaused = JSON.parse(addonText()) as { routines: Array<Record<string, unknown>> }
+    unpaused.routines[0]!.paused = false
+    files.addAddon(JSON.stringify(unpaused), '/home/acme/tasks.json')
+    await service.refresh()
+    expect(paused()).toBe(true)
+  })
+
+  it('a declaration that drops its pause unpauses a routine no person touched', async () => {
+    const { files, service } = await setup('tasks.acme')
+    const brain = 'addon:tasks/acme::Brain'
+    const unpaused = JSON.parse(addonText()) as { routines: Array<Record<string, unknown>> }
+    delete unpaused.routines[0]!.paused
+    files.addAddon(JSON.stringify(unpaused), 'x')
+    await service.refresh()
+    expect(service.list().routines.find((v) => v.routine.key === brain)?.routine.paused).toBe(false)
+  })
+
+  it('substitutes the project tokens in the name, prompt, skill, params and cwd', async () => {
+    const { files, service } = await setup('tasks.acme')
+    mkdirSync(join(root, 'acme-notes'), { recursive: true })
+    const named = JSON.parse(addonText()) as { routines: Array<Record<string, unknown>> }
+    named.routines[0] = {
+      ...named.routines[0],
+      name: 'Tasks capture · {{slug}}',
+      prompt: '/tasks:brain {{slug}} for {{project}} in {{where}}',
+      skill: 'tasks-{{slug}}',
+      params: { project: '{{slug}}', where: '{{project_path}}' },
+      cwd: '{{record_path}}/{{slug}}-notes'
+    }
+    files.addAddon(JSON.stringify(named), 'x')
+    await service.refresh()
+    const routine = service.list().routines[0]!.routine
+    expect(routine).toMatchObject({
+      key: 'addon:tasks/acme::Tasks capture · acme',
+      name: 'Tasks capture · acme',
+      // The params' values substituted, then the params into the prompt.
+      prompt: `/tasks:brain acme for acme in ${root}`,
+      skill: 'tasks-acme',
+      cwd: join(root, 'acme-notes'),
+      invalid: null
+    })
+  })
+
+  it('declares a project routine once when two workspaces read the record, in the workspace holding its key (verifier M2)', async () => {
+    const file = workspace([])
+    writeFileSync(join(root, 'manifest.yaml'), 'project: acme\n')
+    const files = new WorkspaceFiles(memoryWorkspaceFilesStorage())
+    files.trustRoot(root)
+    files.addAddon(addonText(), '/home/acme/tasks.json')
+    const host = fakeHost()
+    const service = await build(file, host, memory(), {
+      files,
+      defaultTemplate: tpl(),
+      // The root workspace reads the record first, as auto-discovery does;
+      // the keyed one is registered after it.
+      workspaces: async () => [
+        { id: 'w-root', name: 'Root', rootDir: root, profileFile: file },
+        { id: 'ws', name: 'W', rootDir: root, profileFile: file, key: 'tasks.acme' }
+      ]
+    })
+    const brains = service
+      .list()
+      .routines.filter((v) => v.routine.key === 'addon:tasks/acme::Brain')
+      .map((v) => v.routine)
+    expect(brains).toHaveLength(1)
+    expect(brains[0]).toMatchObject({ workspaceId: 'ws', runsHere: true })
+    await service.runNow('addon:tasks/acme::Brain')
+    expect(host.starts[0]?.options?.workspaceId).toBe('ws')
+  })
+
+  it('removing the add-on removes its routines', async () => {
+    const { files, service } = await setup('tasks.acme')
+    files.removeAddon('tasks')
+    await service.refresh()
+    expect(service.list().routines).toEqual([])
   })
 })

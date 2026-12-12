@@ -47,6 +47,8 @@ export { type ClaveServerEndpoint, getClaveServerEndpoint } from './endpoint'
 let running: EmbeddedServer | null = null
 /** PRDCT-4472: the artefacts of this server's sessions, stopped with it. */
 let artefactService: { stop(): Promise<void> } | null = null
+/** PRDCT-6246: the pages it builds and serves, stopped with it. */
+let pageService: { stop(): void } | null = null
 let starting: Promise<ClaveServerEndpoint> | null = null
 /** A stop under way (issue #407): a start asked meanwhile waits for it, so
  *  the relay client of the server going away is stopped before the next
@@ -139,6 +141,12 @@ async function start(options: StartOptions): Promise<ClaveServerEndpoint> {
   const artefacts = options.artefacts
     ? await inProcessArtefacts(options.artefacts, manager, sessionLaunchOf(ptyManager))
     : undefined
+  // PRDCT-6246: the pages of the groups its `.clave` files declare and its
+  // add-ons add, built here and served by the artefacts' previews.
+  const pages =
+    artefacts && ports.workspaceFiles
+      ? (await import('../pages/service')).servePages(ports.workspaceFiles.pages, artefacts.service)
+      : undefined
   const server = await startEmbedded({
     ports: {
       digests: hostDigests(sessionLaunchOf(ptyManager)),
@@ -166,6 +174,7 @@ async function start(options: StartOptions): Promise<ClaveServerEndpoint> {
         conversationOf: (sessionId) => ptyManager.conversationIdOf(sessionId)
       }),
       ...(artefacts && { artefacts: artefacts.service, forwards: artefacts.forwards }),
+      ...(pages && { pages }),
       ...(options.appVersion !== undefined && {
         serverInfo: ServerInfoPort.appRun(
           options.appVersion,
@@ -183,6 +192,10 @@ async function start(options: StartOptions): Promise<ClaveServerEndpoint> {
   if (artefacts) {
     artefacts.service.start()
     artefactService = artefacts.service
+  }
+  if (pages) {
+    pages.start()
+    pageService = pages
   }
   const endpoint: ClaveServerEndpoint = { url: server.url, token: server.token, mode: 'in-process' }
   setClaveServerEndpoint(endpoint)
@@ -325,6 +338,8 @@ async function stop(): Promise<void> {
   stopOpeners = null
   stopWrites?.()
   stopWrites = null
+  pageService?.stop()
+  pageService = null
   const artefacts = artefactService
   artefactService = null
   await artefacts?.stop()

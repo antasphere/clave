@@ -100,6 +100,8 @@ export {
 } from './decisions'
 // ── PRDCT-4472: the artefacts ──
 export { artefactsClient, type ArtefactsClient } from './artefacts'
+// ── PRDCT-6246: the add-ons and the pages ──
+export { addonsClient, type AddonsClient } from './addons'
 // ── Issue #266: the server's version and its self-upgrade ──
 export { serverInfoClient, type ServerInfoClient, ServerInfoMissing } from './server-info'
 export { devicesClient, type DevicesClient } from './devices'

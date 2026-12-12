@@ -642,7 +642,9 @@ machine, or explicitly on every machine. `runsOn` is a Clave server's own name o
 (Settings › Servers shows and sets a server's name; by default it is the first label of the
 machine's hostname, `romains-mac-studio` for `romains-mac-studio.home`; never the label the
 Mac saved the connection under), or the word `"every"`, once on every machine that reads the
-file. A routine that says neither is listed as unable to run and runs nowhere; so is one still
+file, or `"workspace:<key>"`, the server holding the registered workspace whose key is exactly
+`<key>` (case-sensitive; see the workspace key above; a malformed key makes the routine
+invalid). A routine that says none of these is listed as unable to run and runs nowhere; so is one still
 written with the old `server` field, with the value to move. Every other machine that reads
 the file lists a placed routine and never runs it, and the Mac's toolbar shows the owning
 server's runs under the same workspace. Keep every machine on a current Clave: an older one
@@ -698,6 +700,43 @@ Mac cannot reach); a row opens the routine's panel: Report and Discussion (the r
 conversation continued), Runs (the last twenty), Run now, Open as a tab, Dismiss. A routine on
 `every` shows under each machine that lists it.
 
+## Pages: buttons that show a built page
+
+A group may declare `pages`, each a button on the group's row in the sidebar (and on the
+toolbar for a toolbar group). A click shows the page over the whole pane, the sidebar
+staying, with the way back to the sessions in its header; a click on a group that has
+pages, no `view` and no `groupView` terminal opens its first page. The server that reads
+the file builds and serves the page, so it works the same for a connected server's group.
+
+```json
+"pages": [
+  { "id": "board", "title": "Board", "icon": "bolt", "color": "purple",
+    "build": "tasks page build board --out \"$PAGE_DIR\"", "watch": ["knowledge/board"] },
+  { "id": "notes", "title": "Notes", "icon": "eye", "folder": "out/notes" }
+]
+```
+
+- `id` (`^[a-z][a-z0-9-]{0,62}$`, unique in the group) and `title` are required; `icon` and
+  `color` take the terminals' names above (a colour may also be `#rrggbb`).
+- Exactly one of `build` (a shell command that writes the page, an `index.html`, into the
+  folder named by `$PAGE_DIR`, or `{{page_dir}}` in the command, written bare since Clave
+  quotes the value itself and refuses a page whose token sits inside quotes; it runs in the group's
+  folder, at the page's first open, and is stopped after 120 s) or `folder` (a folder that
+  already holds the page, served as it is).
+- `watch` (optional): files or folders, relative to the `.clave` file's folder like every
+  path here; a change, once quiet for two seconds, builds the page again while it is
+  shown (the build's own writes are ignored); a page not shown is marked stale, carries
+  a dot on its button, and builds when it is next opened. A `folder` page watches its
+  folder.
+- **Trust:** the review dialog lists every page (a page shows content inside Clave) and each
+  `build` among the commands, and "Open safely" drops the group's pages. A `folder` must
+  stay inside the file's repository or the group's folder, links followed, or the page is
+  dropped.
+- A tool may also bring pages to every project that uses it, without any `.clave` edit: an
+  **add-on** (`clave addon add <file>`, the Clave repository's `docs/addons.md`). Its pages
+  appear after the group's own; a group's own page with the same `id` wins. They are never
+  written into the file.
+
 ## How to use
 
 1. **Create the file** — Save as `.clave/workspaces/default.clave` in your project (or `workspace.clave` in the root)
@@ -710,7 +749,7 @@ conversation continued), Runs (the last twenty), Run now, Open as a tab, Dismiss
 
 Clave watches loaded `.clave` files and reloads on change, but only refreshes templates that already exist. **Adding or removing groups requires deactivating and reactivating the workspace** (or restarting Clave); editing an existing group applies live.
 
-Exporting a group back out to a `.clave` file (right-click → Export as .clave) is **lossy**: it drops `prompt`, `rootSession`, `logo`, and `autoLaunchLocalhost` (it keeps `cwd`, `persistent`, `serverUrl`, `groupView`, the group's `view` and its `routines`). Hand-edit the dropped fields back in, or keep the source file as the source of truth.
+Exporting a group back out to a `.clave` file (right-click → Export as .clave) is **lossy**: it drops `prompt`, `rootSession`, `logo`, and `autoLaunchLocalhost` (it keeps `cwd`, `persistent`, `serverUrl`, `groupView`, the group's `view`, its `routines` and its own `pages`). Hand-edit the dropped fields back in, or keep the source file as the source of truth.
 
 ## Best practices
 

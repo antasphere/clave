@@ -45,12 +45,14 @@ export function registerClaveFileHandlers(): void {
         prompts: string[]
         dangerous: boolean
         routines?: string[]
+        pages?: string[]
         server?: string
       }
     ): Promise<ReviewAnswer> =>
       showReview(BrowserWindow.fromWebContents(event.sender), {
         ...review,
-        routines: review.routines ?? []
+        routines: review.routines ?? [],
+        pages: review.pages ?? []
       })
   )
 

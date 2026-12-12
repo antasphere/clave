@@ -16,6 +16,8 @@ export interface ReviewDisclosure {
   readonly dangerous: boolean
   /** The routines the file would schedule (ADR 0004), by name; absent from an older server. */
   readonly routines?: ReadonlyArray<string>
+  /** The pages the file would show inside Clave (PRDCT-6246); absent from an older server. */
+  readonly pages?: ReadonlyArray<string>
 }
 
 export interface ReviewDialogText {
@@ -48,6 +50,11 @@ export function reviewDialogText(review: ReviewDisclosure): ReviewDialogText {
       `${review.routines.length} routine${review.routines.length === 1 ? '' : 's'} would run on a schedule, with nobody at the keyboard:`
     )
     detailLines.push(...review.routines.map((name) => `  • ${name}`))
+  }
+  if (review.pages && review.pages.length > 0) {
+    if (detailLines.length > 0) detailLines.push('')
+    detailLines.push('Pages it would show inside Clave:')
+    detailLines.push(...review.pages.map((page) => `  • ${page}`))
   }
   if (review.dangerous) {
     detailLines.push('')
