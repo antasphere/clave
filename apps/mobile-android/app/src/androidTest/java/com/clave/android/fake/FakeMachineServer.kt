@@ -95,6 +95,9 @@ class FakeMachineServer(
     /** When true, `GET /push` answers 503 instead of upgrading. */
     @Volatile var pushDown = false
 
+    /** How many push upgrades [pushDown] refused: each is one attempt of the phone to connect again. */
+    val pushRefusals = java.util.concurrent.atomic.AtomicInteger()
+
     /** When set, `POST /sessions/write` answers this status (a 403: the device-session boundary) with its sentence. */
     @Volatile var refuseWritesWith: Int? = null
 
@@ -179,7 +182,10 @@ class FakeMachineServer(
             )
         }
         if (method == "GET" && path == PUSH_PATH) {
-            if (pushDown) return json(503, """{"message":"The stand-in's push is down on purpose."}""")
+            if (pushDown) {
+                pushRefusals.incrementAndGet()
+                return json(503, """{"message":"The stand-in's push is down on purpose."}""")
+            }
             return MockResponse().withWebSocketUpgrade(PushSocket())
         }
         val body = request.body.readUtf8()

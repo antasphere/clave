@@ -115,10 +115,20 @@ class ShellFlowTest {
         rule.waitUntil(30_000) { shown("$machineName is not answering.", substring = true) }
         waitForText("Last seen", substring = true)
 
+        // Left alone, the phone tries again by itself, each time after a longer wait (the push
+        // channel's backoff: 250 ms doubled per attempt, halved at most by its jitter, capped at
+        // 10 s). Once six attempts were refused, the seventh is 5 s away at the least.
+        rule.waitUntil(60_000) { server.pushRefusals.get() >= REFUSALS_BEFORE_RETRY }
         val hellos = server.helloTokens.size
         server.pushDown = false
+        val tapped = System.currentTimeMillis()
         rule.onNodeWithText("Retry", useUnmergedTree = true).performClick()
-        rule.waitUntil(30_000) { !shown("is not answering", substring = true) && server.helloTokens.size > hellos }
+        // Retry lets the connection go and makes it again now: the hello comes long before the
+        // backoff's own next attempt could send one.
+        rule.waitUntil(30_000) { server.helloTokens.size > hellos }
+        val took = System.currentTimeMillis() - tapped
+        assertTrue("Retry connected at once, not at the backoff's next attempt: the hello came $took ms after the tap", took < RETRY_WITHIN_MS)
+        rule.waitUntil(30_000) { !shown("is not answering", substring = true) }
         // Connected again: the lists were read again for the person.
         waitForText("Echo chat")
     }
@@ -134,5 +144,11 @@ class ShellFlowTest {
 
     private companion object {
         const val TOKEN = "test-token"
+
+        /** After this many refused attempts the push channel's next one is 5 to 10 s away. */
+        const val REFUSALS_BEFORE_RETRY = 6
+
+        /** A Retry that reconnects now lands well inside this; the backoff's own attempt cannot. */
+        const val RETRY_WITHIN_MS = 3_000L
     }
 }

@@ -262,11 +262,18 @@ class ChatSendUxTest {
         server.pushDown = true
         server.dropPush()
         waitForText("Not reachable: $machineName is not answering.", timeoutMs = 30_000)
-        // Long enough for the automatic attempts to space out to several seconds.
-        SystemClock.sleep(6_000)
+        // Left alone, the phone tries again by itself, each time after a longer wait (250 ms
+        // doubled per attempt, halved at most by the jitter, capped at 10 s). Once six attempts
+        // were refused the seventh is 5 s away at the least: a hello sooner than that is Retry's.
+        rule.waitUntil("six automatic attempts refused", 60_000) { server.pushRefusals.get() >= 6 }
         screenshot("ux-not-reachable.png")
+        val hellos = server.helloTokens.size
         server.pushDown = false
+        val tapped = SystemClock.elapsedRealtime()
         rule.onNodeWithText("Retry").performClick()
+        rule.waitUntil("a hello on a new connection", 30_000) { server.helloTokens.size > hellos }
+        val took = SystemClock.elapsedRealtime() - tapped
+        assertTrue("Retry connected at once, not at the backoff's next attempt: the hello came $took ms after the tap", took < 3_000)
         waitForNoText("Not reachable", timeoutMs = 5_000)
         rule.waitUntil("the conversation subscribed on the new connection", UX_WAIT_MS) { server.subscribers == 1 }
         // Live again: a message goes and its answer arrives on the stream.
