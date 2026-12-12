@@ -32,3 +32,16 @@ class Drafts(private val store: KeyValueStore) {
 
     suspend fun clear(machineId: String, sessionId: String): Unit = set(machineId, sessionId, "")
 }
+
+/**
+ * A draft once a message that did not arrive is given back to it: the message's text, back
+ * where it was, then whatever the draft holds besides, under it. Neither is ever dropped. Safe
+ * to do twice: a draft that already opens with that text is left as it is, so a cleanup that
+ * runs again after a process ended midway does not write the text a second time.
+ */
+fun draftGivenBack(sent: String, draft: String): String = when {
+    sent.isBlank() -> draft
+    draft.isBlank() -> sent
+    draft == sent || draft.startsWith("$sent\n\n") -> draft
+    else -> "$sent\n\n$draft"
+}

@@ -30,4 +30,19 @@ class DraftsTest {
         assertFalse(store.map.containsKey(draftKey("m1", "s1")))
         assertEquals("", drafts.get("m1", "s1"))
     }
+
+
+    @Test
+    fun `a message that did not arrive is given back ahead of what the draft holds, once`() {
+        assertEquals("sent", draftGivenBack("sent", ""))
+        assertEquals("sent", draftGivenBack("sent", "  "))
+        assertEquals("sent\n\ntyped since", draftGivenBack("sent", "typed since"))
+        // A message of files alone carried no words: the draft is what was typed.
+        assertEquals("typed since", draftGivenBack("", "typed since"))
+        // Already there (a cleanup run again, a field that still held it): left as it is.
+        assertEquals("sent", draftGivenBack("sent", "sent"))
+        assertEquals("sent\n\ntyped since", draftGivenBack("sent", "sent\n\ntyped since"))
+        // A draft that only begins with the same letters is the person's own.
+        assertEquals("sent\n\nsentence", draftGivenBack("sent", "sentence"))
+    }
 }

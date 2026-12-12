@@ -52,6 +52,8 @@ data class ReconnectPorts(
     val refreshRequests: suspend (machineId: String) -> Unit,
     val refreshHistory: suspend (machineId: String, sessionId: String) -> Unit,
     val clearAttachments: (suspend (UnknownSend) -> Unit)? = null,
+    /** Puts a refused send's files back in the attachment draft ([finishEnd]). */
+    val giveBackAttachments: (suspend (UnknownSend) -> Unit)? = null,
     /** A send whose own write is still in flight: the pass leaves it to its sender. */
     val isActive: ((UnknownSend) -> Boolean)? = null,
     /** Runs the reconciliation of the ledger's sends; the controller holds the machine's lock
@@ -110,7 +112,7 @@ suspend fun reconnectPass(input: ReconnectInput, ports: ReconnectPorts, options:
                 // (accepted, rejected) is settled here whatever the person chose since.
                 if (outcome is SendOutcome.Unknown && ports.discarded?.invoke(send) == true) continue
                 // A store that fails to record the end throws here: the send stays as it was, unreported.
-                settleSend(send, outcome, ports.sends, ports.marks, ports.drafts, ports.now, ports.clearAttachments)
+                settleSend(send, outcome, ports.sends, ports.marks, ports.drafts, ports.now, ports.clearAttachments, ports.giveBackAttachments)
                 outcomes.add(SettledSend(send, outcome))
                 ports.settled?.invoke(send, outcome)
             } finally {
@@ -157,11 +159,13 @@ suspend fun settleSend(
     drafts: Drafts,
     now: () -> Long,
     clearAttachments: (suspend (UnknownSend) -> Unit)? = null,
+    giveBackAttachments: (suspend (UnknownSend) -> Unit)? = null,
 ) {
     when (outcome) {
-        is SendOutcome.Sent -> endSend(send, SendEnd(SendEnd.Kind.Sent, at = now()), sends, marks, drafts, clearAttachments)
+        is SendOutcome.Sent ->
+            endSend(send, SendEnd(SendEnd.Kind.Sent, at = now()), sends, marks, drafts, clearAttachments, giveBackAttachments)
         is SendOutcome.Rejected ->
-            endSend(send, SendEnd(SendEnd.Kind.Rejected, outcome.reason, now()), sends, marks, drafts, clearAttachments)
+            endSend(send, SendEnd(SendEnd.Kind.Rejected, outcome.reason, now()), sends, marks, drafts, clearAttachments, giveBackAttachments)
         is SendOutcome.Unknown -> {
             if (outcome.completionRefused) sends.markCompletionRefused(send.clientMessageId)
             marks.set(send.machineId, send.sessionId, DeliveryMark(DeliveryMark.Kind.Unknown, send.clientMessageId, outcome.reason, now()))
@@ -183,16 +187,21 @@ suspend fun endSend(
     marks: DeliveryMarks,
     drafts: Drafts,
     clearAttachments: (suspend (UnknownSend) -> Unit)? = null,
+    giveBackAttachments: (suspend (UnknownSend) -> Unit)? = null,
 ) {
     val recorded = sends.markEnded(send.clientMessageId, end) ?: return
-    finishQuietly(recorded, sends, marks, drafts, clearAttachments)
+    finishQuietly(recorded, sends, marks, drafts, clearAttachments, giveBackAttachments)
 }
 
 /**
  * The cleanup of a send whose end or discard its entry records, each write anchored to that record
  * and safe to run again. Sent, and a Discard: what the message carried leaves the composer's stores,
  * the draft while it is still the text sent and the records sent out of the attachment draft (an edit
- * and a file added since stay), then the mark. Rejected: the Rejected mark. Failed, a Send again (its
+ * and a file added since stay), then the mark. Rejected: what it carried is given back to the composer's
+ * stores (its text ahead of the draft kept, its files ahead of the files kept), then the Rejected mark.
+ * A send of unknown outcome lives in the ledger and not in the composer, which may hold by then only
+ * what the person typed since: refused, it never arrived, and its text must not be in no store at all
+ * when no chat is open to take it back. Failed, a Send again (its
  * text is being sent anew) and a discard an older build recorded without its choice: the mark, the
  * drafts staying. The conversation has one mark: it is cleared or set only while it is this send's
  * own (or, to set, absent), so a newer send's is never touched. The entry leaves last, so a process
@@ -204,6 +213,7 @@ suspend fun finishEnd(
     marks: DeliveryMarks,
     drafts: Drafts,
     clearAttachments: (suspend (UnknownSend) -> Unit)? = null,
+    giveBackAttachments: (suspend (UnknownSend) -> Unit)? = null,
 ) {
     val end = entry.end
     when {
@@ -211,8 +221,10 @@ suspend fun finishEnd(
             clearWhatItCarried(entry, drafts, clearAttachments)
             clearOwnMark(entry, marks)
         }
-        end?.kind == SendEnd.Kind.Rejected ->
+        end?.kind == SendEnd.Kind.Rejected -> {
+            giveBackWhatItCarried(entry, drafts, giveBackAttachments)
             setOwnMark(entry, marks, DeliveryMark(DeliveryMark.Kind.Rejected, entry.clientMessageId, end.reason, end.at))
+        }
         end == null && entry.discarded && entry.choice == DiscardChoice.Discard -> {
             clearWhatItCarried(entry, drafts, clearAttachments)
             clearOwnMark(entry, marks)
@@ -231,6 +243,17 @@ private suspend fun clearWhatItCarried(entry: UnknownSend, drafts: Drafts, clear
     clearAttachments?.invoke(entry)
 }
 
+/**
+ * The draft holding the text of a send that never arrived, ahead of what it kept ([draftGivenBack],
+ * which leaves alone a draft that already opens with it), and the records sent back in the attachment draft.
+ */
+private suspend fun giveBackWhatItCarried(entry: UnknownSend, drafts: Drafts, giveBackAttachments: (suspend (UnknownSend) -> Unit)?) {
+    val stored = drafts.get(entry.machineId, entry.sessionId)
+    val given = draftGivenBack(entry.draftText ?: entry.text, stored)
+    if (given != stored) drafts.set(entry.machineId, entry.sessionId, given)
+    giveBackAttachments?.invoke(entry)
+}
+
 /** [finishEnd], a failure of which leaves the entry recorded for the next start or pass. */
 internal suspend fun finishQuietly(
     entry: UnknownSend,
@@ -238,9 +261,10 @@ internal suspend fun finishQuietly(
     marks: DeliveryMarks,
     drafts: Drafts,
     clearAttachments: (suspend (UnknownSend) -> Unit)?,
+    giveBackAttachments: (suspend (UnknownSend) -> Unit)? = null,
 ) {
     try {
-        finishEnd(entry, sends, marks, drafts, clearAttachments)
+        finishEnd(entry, sends, marks, drafts, clearAttachments, giveBackAttachments)
     } catch (error: CancellationException) {
         throw error
     } catch (_: Exception) {
@@ -443,7 +467,7 @@ class DeliveryController(
                     inFlight(clientMessageId) -> DiscardResult.InFlight
                     // Ended before the press, its cleanup not over (a store that failed): finished now, and said.
                     entry != null && end != null -> {
-                        finishQuietly(entry, sends, marks, drafts, clearAttachments)
+                        finishQuietly(entry, sends, marks, drafts, clearAttachments, giveBackAttachments)
                         when (end.kind) {
                             SendEnd.Kind.Sent -> DiscardResult.AlreadyDelivered
                             SendEnd.Kind.Rejected -> DiscardResult.AlreadyRejected
@@ -453,7 +477,7 @@ class DeliveryController(
                     entry != null -> {
                         if (recorded && entry.discarded) {
                             // Carried out from its record; a cleanup the store refuses midway stays recorded for the next start or pass.
-                            finishQuietly(entry, sends, marks, drafts, clearAttachments)
+                            finishQuietly(entry, sends, marks, drafts, clearAttachments, giveBackAttachments)
                             DiscardResult.Discarded
                         } else {
                             DiscardResult.NotSaved
@@ -504,7 +528,7 @@ class DeliveryController(
         for (send in sends.forMachine(machineId)) {
             if (!send.decided || active.contains(send.clientMessageId)) continue
             if (decisions[send.clientMessageId] == Decision.Discarded) continue
-            finishQuietly(send, sends, marks, drafts, clearAttachments)
+            finishQuietly(send, sends, marks, drafts, clearAttachments, giveBackAttachments)
         }
     }
 
@@ -536,6 +560,17 @@ class DeliveryController(
             if (remaining.size < kept.size) {
                 if (remaining.isEmpty()) kv.remove(key) else kv.set(key, JsonArray(remaining).toString())
             }
+        }
+    }
+
+    /** The records a refused send carried go back in the attachment draft, ahead of the files kept; one already there is not added twice. */
+    private val giveBackAttachments: suspend (UnknownSend) -> Unit = { send ->
+        val sent = send.attachments.orEmpty().map(AttachmentJson::encode)
+        if (sent.isNotEmpty()) {
+            val key = attachmentDraftKey(send.machineId, send.sessionId)
+            val kept = kv.get(key)?.let(::recordsOf).orEmpty()
+            val missing = sent.filterNot { it in kept }
+            if (missing.isNotEmpty()) kv.set(key, JsonArray(missing + kept).toString())
         }
     }
 
@@ -622,7 +657,7 @@ class DeliveryController(
                 is SendOutcome.Unknown -> null
             }
             if (end == null) {
-                settleSend(send, outcome, sends, marks, drafts, clock::now, clearAttachments)
+                settleSend(send, outcome, sends, marks, drafts, clock::now, clearAttachments, giveBackAttachments)
                 return outcome
             }
             val recorded = try {
@@ -633,7 +668,7 @@ class DeliveryController(
                 return SendOutcome.Unknown(send.clientMessageId, END_NOT_SAVED)
             }
             noteSettled(send.clientMessageId, outcome)
-            if (recorded != null) finishQuietly(recorded, sends, marks, drafts, clearAttachments)
+            if (recorded != null) finishQuietly(recorded, sends, marks, drafts, clearAttachments, giveBackAttachments)
             return outcome
         } finally {
             active.remove(send.clientMessageId)
@@ -667,6 +702,7 @@ class DeliveryController(
                     refreshRequests = refreshRequests,
                     refreshHistory = refreshHistory,
                     clearAttachments = clearAttachments,
+                    giveBackAttachments = giveBackAttachments,
                     isActive = { active.contains(it.clientMessageId) },
                     exclusive = { block ->
                         passLock(machineId).withLock {

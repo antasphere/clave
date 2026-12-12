@@ -228,4 +228,81 @@ class DeliveryControllerTest {
         env.delivery.finish(withFile, SendOutcome.Sent(withFile.clientMessageId, reconciled = false))
         assertEquals("the file added since, alone", AttachmentJson.encodeList(listOf(added)), env.kv.get(attachmentDraftKey("m", "s")))
     }
+
+
+    // A send of unknown outcome lives in the ledger, the composer's stores holding by then only
+    // what the person typed since: what a later check finds decides what those stores hold.
+
+    private val sentFile = com.clave.core.contract.FileAttachment(
+        id = "f-1", label = "Image #1", path = "/p.png", name = "p.png", mimeType = "image/png", size = 3,
+        delivery = com.clave.core.contract.FileDelivery.Image,
+    )
+    private val addedSince = sentFile.copy(id = "f-2", label = "Image #2", path = "/q.png", name = "q.png")
+
+    /** A send with a file whose outcome nobody knows, then the composer's stores as the chat leaves them: what was typed and added since. */
+    private suspend fun Env.unknownSendThenTypedSince(id: String): UnknownSend {
+        val send = sendOf(id).copy(attachments = listOf(sentFile))
+        drafts.set("m", "s", "  original bytes  ")
+        kv.set(attachmentDraftKey("m", "s"), AttachmentJson.encodeList(listOf(sentFile)))
+        send(
+            send,
+            ports(
+                write = { throw SendFailure(SendFailure.Kind.Protocol, "unreadable", status = 200) },
+                status = { WriteStatus(WriteStatusKind.Unknown) },
+            ),
+        )
+        assertEquals(DeliveryMark.Kind.Unknown, delivery.marks.get("m", "s")?.kind)
+        drafts.set("m", "s", "typed since")
+        kv.set(attachmentDraftKey("m", "s"), AttachmentJson.encodeList(listOf(addedSince)))
+        return send
+    }
+
+    private suspend fun Env.reconnectAnswering(status: WriteStatus): Int {
+        var writes = 0
+        delivery.reconnect(
+            machineId = "m",
+            openConversations = emptyList(),
+            write = { writes++; WriteAnswer(WriteAnswerStatus.Accepted) },
+            status = { status },
+            refreshRequests = {},
+            refreshHistory = { _, _ -> },
+        )
+        return writes
+    }
+
+    @Test
+    fun `an unknown send found delivered leaves the stores with what was typed and added since, alone`() = runTest {
+        val env = Env()
+        env.unknownSendThenTypedSince("message-5000")
+        assertEquals(0, env.reconnectAnswering(WriteStatus(WriteStatusKind.Accepted)))
+        assertEquals("typed since", env.drafts.get("m", "s"))
+        assertEquals(AttachmentJson.encodeList(listOf(addedSince)), env.kv.get(attachmentDraftKey("m", "s")))
+        assertNull(env.delivery.marks.get("m", "s"))
+        assertTrue(env.delivery.sends.list().isEmpty())
+    }
+
+    @Test
+    fun `an unknown send found refused is given back to the stores, ahead of what was typed and added since`() = runTest {
+        val env = Env()
+        env.unknownSendThenTypedSince("message-5001")
+        assertEquals(0, env.reconnectAnswering(WriteStatus(WriteStatusKind.Rejected, reason = "The agent would not take it.")))
+        assertEquals("  original bytes  \n\ntyped since", env.drafts.get("m", "s"))
+        assertEquals(AttachmentJson.encodeList(listOf(sentFile, addedSince)), env.kv.get(attachmentDraftKey("m", "s")))
+        val mark = env.delivery.marks.get("m", "s")
+        assertEquals(DeliveryMark.Kind.Rejected, mark?.kind)
+        assertEquals("The agent would not take it.", mark?.reason)
+        assertTrue(env.delivery.sends.list().isEmpty())
+    }
+
+    @Test
+    fun `a refused send whose text the stores still hold is not written into them twice`() = runTest {
+        val env = Env()
+        val record = sendOf("message-5002").copy(attachments = listOf(sentFile))
+        env.drafts.set("m", "s", "  original bytes  ")
+        env.kv.set(attachmentDraftKey("m", "s"), AttachmentJson.encodeList(listOf(sentFile)))
+        env.delivery.begin(record)
+        env.delivery.finish(record, SendOutcome.Rejected(record.clientMessageId, "no"))
+        assertEquals("  original bytes  ", env.drafts.get("m", "s"))
+        assertEquals(AttachmentJson.encodeList(listOf(sentFile)), env.kv.get(attachmentDraftKey("m", "s")))
+    }
 }
