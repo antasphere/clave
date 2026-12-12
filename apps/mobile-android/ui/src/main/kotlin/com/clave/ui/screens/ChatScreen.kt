@@ -628,16 +628,15 @@ private fun Transcript(
     LaunchedEffect(sends) { if (sends > 0) list.scrollToItem(0) }
 
     val loadOlder by rememberUpdatedState(onLoadOlder)
-    val count by rememberUpdatedState(newestFirst.size + if (state.loadingOlder) 1 else 0)
     val atOldest by remember(list) {
         derivedStateOf {
             val info = list.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            // While the counts differ the list has not laid these rows out yet, and its last
-            // row is the one before the change: a page just put in front is not "the oldest".
-            info.totalItemsCount == count && count > 0 && last >= count - 1
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 1
         }
     }
+    // Asked when the effect runs, after the frame has laid the rows out: with keys that hold, a
+    // page just put in front has left the reader where they were, away from the oldest row.
     LaunchedEffect(atOldest, state.hasOlder, state.loadingOlder) {
         if (atOldest && state.hasOlder && !state.loadingOlder) loadOlder()
     }

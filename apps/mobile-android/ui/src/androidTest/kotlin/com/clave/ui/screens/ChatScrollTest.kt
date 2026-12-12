@@ -134,6 +134,29 @@ class ChatScrollTest {
         rule.runOnIdle { assertEquals(1, olders) }
     }
 
+    /**
+     * The reader went on up while the page was read and is looking at "Reading earlier
+     * messages…", the list's last row, when the page arrives: the page takes that row's place
+     * and no other page is asked for, since the reader is not at the oldest row any more.
+     */
+    @Test
+    fun aPageThatArrivesUnderTheReadersEyesAsksForNoOtherOne() {
+        val recent = messages(40..79)
+        show(state(recent).copy(hasOlder = true))
+        val transcript = rule.onNodeWithTag("chat-transcript")
+        transcript.performScrollToIndex(recent.size - 1)
+        rule.runOnIdle { assertEquals(1, olders) }
+        shown = shown.copy(loadingOlder = true)
+        rule.waitForIdle()
+        transcript.performScrollToIndex(recent.size)
+        rule.onNodeWithText("Reading earlier messages…", useUnmergedTree = true).assertIsDisplayed()
+        rule.runOnIdle { assertEquals(1, olders) }
+        shown = state(messages(0..39) + recent, first = -40).copy(hasOlder = true)
+        rule.waitForIdle()
+        rule.onNodeWithText("Reading earlier messages…", useUnmergedTree = true).assertDoesNotExist()
+        rule.runOnIdle { assertEquals(1, olders) }
+    }
+
     @Test
     fun insideALongNewestAnswerTheWayBackToTheLatestIsOffered() {
         val entries = messages(0..2) + Entry.Assistant(paragraphs(1..60), final = true, at = now + 100)
