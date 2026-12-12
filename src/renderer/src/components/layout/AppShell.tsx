@@ -1160,24 +1160,24 @@ export function AppShell(): React.JSX.Element {
             {/* view-fade-in re-fires each time a hidden panel is shown (display:none
                 kills the animation, re-display restarts it). Terminals stay instant. */}
             <div
-              className={activeView === 'settings' ? 'flex-1 flex min-h-0 view-fade-in' : 'hidden'}
+              className={activeView === 'settings' ? 'flex-1 flex min-h-0 min-w-0 view-fade-in' : 'hidden'}
             >
               <SettingsPanel />
             </div>
             <div
-              className={activeView === 'agents' ? 'flex-1 flex min-h-0 view-fade-in' : 'hidden'}
+              className={activeView === 'agents' ? 'flex-1 flex min-h-0 min-w-0 view-fade-in' : 'hidden'}
             >
               <AgentChatPanel />
             </div>
             <div
               className={
-                activeView === 'extensions' ? 'flex-1 flex min-h-0 view-fade-in' : 'hidden'
+                activeView === 'extensions' ? 'flex-1 flex min-h-0 min-w-0 view-fade-in' : 'hidden'
               }
             >
               <ExtensionsPanel />
             </div>
             {activeView === 'ongoing' && (
-              <div className="flex-1 flex min-h-0 view-fade-in">
+              <div className="flex-1 flex min-h-0 min-w-0 view-fade-in">
                 <OngoingPage />
               </div>
             )}

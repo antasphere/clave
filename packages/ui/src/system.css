@@ -2448,6 +2448,10 @@ canvas[data-orb-state] {
    column. The Extensions pane is the same shape and takes the same class. */
 .settings-scroller {
   flex: 1 1 0%;
+  /* A flex item's floor is its content's widest line: without this, a narrow
+     column (both sidebars open) left the page at that width, clipped by the
+     card under the right sidebar instead of narrowing with it. */
+  min-width: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
