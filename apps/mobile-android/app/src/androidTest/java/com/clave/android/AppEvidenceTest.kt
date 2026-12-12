@@ -320,8 +320,8 @@ class AppEvidenceTest {
     fun anUnreachableMachineIsSaidAndComesBack() {
         openEchoChat()
         val notices = listOf(
-            "Not reachable: the machine is not answering right now.",
-            "Connecting: the machine is not answering right now.",
+            "Not reachable: $machineName is not answering.",
+            "Connecting to $machineName…",
         )
         fun noticeShown() = notices.any { rule.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
         rule.waitForIdle()

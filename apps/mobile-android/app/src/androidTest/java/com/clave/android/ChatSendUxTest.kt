@@ -1,0 +1,277 @@
+package com.clave.android
+
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.printToString
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import com.clave.android.fake.FakeMachineServer
+import com.clave.core.chat.attachmentDraftKey
+import com.clave.core.notifications.DeepLink
+import com.clave.core.notifications.toUri
+import com.clave.core.state.LAST_MACHINE_KEY
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+
+private const val UX_STAND_IN = "Stand-in "
+private const val UX_WAIT_MS = 15_000L
+private const val UX_PACKAGE = "com.clave.app.android.debug"
+
+/** No last machine to open on and no stand-in left by an interrupted run. */
+private class UxCleanStart : ExternalResource() {
+    override fun before() = runBlocking {
+        val app = services(InstrumentationRegistry.getInstrumentation().targetContext)
+        val owner = withTimeout(UX_WAIT_MS) { app.restoredOwner() }
+        owner.kv.remove(LAST_MACHINE_KEY)
+        owner.store.loadMachines()
+        for (machine in owner.store.state.value.machines) {
+            if (machine.id.startsWith("dev:") && machine.name.startsWith(UX_STAND_IN)) owner.store.removeDeveloperMachine(machine.id)
+        }
+    }
+}
+
+/**
+ * A send as the person lives it, in the composed app on the device against the stand-in machine
+ * with its write held: the message is in the transcript at once and the field is free; the
+ * keyboard goes on purpose; the conversation's own copy takes the place of the phone's, once;
+ * a send that is refused gives its words back, ahead of what was typed meanwhile. And the chat
+ * is still the same chat after the requests were opened over it.
+ */
+@RunWith(AndroidJUnit4::class)
+class ChatSendUxTest {
+    private val rule = createAndroidComposeRule<MainActivity>()
+
+    @get:Rule
+    val chain: RuleChain = RuleChain.outerRule(UxCleanStart()).around(rule)
+
+    private lateinit var server: FakeMachineServer
+    private var machineId: String? = null
+
+    private val nonce = Integer.toHexString((System.nanoTime() and 0xffffff).toInt())
+    private val machineName = "${UX_STAND_IN}ux $nonce"
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val app get() = services(instrumentation.targetContext)
+
+    @Before
+    fun startServer() {
+        server = FakeMachineServer(TOKEN)
+    }
+
+    @After
+    fun cleanUp() {
+        try {
+            server.holdWrites?.countDown()
+            runBlocking {
+                val id = machineId ?: return@runBlocking
+                val owner = owner()
+                clearConversation(owner, id)
+                owner.store.removeDeveloperMachine(id)
+            }
+        } finally {
+            server.close()
+        }
+    }
+
+    private suspend fun owner(): OwnerSession = withTimeout(UX_WAIT_MS) { app.restoredOwner() }
+
+    private suspend fun addStandIn(): String =
+        owner().store.addDeveloperMachine(server.url, TOKEN, machineName).id.also { machineId = it }
+
+    private suspend fun clearConversation(owner: OwnerSession, machineId: String) {
+        val delivery = owner.services.delivery
+        for (send in delivery.sends.list()) if (send.machineId == machineId) delivery.sends.remove(send.clientMessageId)
+        delivery.marks.clear(machineId, FakeMachineServer.SESSION_ID)
+        owner.services.drafts.clear(machineId, FakeMachineServer.SESSION_ID)
+        owner.kv.remove(attachmentDraftKey(machineId, FakeMachineServer.SESSION_ID))
+    }
+
+    private fun openChat(machineId: String) {
+        instrumentation.context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(DeepLink.Chat(machineId, FakeMachineServer.SESSION_ID, "Echo chat").toUri()))
+                .setPackage(UX_PACKAGE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        waitForText("Hello back.")
+        rule.waitUntil("the chat subscribed", UX_WAIT_MS) { server.subscribers > 0 }
+    }
+
+    private fun waitForText(text: String, timeoutMs: Long = UX_WAIT_MS) = rule.waitUntil("the text \"$text\" on screen", timeoutMs) {
+        rule.onAllNodesWithText(text, substring = true, useUnmergedTree = true).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+    }
+
+    private fun waitForNoText(text: String, timeoutMs: Long = UX_WAIT_MS) = rule.waitUntil("the text \"$text\" gone", timeoutMs) {
+        rule.onAllNodesWithText(text, substring = true, useUnmergedTree = true).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+    }
+
+    private fun count(text: String): Int = rule.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().size
+
+    private fun screen(): String = rule.onRoot(useUnmergedTree = true).printToString()
+
+    private fun SemanticsNodeInteraction.editableText(): String? =
+        fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
+
+    private fun composerText(): String? = rule.onNodeWithContentDescription("Message").editableText()
+
+    private fun writes() = server.requests.filter { it.method == "POST" && it.path == "/sessions/write" }
+
+    private fun timelines() = server.requests.count { it.method == "GET" && it.path == "/sessions/timeline" }
+
+    private fun imeBottom(): Int = rule.runOnUiThread {
+        ViewCompat.getRootWindowInsets(rule.activity.window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+    }
+
+    /** The screen as the person sees it, status bar and keyboard included, into the app's `evidence/` folder. */
+    private fun screenshot(name: String) {
+        rule.waitForIdle()
+        val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "evidence").apply { mkdirs() }
+        assertTrue("the screenshot $name was written", UiDevice.getInstance(instrumentation).takeScreenshot(File(folder, name)))
+    }
+
+    /** The input type the focused field asked the keyboard for, as the system's own dump says it. */
+    private fun focusedInputType(): Int? {
+        val dump = UiDevice.getInstance(instrumentation).executeShellCommand("dumpsys input_method")
+        val found = Regex("inputType=0x([0-9a-fA-F]+)").findAll(dump).map { it.groupValues[1].toInt(16) }.toList()
+        return found.firstOrNull { it != 0 }
+    }
+
+    @Test
+    fun aSendShowsTheMessageAtOnceKeepsTheFieldAndPutsTheKeyboardAway() = runBlocking {
+        val id = addStandIn()
+        clearConversation(owner(), id)
+        openChat(id)
+        val hold = CountDownLatch(1)
+        server.holdWrites = hold
+        val field = rule.onNodeWithContentDescription("Message")
+        field.performTextInput(SENT)
+        rule.waitUntil("the keyboard up", UX_WAIT_MS) { imeBottom() > 0 }
+        // The composer asks for a keyboard that starts sentences with a capital (TYPE_TEXT_FLAG_CAP_SENTENCES).
+        val inputType = focusedInputType()
+        assertTrue("the composer's keyboard capitalises sentences: inputType=${inputType?.toString(16)}", inputType != null && inputType and 0x4000 != 0)
+        rule.tapSendAtRest(UX_WAIT_MS)
+        rule.waitUntil("the write out", UX_WAIT_MS) { writes().size == 1 }
+
+        // The write is held: the message is in the transcript already, said to be on its way.
+        waitForText("Sending…")
+        assertEquals("the message is drawn once, by the phone: ${screen()}", 1, count(SENT))
+        assertEquals("the field is free for the next message", "", composerText())
+        field.assertIsEnabled()
+        assertTrue("the round button waits", rule.onAllNodesWithContentDescription("Sending").fetchSemanticsNodes().isNotEmpty())
+        rule.waitUntil("the keyboard put away by the send", UX_WAIT_MS) { imeBottom() == 0 }
+        screenshot("ux-send-on-its-way.png")
+
+        // The next message is drafted while the first is out.
+        field.performTextInput(NEXT)
+        hold.countDown()
+        server.holdWrites = null
+        waitForText("pong")
+        waitForNoText("Sending…")
+        assertEquals("the conversation's copy took the place of the phone's: ${screen()}", 1, count(SENT))
+        assertEquals("what was typed meanwhile is still the draft", NEXT, composerText())
+        assertEquals("one send is one write", 1, writes().size)
+        screenshot("ux-send-landed.png")
+    }
+
+    @Test
+    fun aRefusedSendGivesItsWordsBackAheadOfWhatWasTypedSince() = runBlocking {
+        val id = addStandIn()
+        val owner = owner()
+        clearConversation(owner, id)
+        openChat(id)
+        val hold = CountDownLatch(1)
+        server.holdWrites = hold
+        server.refuseWritesWith = 403
+        val field = rule.onNodeWithContentDescription("Message")
+        field.performTextInput(SENT)
+        rule.tapSendAtRest(UX_WAIT_MS)
+        rule.waitUntil("the write out", UX_WAIT_MS) { writes().size == 1 }
+        waitForText("Sending…")
+        field.performTextInput(NEXT)
+        hold.countDown()
+        server.holdWrites = null
+        waitForText(REFUSED)
+        waitForNoText("Sending…")
+        rule.waitUntil("the refused words back in the field: ${composerText()}", UX_WAIT_MS) { composerText() == "$SENT\n\n$NEXT" }
+        assertEquals("nothing of it stays in the transcript: ${screen()}", 0, count(SENT))
+        SystemClock.sleep(600)
+        assertEquals("and the stored draft holds both", "$SENT\n\n$NEXT", owner.services.drafts.get(id, FakeMachineServer.SESSION_ID))
+        assertEquals("the refused send is one write, never repeated", 1, writes().size)
+        screenshot("ux-send-refused.png")
+    }
+
+    @Test
+    fun theRequestsOpenedOverAChatLeaveItTheSameChat() = runBlocking {
+        val id = addStandIn()
+        clearConversation(owner(), id)
+        openChat(id)
+        val read = timelines()
+        rule.onNode(hasContentDescription("Requests,", substring = true)).performClick()
+        waitForText("Open chat")
+        // The list says whose request it is, and the way back in is the chat it came from.
+        rule.onNodeWithText("Open chat").performClick()
+        waitForText("Hello back.")
+        rule.waitForIdle()
+        SystemClock.sleep(500)
+        assertEquals("the conversation was not read again", read, timelines())
+        assertEquals("and its subscription never left", 1, server.subscribers)
+        assertEquals("one chat on screen, not a second over the list", 1, rule.onAllNodesWithContentDescription("Message").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun retryOnAMachineThatDoesNotAnswerReachesItNowAndTheChatIsLiveAgain() = runBlocking {
+        val id = addStandIn()
+        clearConversation(owner(), id)
+        openChat(id)
+        server.pushDown = true
+        server.dropPush()
+        waitForText("Not reachable: $machineName is not answering.", timeoutMs = 30_000)
+        // Long enough for the automatic attempts to space out to several seconds.
+        SystemClock.sleep(6_000)
+        screenshot("ux-not-reachable.png")
+        server.pushDown = false
+        rule.onNodeWithText("Retry").performClick()
+        waitForNoText("Not reachable", timeoutMs = 5_000)
+        rule.waitUntil("the conversation subscribed on the new connection", UX_WAIT_MS) { server.subscribers == 1 }
+        // Live again: a message goes and its answer arrives on the stream.
+        rule.onNodeWithContentDescription("Message").performTextInput(SENT)
+        rule.tapSendAtRest(UX_WAIT_MS)
+        waitForText("pong")
+        assertEquals("one write", 1, writes().size)
+        assertEquals("the message once", 1, count(SENT))
+    }
+
+    private companion object {
+        const val TOKEN = "test-token"
+        const val SENT = "ship it today"
+        const val NEXT = "and tag it"
+        const val REFUSED = "This device may not write to that session."
+    }
+}

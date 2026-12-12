@@ -2,22 +2,33 @@ package com.clave.android.ui
 
 import com.clave.core.auth.AuthPhase
 import com.clave.core.auth.AuthStatus
+import com.clave.core.chat.Conversation
 import com.clave.core.chat.DeliveryMark
+import com.clave.core.chat.PendingTurn
+import com.clave.core.chat.Transcript
 import com.clave.core.chat.UnknownSend
 import com.clave.core.chat.attachmentKind
-import com.clave.core.chat.groupEntries
+import com.clave.core.chat.echoed
 import com.clave.core.chat.hasMore
+import com.clave.core.chat.isQuestion
 import com.clave.core.chat.markerOf
 import com.clave.core.chat.phoneSessionState
-import com.clave.core.chat.visibleEntries
+import com.clave.core.chat.providerLabel
+import com.clave.core.chat.describeRequest
+import com.clave.core.chat.readingOf
+import com.clave.core.chat.transcriptOf
+import com.clave.core.chat.workingSince
 import com.clave.core.contract.AgentState
 import com.clave.core.contract.Attachment
 import com.clave.core.contract.FileAttachment
 import com.clave.core.contract.GroupAttachment
 import com.clave.core.contract.LaunchProfilePreferencesView
 import com.clave.core.contract.LaunchProfileView
+import com.clave.core.contract.PendingRequest
 import com.clave.core.contract.RequestKind
 import com.clave.core.contract.SessionAttachment
+import com.clave.core.contract.Transport
+import com.clave.core.contract.SessionEvent
 import com.clave.core.devices.MachineAddress
 import com.clave.core.notifications.DeepLink
 import com.clave.core.notifications.InitialRoute
@@ -27,12 +38,17 @@ import com.clave.core.state.chatProfilesOf
 import com.clave.core.state.conversationKey
 import com.clave.core.state.orderProfiles
 import com.clave.ui.screens.AccountState
+import com.clave.ui.chat.FormDraft
+import com.clave.ui.chat.PromptView
 import com.clave.ui.screens.AddressRow
 import com.clave.ui.screens.ChatComposerState
 import com.clave.ui.screens.ChatScreenState
+import com.clave.ui.screens.ComposerNoticeView
 import com.clave.ui.screens.LaunchScreenState
 import com.clave.ui.screens.MachineRow
 import com.clave.ui.screens.MachinesScreenState
+import com.clave.ui.screens.PendingTurnView
+import com.clave.ui.screens.RequestSessionView
 import com.clave.ui.screens.RequestsScreenState
 import com.clave.ui.screens.UnknownSendView
 import com.clave.ui.screens.basename
@@ -49,12 +65,24 @@ import com.clave.ui.theme.Reachability
 
 /** What one open conversation's composer holds beside the store: the chat's own state. */
 data class ChatSessionState(
+    /** The field's text. A send takes its text out of the field at once ([pending] holds it). */
     val draft: String = "",
     val attachments: List<Attachment> = emptyList(),
     val sending: Boolean = false,
-    val attaching: Boolean = false,
+    /** How many picked files are still being read and uploaded; Send waits for them. */
+    val uploads: Int = 0,
     /** The last send's or attachment's sentence: a refusal, a note, a failure. */
     val error: String? = null,
+    /** [error] is a failed send's: its text is back in the field and can go again. */
+    val errorRetry: Boolean = false,
+    /**
+     * The message on its way, or sent and not said by the conversation yet: the transcript
+     * draws it dimmed until [echoed]. A send that did not land gives its text back to the
+     * field and leaves nothing here.
+     */
+    val pending: PendingTurn? = null,
+    /** What the person has filled in on each open form of this conversation, by request id. */
+    val forms: Map<String, FormDraft> = emptyMap(),
     /** The send of this conversation whose delivery the phone could not confirm. */
     val unknownSend: UnknownSend? = null,
     val deliveryMark: DeliveryMark? = null,
@@ -168,22 +196,92 @@ fun launchState(
     )
 }
 
-/** A machine's pending requests; loading until the first answer is in. */
+/**
+ * A pending request as the session's own stream would say it: the chat's reading of a
+ * permission (its sentence in the reader's words, its command or change as code) is written
+ * for that shape, and the request list carries the same fields under the same names.
+ */
+private fun asSessionRequest(request: PendingRequest): SessionEvent.PermissionRequest = SessionEvent.PermissionRequest(
+    id = request.providerRequestId ?: request.id,
+    description = request.description,
+    options = request.options.orEmpty(),
+    toolName = request.toolName,
+    input = request.input,
+    detail = request.detail,
+    questions = request.questions,
+)
+
+/**
+ * A listed permission as the chat's docked card draws it, so the place a notification opens
+ * says as much as the chat does: the request in the reader's words, its path, its command or
+ * change as code, and the host's reading of what it does when [conversation] (the session's,
+ * if this phone has it open) heard one. Null for a question or a secret, which have their own
+ * forms. [busy]: its answer is on its way.
+ */
+fun requestPrompt(request: PendingRequest, provider: String, conversation: Conversation?, busy: Boolean): PromptView? {
+    if (request.kind == RequestKind.Secret || !request.questions.isNullOrEmpty() || request.options.isNullOrEmpty()) return null
+    val asked = asSessionRequest(request)
+    if (isQuestion(asked)) return null
+    val described = describeRequest(asked, if (provider.isEmpty()) "the agent" else providerLabel(provider))
+    // The reading comes on the session's stream: with no conversation it never will, so nothing is promised.
+    val reading = conversation?.let { readingOf(asked, it.explained[asked.id], open = true) }
+    return PromptView(
+        id = request.id,
+        title = described.title,
+        target = described.target.ifEmpty { null },
+        // A request that carries neither a path nor a command still says what it asks in its own words.
+        detail = request.detail
+            ?: request.description.takeIf { described.code == null && described.target.isEmpty() && it != described.title },
+        code = described.code,
+        language = described.language,
+        level = reading?.level,
+        levelLabel = reading?.levelLabel,
+        sentence = reading?.sentence,
+        mismatch = reading?.mismatch == true,
+        note = reading?.note,
+        options = request.options.orEmpty().map { it.id to it.label },
+        count = 1,
+        answering = busy,
+    )
+}
+
+/**
+ * A machine's pending requests; loading until the first answer is in. Each request's session is
+ * named (its title and its workspace) so the list says who asks, and each permission carries
+ * what the chat's card shows for it. [highlighted] is the request a link named.
+ */
 fun requestsState(
     store: StoreState,
     machineId: String,
     busy: Set<String>,
     notices: Map<String, String>,
+    highlighted: String? = null,
 ): RequestsScreenState {
     val requests = store.requests[machineId]
+    val pending = requests?.snapshot?.pending.orEmpty()
+    val sessions = store.sessions[machineId].orEmpty().associateBy { it.id }
+    val workspaces = store.workspaces[machineId].orEmpty().associateBy { it.id }
     return RequestsScreenState(
         machineName = store.machines.firstOrNull { it.id == machineId }?.name,
         loading = requests == null || requests.loading,
         unavailable = requests?.unavailable ?: false,
         error = requests?.error,
-        pending = requests?.snapshot?.pending.orEmpty(),
+        pending = pending,
         busy = busy,
         notices = notices,
+        sessions = pending.map { it.sessionId }.distinct().mapNotNull { id ->
+            val session = sessions[id] ?: return@mapNotNull null
+            id to RequestSessionView(
+                title = session.title.ifEmpty { basename(session.cwd) },
+                workspace = session.workspaceId?.let { workspaces[it]?.name },
+                opens = session.transport == Transport.Events,
+            )
+        }.toMap(),
+        prompts = pending.mapNotNull { request ->
+            val conversation = store.conversations[conversationKey(machineId, request.sessionId)]?.conversation
+            requestPrompt(request, sessions[request.sessionId]?.provider.orEmpty(), conversation, request.id in busy)?.let { request.id to it }
+        }.toMap(),
+        highlighted = highlighted,
     )
 }
 
@@ -210,6 +308,11 @@ fun conversationEnded(state: ConversationState): Boolean =
  * flight, which records one of its own), and the requests of this session waiting on the
  * person, labelled by the kind of the first: an approval or an answer. [title] is the route's,
  * used until the session list names the session.
+ *
+ * The message the chat just sent is drawn until the conversation says it; a failed send's or an
+ * attachment's sentence goes above the composer, the conversation's own error (a page that
+ * did not load) stays over the transcript. [transcript] is the conversation's, handed in by a
+ * caller that keeps it across the recompositions that do not change the conversation.
  */
 fun chatState(
     store: StoreState,
@@ -218,10 +321,13 @@ fun chatState(
     chat: ChatSessionState,
     now: Long,
     title: String? = null,
+    transcript: Transcript? = null,
 ): ChatScreenState {
     val key = conversationKey(machineId, sessionId)
     val conversationState = store.conversations[key] ?: ConversationState()
     val conversation = conversationState.conversation
+    val drawn = transcript ?: transcriptOf(conversation)
+    val pending = chat.pending?.takeUnless { echoed(conversation, it) }
     val cursor = conversationState.cursor
     val session = store.sessions[machineId]?.firstOrNull { it.id == sessionId }
     val serverState = if (cursor.loaded || session == null) conversation.state else session.state
@@ -231,13 +337,13 @@ fun chatState(
         title = session?.let { it.title.ifEmpty { basename(it.cwd) } } ?: title?.takeIf { it.isNotEmpty() } ?: "Chat",
         machineName = store.machines.firstOrNull { it.id == machineId }?.name,
         provider = session?.provider ?: "",
-        blocks = groupEntries(visibleEntries(conversation.entries)),
+        blocks = drawn.blocks,
         status = phoneSessionState(serverState, store.fatal[key]).toStatus(),
         reachability = reachabilityOf(store, machineId),
         loaded = cursor.loaded,
         hasOlder = hasMore(cursor),
         loadingOlder = cursor.loading,
-        error = chat.error ?: conversationState.error,
+        error = conversationState.error,
         ended = conversationEnded(conversationState),
         exitCode = conversation.exitCode,
         working = conversation.state == AgentState.Working,
@@ -245,6 +351,7 @@ fun chatState(
             text = chat.draft,
             attachments = chat.attachments.map(::attachmentChip),
             sending = chat.sending,
+            uploading = chat.uploads,
             deliveryMark = when (mark?.kind) {
                 null -> null
                 DeliveryMark.Kind.Unknown -> mark.reason
@@ -258,6 +365,13 @@ fun chatState(
         },
         expanded = chat.expanded,
         now = now,
+        blockKeys = drawn.keys,
+        pendingTurn = pending?.let { PendingTurnView(it.text, it.attachments.map(::attachmentChip)) },
+        workingSince = workingSince(conversation, pending),
+        // Retry sends the draft again: not while a choice on an unknown delivery is still owed.
+        notice = chat.error?.let { ComposerNoticeView(it, retry = chat.errorRetry && chat.unknownSend == null && !chat.sending) },
+        forms = chat.forms,
+        workspaceName = session?.workspaceId?.let { id -> store.workspaces[machineId]?.firstOrNull { it.id == id }?.name },
     )
 }
 

@@ -9,9 +9,15 @@ import com.clave.core.chat.Conversation
 import com.clave.core.chat.DeliveryMark
 import com.clave.core.chat.Entry
 import com.clave.core.chat.HistoryCursor
+import com.clave.core.chat.PendingTurn
+import com.clave.core.chat.transcriptOf
 import com.clave.core.chat.Reachability as CoreReachability
 import com.clave.core.chat.UnknownSend
+import com.clave.core.contract.AgentQuestion
 import com.clave.core.contract.AgentState
+import com.clave.core.contract.IdLabel
+import com.clave.core.contract.RiskLevel
+import com.clave.core.contract.SessionEvent
 import com.clave.core.contract.LaunchProfilePreferencesView
 import com.clave.core.contract.LaunchProfileView
 import com.clave.core.contract.LauncherFamily
@@ -35,6 +41,10 @@ import com.clave.core.state.RequestsState
 import com.clave.core.state.StoreState
 import com.clave.core.state.conversationKey
 import com.clave.ui.screens.AddressRow
+import com.clave.ui.screens.ComposerNoticeView
+import com.clave.ui.screens.PendingTurnView
+import com.clave.ui.screens.RequestSessionView
+import kotlinx.serialization.json.Json
 import com.clave.ui.theme.Reachability
 import com.clave.ui.theme.SessionStatus
 import org.junit.Assert.assertEquals
@@ -407,10 +417,122 @@ class MappingTest {
     }
 
     @Test
-    fun theChatsOwnSentenceWinsOverTheConversationsError() {
+    fun theConversationsErrorStaysOverTheTranscriptAndTheChatsSentenceGoesAboveTheComposer() {
         val store = StoreState(conversations = mapOf(conversationKey("m", "s") to ConversationState(error = "Snapshot failed.")))
-        assertEquals("Snapshot failed.", chatState(store, "m", "s", ChatSessionState(), now).error)
-        assertEquals(ATTACH_FAILED, chatState(store, "m", "s", ChatSessionState(error = ATTACH_FAILED), now).error)
+        val quiet = chatState(store, "m", "s", ChatSessionState(), now)
+        assertEquals("Snapshot failed.", quiet.error)
+        assertNull(quiet.notice)
+        val attached = chatState(store, "m", "s", ChatSessionState(error = ATTACH_FAILED), now)
+        assertEquals("Snapshot failed.", attached.error)
+        assertEquals(ComposerNoticeView(ATTACH_FAILED, retry = false), attached.notice)
+    }
+
+    @Test
+    fun aFailedSendOffersRetryUnlessAChoiceIsStillOwedOrASendIsOut() {
+        val failed = ChatSessionState(draft = "Bump the version", error = "The machine did not answer.", errorRetry = true)
+        assertEquals(ComposerNoticeView("The machine did not answer.", retry = true), chatState(StoreState(), "m", "s", failed, now).notice)
+        assertFalse(chatState(StoreState(), "m", "s", failed.copy(sending = true), now).notice!!.retry)
+        val owed = failed.copy(unknownSend = UnknownSend("m", "s", "m-0123456789abcdef01234567", "Bump the version", at = 1))
+        assertFalse(chatState(StoreState(), "m", "s", owed, now).notice!!.retry)
+    }
+
+    @Test
+    fun theMessageOnItsWayIsDrawnUntilTheConversationSaysIt() {
+        val loaded = HistoryCursor(before = null, loaded = true, loading = false)
+        val before = Conversation(entries = listOf(Entry.User("Fix the parser", final = true, at = 1)))
+        val pending = PendingTurn("Also bump the version", startedAt = 9_000, mark = 1)
+        val chat = ChatSessionState(sending = true, pending = pending)
+        val waiting = chatState(chatStore(before, loaded), "m", "s", chat, now)
+        assertEquals(PendingTurnView("Also bump the version"), waiting.pendingTurn)
+        // The field is free for the next draft while the message is out.
+        assertEquals("", waiting.composer.text)
+        assertTrue(waiting.composer.sending)
+        assertEquals(9_000L, waiting.workingSince)
+        val echoed = before.copy(entries = before.entries + Entry.User("Also bump the version", final = true, at = 9_500))
+        val said = chatState(chatStore(echoed, loaded), "m", "s", chat, now)
+        assertNull(said.pendingTurn)
+        assertEquals(9_500L, said.workingSince)
+    }
+
+    @Test
+    fun filesBeingUploadedAreCountedForTheComposer() {
+        assertEquals(2, chatState(StoreState(), "m", "s", ChatSessionState(uploads = 2), now).composer.uploading)
+    }
+
+    @Test
+    fun theTranscriptsKeysSurviveAPageOfThePastAndTheHandedInTranscriptIsTheOneDrawn() {
+        val loaded = HistoryCursor(before = null, loaded = true, loading = false)
+        val recent = Conversation(entries = listOf(Entry.User("three", final = true, at = 3), Entry.User("four", final = true, at = 4)))
+        val paged = recent.copy(entries = listOf(Entry.User("one", final = true, at = 1), Entry.User("two", final = true, at = 2)) + recent.entries, first = -2)
+        val a = chatState(chatStore(recent, loaded), "m", "s", ChatSessionState(), now)
+        val b = chatState(chatStore(paged, loaded), "m", "s", ChatSessionState(), now)
+        assertEquals(a.blocks.size, a.blockKeys.size)
+        assertEquals(a.blockKeys, b.blockKeys.takeLast(2))
+        val handed = transcriptOf(recent)
+        assertTrue(chatState(chatStore(paged, loaded), "m", "s", ChatSessionState(), now, transcript = handed).blocks === handed.blocks)
+    }
+
+    @Test
+    fun anEndedSessionKnowsItsWorkspaceByName() {
+        val store = StoreState(
+            machines = listOf(machine("m")),
+            sessions = mapOf("m" to listOf(session("s", workspaceId = "w2"), session("loose"))),
+            workspaces = mapOf("m" to workspaces),
+        )
+        assertEquals("Site", chatState(store, "m", "s", ChatSessionState(), now).workspaceName)
+        assertNull(chatState(store, "m", "loose", ChatSessionState(), now).workspaceName)
+    }
+
+    // ── the requests as the chat's card says them ──
+
+    @Test
+    fun eachRequestNamesItsSessionAndItsWorkspace() {
+        val store = StoreState(
+            machines = listOf(machine("m")),
+            sessions = mapOf(
+                "m" to listOf(session("s1", workspaceId = "w1", title = "Fix the parser"), session("s2", transport = Transport.Pty, title = "")),
+            ),
+            workspaces = mapOf("m" to workspaces),
+            requests = mapOf("m" to requests(request("r1", "s1", RequestKind.Permission), request("r2", "s2", RequestKind.Secret), request("r3", "gone", RequestKind.Secret))),
+        )
+        val listed = requestsState(store, "m", emptySet(), emptyMap(), highlighted = "r2")
+        assertEquals(RequestSessionView("Fix the parser", "Parser", opens = true), listed.sessions["s1"])
+        // A session with no title is named by its folder; a terminal is not a chat the phone opens.
+        assertEquals(RequestSessionView("s2", null, opens = false), listed.sessions["s2"])
+        assertNull(listed.sessions["gone"])
+        assertEquals("r2", listed.highlighted)
+    }
+
+    @Test
+    fun aListedPermissionSaysWhatTheChatsCardSays() {
+        val edit = PendingRequest(
+            id = "r1", sessionId = "s1", kind = RequestKind.Permission, description = "Edit", createdAt = 0,
+            providerRequestId = "p1", toolName = "Edit",
+            options = listOf(IdLabel("allow", "Allow"), IdLabel("deny", "Deny")),
+            input = Json.parseToJsonElement("""{"file_path":"/repo/Parser.kt","old_string":"a","new_string":"b"}"""),
+        )
+        val explained = SessionEvent.PermissionExplained(id = "p1", level = RiskLevel.Project, sentence = "Changes one line of Parser.kt.")
+        val heard = Conversation(explained = mapOf("p1" to explained))
+        val view = requestPrompt(edit, "claude", heard, busy = true)!!
+        assertEquals("r1", view.id)
+        assertEquals("Allow Claude to edit Parser.kt?", view.title)
+        assertEquals("/repo/Parser.kt", view.target)
+        assertEquals("- a\n+ b", view.code)
+        assertEquals("diff", view.language)
+        assertEquals("Changes files of the project", view.levelLabel)
+        assertEquals("Changes one line of Parser.kt.", view.sentence)
+        assertTrue(view.answering)
+        // No conversation on this phone: no reading will come, so none is promised.
+        val unread = requestPrompt(edit, "claude", null, busy = false)!!
+        assertNull(unread.note)
+        assertNull(unread.sentence)
+        // A request that carries neither a path nor a command keeps its own words.
+        val bare = requestPrompt(edit.copy(toolName = "Bash", input = null, description = "Run ./gradlew test"), "", null, busy = false)!!
+        assertEquals("Allow the agent to run a command?", bare.title)
+        assertEquals("Run ./gradlew test", bare.detail)
+        // A question and a secret have their own forms.
+        assertNull(requestPrompt(edit.copy(kind = RequestKind.Secret), "claude", null, busy = false))
+        assertNull(requestPrompt(edit.copy(questions = listOf(AgentQuestion(question = "Which?", options = emptyList()))), "claude", null, busy = false))
     }
 
     // ── routes ──

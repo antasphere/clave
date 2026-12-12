@@ -28,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel as entryViewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -41,6 +43,7 @@ import com.clave.android.BuildConfig
 import com.clave.android.Development
 import com.clave.core.chat.PickedKind
 import com.clave.core.chat.emptyConversation
+import com.clave.core.chat.transcriptOf
 import com.clave.core.notifications.DeepLink
 import com.clave.core.notifications.parseDeepLink
 import com.clave.core.state.LAST_MACHINE_KEY
@@ -343,18 +346,62 @@ private fun LaunchRoute(nav: NavHostController, viewModel: ClaveViewModel, machi
     )
 }
 
+/** How long the request a link named stays ringed once it is listed. */
+private const val REQUEST_HIGHLIGHT_MS: Long = 4_000
+
+/**
+ * The route's own back stack entry. Navigation hands a destination's content its entry as the
+ * view model store owner, which is how a route reads an argument its caller does not pass and
+ * keeps a holder for as long as its place in the stack lives.
+ */
+@Composable
+private fun routeEntry(): NavBackStackEntry? = LocalViewModelStoreOwner.current as? NavBackStackEntry
+
 @Composable
 private fun RequestsRoute(nav: NavHostController, viewModel: ClaveViewModel, machineId: String) {
     val store by viewModel.store.collectAsStateWithLifecycle()
     val owner by viewModel.owner.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val notices by viewModel.requestNotices.collectAsStateWithLifecycle()
-    LaunchedEffect(machineId, owner) { viewModel.loadRequests(machineId) }
+    // The request a notification's link named: brought into view and ringed for a moment.
+    val linked = routeEntry()?.optionalArg(Routes.REQUEST_ID)
+    var highlighted by rememberSaveable { mutableStateOf(linked) }
+    // A second link onto the open list names another request: that one is ringed, once.
+    var ringedFor by rememberSaveable { mutableStateOf(linked) }
+    if (linked != ringedFor) {
+        ringedFor = linked
+        highlighted = linked
+    }
+    val listed = highlighted != null && pendingOf(store, machineId).any { it.id == highlighted }
+    LaunchedEffect(highlighted, listed) {
+        if (listed) {
+            delay(REQUEST_HIGHLIGHT_MS)
+            highlighted = null
+        }
+    }
+    LaunchedEffect(machineId, owner) {
+        viewModel.loadRequests(machineId)
+        // The list names each request's session and its workspace.
+        if (viewModel.store.value.sessions[machineId] == null) viewModel.loadSessions(machineId)
+        if (viewModel.store.value.workspaces[machineId] == null) viewModel.loadWorkspaces(machineId)
+    }
     RequestsScreen(
-        state = requestsState(store, machineId, busy[machineId].orEmpty(), notices[machineId].orEmpty()),
+        state = requestsState(store, machineId, busy[machineId].orEmpty(), notices[machineId].orEmpty(), highlighted),
         onResolve = { requestId, response -> viewModel.resolveRequest(machineId, requestId, response) },
         onRefresh = { viewModel.loadRequests(machineId) },
         onBack = { nav.popBackStack() },
+        onOpenChat = { sessionId ->
+            // Come from that very chat: back is the way in, not a second copy of it over the list.
+            val under = nav.previousBackStackEntry
+            val cameFromIt = under?.destination?.route == Routes.CHAT &&
+                under.arg(Routes.MACHINE_ID) == machineId && under.arg(Routes.SESSION_ID) == sessionId
+            if (cameFromIt) {
+                nav.popBackStack()
+            } else {
+                val title = store.sessions[machineId]?.firstOrNull { it.id == sessionId }?.title
+                nav.navigate(Routes.chat(machineId, sessionId, title)) { launchSingleTop = true }
+            }
+        },
     )
 }
 
@@ -371,19 +418,22 @@ private fun ChatRoute(
     val context = LocalContext.current
     val store by viewModel.store.collectAsStateWithLifecycle()
     val owner by viewModel.owner.collectAsStateWithLifecycle()
-    val chat = remember(owner, machineId, sessionId) { viewModel.chat(machineId, sessionId) }
+    // The session belongs to the chat's place in the back stack, not to this composition: the
+    // requests opened over the chat leave it as it is, and it closes when the chat is left.
+    val holder: ChatHolder = entryViewModel()
+    val chat = remember(holder, owner, machineId, sessionId) { holder.session(owner) { viewModel.chat(machineId, sessionId) } }
     val chatFlow = remember(chat) { chat?.state ?: MutableStateFlow(ChatSessionState()) }
     val chatState by chatFlow.collectAsStateWithLifecycle()
     val controlsFlow = remember(chat) { chat?.controls ?: MutableStateFlow(ChatControlsState()) }
     val controls by controlsFlow.collectAsStateWithLifecycle()
     val now = rememberNow(30_000)
-    DisposableEffect(chat) {
-        chat?.open()
-        onDispose { chat?.close() }
-    }
+    // Back on screen: a subscription another screen's retry let go is taken again.
+    LaunchedEffect(chat) { chat?.ensureSubscribed() }
     SendOnce(chat, message)
     LaunchedEffect(machineId, owner) {
         if (viewModel.store.value.sessions[machineId] == null) viewModel.loadSessions(machineId)
+        // An ended session offers a new chat in its workspace, by its name.
+        if (viewModel.store.value.workspaces[machineId] == null) viewModel.loadWorkspaces(machineId)
     }
 
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)) { uris ->
@@ -415,8 +465,11 @@ private fun ChatRoute(
         for (uri in uris) chat?.attach(uri, null)
     }
 
-    val screen = chatState(store, machineId, sessionId, chatState, now, title)
     val conversation = store.conversations[conversationKey(machineId, sessionId)]?.conversation ?: emptyConversation
+    // Grouped once per change of the conversation, not on every keystroke in the composer.
+    val transcript = remember(conversation.entries, conversation.first) { transcriptOf(conversation) }
+    val screen = chatState(store, machineId, sessionId, chatState, now, title, transcript)
+    val workspaceId = store.sessions[machineId]?.firstOrNull { it.id == sessionId }?.workspaceId
     ChatScreen(
         state = screen.copy(
             controls = chatControlsView(screen.provider, conversation, controls),
@@ -435,6 +488,10 @@ private fun ChatRoute(
             onDismissRefusal = { chat?.dismissRefusal() },
             onStopTask = { chat?.stopTask(it) },
             onAnswerForm = { requestId, optionId, answers -> chat?.answerForm(requestId, optionId, answers) },
+            onFormChange = { requestId, draft -> chat?.setForm(requestId, draft) },
+            onDismissNotice = { chat?.dismissError() },
+            onRetryConnection = { chat?.retryConnection() },
+            onNewChat = workspaceId?.let { id -> { nav.navigate(Routes.launch(machineId, id)) } },
         ),
         onBack = { nav.popBackStack() },
         onRequests = { nav.navigate(Routes.requests(machineId)) },

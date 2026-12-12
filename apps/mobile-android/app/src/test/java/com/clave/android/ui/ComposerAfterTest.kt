@@ -136,4 +136,14 @@ class ComposerAfterTest {
         val fileOnly = orphanCard("m", "s", orphan, storedDraft = "")
         assertEquals("" to listOf(file), composerAfterDelivered(fileOnly, null, null, storedDraft = "", storedFiles = listOf(file), draft = "", attachments = listOf(file)))
     }
+
+    @Test
+    fun `a send that did not land gives its text back ahead of what was typed since`() {
+        assertEquals("hello", fieldAfterFailedSend("hello", ""))
+        assertEquals("hello", fieldAfterFailedSend("hello", "  "))
+        assertEquals("hello\n\nand more", fieldAfterFailedSend("hello", "and more"))
+        // A files-only message carried no words: what was typed since is the field.
+        assertEquals("and more", fieldAfterFailedSend("", "and more"))
+        assertEquals("", fieldAfterFailedSend("", ""))
+    }
 }

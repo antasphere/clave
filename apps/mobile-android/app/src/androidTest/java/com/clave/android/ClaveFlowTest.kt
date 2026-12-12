@@ -178,6 +178,8 @@ class ClaveFlowTest {
         waitForText("Run ./gradlew test")
         waitForText("Allow")
         waitForText("Deny")
+        // The card is the chat's own: just drawn, it ignores taps for a moment.
+        Thread.sleep(com.clave.ui.chat.PROMPT_SETTLE_MILLIS)
         rule.onNodeWithText("Allow").performClick()
         waitForText("Nothing is waiting for you")
         val resolves = requests("POST /requests/resolve")
@@ -343,11 +345,12 @@ class ClaveFlowTest {
 
         rule.activityRule.scenario.recreate()
 
-        // The chat is back and has read its timeline again: a repeated send would have gone by now.
+        // The chat is back, the same chat (its session belongs to its place in the back stack, so
+        // nothing is read again): a repeated send would have gone by now.
         waitForText("pong")
-        waitForRequests("GET /sessions/timeline", timelineReads + 1)
-        Thread.sleep(1_000)
+        Thread.sleep(1_500)
         rule.waitForIdle()
+        assertEquals("the recreated screen kept its conversation", timelineReads, requests("GET /sessions/timeline").size)
         val starts = requests("POST /sessions/start")
         assertEquals("one tap is one start: ${starts.map { it.body }}", 1, starts.size)
         val writes = requests("POST /sessions/write")
