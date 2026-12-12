@@ -183,7 +183,7 @@ describe('a read with the add-ons applied', () => {
         title: 'Board',
         icon: 'bolt',
         color: 'purple',
-        build: `tasks page build acme --out ${pageDir}`,
+        build: `tasks page build 'acme' --out '${pageDir}'`,
         watch: [join(root, 'acme', 'knowledge', 'board')],
         key: 'tasks/acme/board',
         source: 'addon:tasks'
@@ -201,7 +201,7 @@ describe('a read with the add-ons applied', () => {
     expect(files.pages.get('tasks/acme/board')).toEqual({
       key: 'tasks/acme/board',
       title: 'Board',
-      build: `tasks page build acme --out ${pageDir}`,
+      build: `tasks page build 'acme' --out '${pageDir}'`,
       cwd: join(root, 'acme'),
       dir: pageDir,
       watch: [join(root, 'acme', 'knowledge', 'board')]

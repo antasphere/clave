@@ -94,6 +94,13 @@ is said: most repositories are not the tool's.
 | `{{project_path}}` | The group's own folder (`cwd`) | prompt, pages, project routines |
 | `{{page_dir}}` | The page's output folder | a page's `build` only |
 
+In a page's `build`, which runs in a shell, every token's value is put in for you as
+one single-quoted shell word: `--out {{page_dir}}` reaches the command as one
+argument even when the server's data folder is `~/Library/Application Support/clave`,
+and nothing in a value (a space, a `$`, a quote) is read by the shell. Never quote a
+token in the file (`--out "{{page_dir}}"` would hand the command the quotes). In
+every other field (the prompt, `watch`, `folder`, a routine) a token is its plain value.
+
 A routine's own `params` keys stay its `{{param}}`, substituted into its prompt as in
 a `.clave` routine. Any other token is refused when the file is added. A machine
 routine (`for: "machine"`) runs once per server, for no project: it takes no project

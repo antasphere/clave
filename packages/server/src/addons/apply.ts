@@ -31,6 +31,7 @@ import {
   PAGE_DIR_TOKEN,
   SLUG_PATTERN,
   readTopLevelScalar,
+  substituteShellTokens,
   substituteTokens
 } from '@clave/contract/addons/rules'
 import type { PageDefinition, PageRegistry } from './pages'
@@ -102,7 +103,8 @@ function applyToGroup(
       key,
       title: page.title,
       ...(page.build !== undefined && {
-        build: substituteTokens(page.build, {
+        // A shell command: each value one quoted word.
+        build: substituteShellTokens(page.build, {
           [PAGE_DIR_TOKEN]: registry.dirOf(key),
           project_path: group.cwd
         })
@@ -136,7 +138,9 @@ function applyToGroup(
           ? absolute(substituteTokens(page.folder, tokens), repoRoot)
           : undefined
       const watch = (page.watch ?? []).map((w) => absolute(substituteTokens(w, tokens), repoRoot))
-      const build = page.build !== undefined ? substituteTokens(page.build, own) : undefined
+      // A shell command: each value one quoted word (a data folder under
+      // "Application Support" stays one argument); the other fields keep raw values.
+      const build = page.build !== undefined ? substituteShellTokens(page.build, own) : undefined
       registry.register({
         key,
         title: substituteTokens(page.title, tokens),

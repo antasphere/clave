@@ -1,12 +1,26 @@
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ForwardRegistry } from '@clave/server/forward-registry'
-import { memoryWorkspaceFilesStorage, PageRegistry, type PageDefinition } from '@clave/server'
+import {
+  fileWorkspaceFilesStorage,
+  memoryWorkspaceFilesStorage,
+  PageRegistry,
+  WorkspaceFiles,
+  type PageDefinition
+} from '@clave/server'
 import type { PageChanged } from '@clave/contract/addons/model'
 import { createPreviewHolds, HOLD_TTL_MS, LINGER_MS } from '../artefacts/preview-holds'
 import { createPageService, tailLines } from './service'
@@ -370,4 +384,91 @@ describe('tailLines', () => {
     expect(tailLines('a\nb\nc\n', 2)).toEqual(['b', 'c'])
     expect(tailLines('')).toEqual([])
   })
+})
+
+// PRDCT-6246, verifier B1: a page's build runs through a real shell, and the
+// values substituted into it reach the command as one word each. A Mac's data
+// folder is under "Application Support"; a folder name may hold `$(…)`.
+describe('a build through the real shell', () => {
+  const addonText = JSON.stringify({
+    $schema: 'clave-addon/1.0',
+    id: 'tasks',
+    name: 'Tasks',
+    version: '1.0.0',
+    match: { file: 'manifest.yaml', key: 'project' },
+    pages: [
+      {
+        id: 'board',
+        title: 'Board',
+        icon: 'bolt',
+        color: 'purple',
+        build: 'printf "<p>{{slug}}</p>" > {{page_dir}}/index.html'
+      }
+    ],
+    routines: [],
+    terminals: []
+  })
+
+  it.each([
+    ['a space', join('Library', 'Application Support', 'clave')],
+    ['a command substitution', join('data', 'a$(touch X)b')]
+  ])(
+    'a data folder holding %s: the page lands in its folder, and nothing else runs',
+    async (_, data) => {
+      vi.useRealTimers()
+      const base = realpathSync(root)
+      const dataDir = join(base, data)
+      const repo = join(base, 'acme')
+      mkdirSync(join(repo, '.clave', 'workspaces'), { recursive: true })
+      writeFileSync(join(repo, 'manifest.yaml'), 'project: acme\n')
+      const file = join(repo, '.clave', 'workspaces', 'default.clave')
+      writeFileSync(
+        file,
+        JSON.stringify({
+          $schema: 'clave/1.0',
+          name: 'Acme',
+          cwd: '.',
+          sessions: [],
+          terminals: []
+        })
+      )
+      const files = new WorkspaceFiles(fileWorkspaceFilesStorage(dataDir))
+      try {
+        files.trustRoot(base)
+        files.addAddon(addonText, 'x')
+        await files.read(file)
+        const key = 'tasks/acme/board'
+        expect(files.pages.get(key)?.build).toBe(
+          `printf "<p>'acme'</p>" > '${files.pages.dirOf(key)}'/index.html`
+        )
+        const service = createPageService({
+          registry: files.pages,
+          previews: {
+            holds: createPreviewHolds({
+              servers: { serve: async () => ({ url: '', holder: 'h' }), release: () => {} },
+              forwards: new ForwardRegistry(),
+              now: Date.now,
+              awaited: () => false,
+              onExited: () => {}
+            }),
+            ready: () => {}
+          },
+          watch: () => ({ close: () => {} })
+        })
+        service.start()
+        await service.hold(key)
+        const page = join(files.pages.dirOf(key), 'index.html')
+        const until = Date.now() + 10_000
+        while (!existsSync(page) && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
+        expect(readFileSync(page, 'utf-8')).toBe('<p>acme</p>')
+        // Nothing written beside it, and no command the folder's name held ran.
+        expect(existsSync(join(repo, 'X'))).toBe(false)
+        expect(existsSync(join(base, 'X'))).toBe(false)
+        expect(existsSync(join(base, 'Library', 'Application'))).toBe(false)
+        service.stop()
+      } finally {
+        files.close()
+      }
+    }
+  )
 })

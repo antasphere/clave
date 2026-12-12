@@ -76,6 +76,25 @@ export function substituteTokens(value: string, values: Readonly<Record<string, 
   )
 }
 
+/** A value as ONE word of a POSIX shell: single-quoted, an embedded `'`
+ *  written `'\''`. Nothing inside expands: no space splits it, no `$(…)` runs. */
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+/** `substituteTokens` for a string Clave runs through a shell (a page's
+ *  `build`, PRDCT-6246): each value goes in as one quoted word, so a path with
+ *  a space or a `$` stays the one argument the file wrote. An add-on writes
+ *  `--out {{page_dir}}`, never quotes of its own. */
+export function substituteShellTokens(
+  value: string,
+  values: Readonly<Record<string, string>>
+): string {
+  return value.replace(TOKEN, (whole, name: string) =>
+    Object.prototype.hasOwnProperty.call(values, name) ? shellQuote(values[name]!) : whole
+  )
+}
+
 export type AddonParse =
   | { readonly ok: true; readonly file: AddonFile }
   | { readonly ok: false; readonly field: string; readonly reason: string }
