@@ -39,6 +39,7 @@ import java.util.WeakHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -328,7 +329,10 @@ class ChatSession(
         draftWrite?.cancel()
         draftWrite = scope.launch {
             delay(DRAFT_DEBOUNCE_MS)
-            drafts.set(machineId, sessionId, text)
+            // A field emptied while a send is out holds nothing of the person's: the store goes
+            // back to the text that send carries, which its end clears or gives back. Storing the
+            // empty field instead would leave a failed message in no store at all.
+            drafts.set(machineId, sessionId, if (text.isEmpty()) inFlightText ?: text else text)
         }
     }
 
@@ -453,12 +457,15 @@ class ChatSession(
                         errorRetry = if (sentence != null) retry else it.errorRetry,
                     )
                 }
-                // The store holds the text sent until the send lands; what the field holds now is the draft.
+                // What the field holds now is the draft, and the store holds it too, written last:
+                // a write the field's debounce had begun is let finish first. A text given back is
+                // always written, whatever the store is believed to hold: the person may have typed
+                // and deleted while the send was out, and the store is what a process that dies keeps.
                 val field = _state.value.draft
-                draftWrite?.cancel()
-                if (field.isEmpty()) {
-                    if (given == null) drafts.clear(machineId, sessionId)
-                } else if (given == null || field != text) {
+                draftWrite?.cancelAndJoin()
+                if (given == null && field.isEmpty()) {
+                    drafts.clear(machineId, sessionId)
+                } else {
                     drafts.set(machineId, sessionId, field)
                 }
                 readDelivery()

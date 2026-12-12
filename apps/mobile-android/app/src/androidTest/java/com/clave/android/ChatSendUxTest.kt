@@ -209,8 +209,9 @@ class ChatSendUxTest {
         screenshot("ux-send-landed.png")
     }
 
+    /** A 403 on the write is a failure the person may retry (the machine forbids it), not the provider's rejection. */
     @Test
-    fun aRefusedSendGivesItsWordsBackAheadOfWhatWasTypedSince() = runBlocking {
+    fun aForbiddenSendGivesItsWordsBackAheadOfWhatWasTypedSinceWithRetry() = runBlocking {
         val id = addStandIn()
         val owner = owner()
         clearConversation(owner, id)
@@ -226,14 +227,44 @@ class ChatSendUxTest {
         field.performTextInput(NEXT)
         hold.countDown()
         server.holdWrites = null
-        waitForText(REFUSED)
+        waitForText(FORBIDDEN)
         waitForNoText("Sending…")
-        rule.waitUntil("the refused words back in the field: ${composerText()}", UX_WAIT_MS) { composerText() == "$SENT\n\n$NEXT" }
+        rule.waitUntil("the words back in the field: ${composerText()}", UX_WAIT_MS) { composerText() == "$SENT\n\n$NEXT" }
+        assertEquals("a failed send is said with the way to try again: ${screen()}", 1, count("Retry"))
         assertEquals("nothing of it stays in the transcript: ${screen()}", 0, count(SENT))
         SystemClock.sleep(600)
         assertEquals("and the stored draft holds both", "$SENT\n\n$NEXT", owner.services.drafts.get(id, FakeMachineServer.SESSION_ID))
-        assertEquals("the refused send is one write, never repeated", 1, writes().size)
-        screenshot("ux-send-refused.png")
+        assertEquals("the forbidden send is one write, never repeated", 1, writes().size)
+        screenshot("ux-send-forbidden.png")
+    }
+
+    /** The provider refuses the message (the write command's declared SessionWriteRefused): a rejection, under its reason. */
+    @Test
+    fun aRejectedSendGivesItsWordsBackUnderItsReason() = runBlocking {
+        val id = addStandIn()
+        val owner = owner()
+        clearConversation(owner, id)
+        openChat(id)
+        val hold = CountDownLatch(1)
+        server.holdWrites = hold
+        server.declareWriteFailure = "SessionWriteRefused"
+        val field = rule.onNodeWithContentDescription("Message")
+        field.performTextInput(SENT)
+        rule.tapSendAtRest(UX_WAIT_MS)
+        rule.waitUntil("the write out", UX_WAIT_MS) { writes().size == 1 }
+        waitForText("Sending…")
+        assertEquals("the field is free while the write is out", "", composerText())
+        hold.countDown()
+        server.holdWrites = null
+        waitForText("Not delivered: ${FakeMachineServer.DECLARED_REASON}")
+        waitForNoText("Sending…")
+        rule.waitUntil("the rejected words back in the field: ${composerText()}", UX_WAIT_MS) { composerText() == SENT }
+        assertEquals("the field alone holds it, nothing of it stays in the transcript: ${screen()}", 1, count(SENT))
+        assertEquals("a rejection is not a failure to retry: ${screen()}", 0, count("Retry"))
+        SystemClock.sleep(600)
+        assertEquals("and the stored draft holds it", SENT, owner.services.drafts.get(id, FakeMachineServer.SESSION_ID))
+        assertEquals("the rejected send is one write, never repeated", 1, writes().size)
+        screenshot("ux-send-rejected.png")
     }
 
     @Test
@@ -331,6 +362,6 @@ class ChatSendUxTest {
         const val TOKEN = "test-token"
         const val SENT = "ship it today"
         const val NEXT = "and tag it"
-        const val REFUSED = "This device may not write to that session."
+        const val FORBIDDEN = "This device may not write to that session."
     }
 }

@@ -101,6 +101,13 @@ class FakeMachineServer(
     /** When set, `POST /sessions/write` answers this status (a 403: the device-session boundary) with its sentence. */
     @Volatile var refuseWritesWith: Int? = null
 
+    /**
+     * When set, `POST /sessions/write` answers 422 with this declared failure of the write command
+     * (`SessionWriteRefused`: the provider refused the message; `SessionWriteUnknown`: the server
+     * cannot say whether it arrived), as the contract's WriteSession does.
+     */
+    @Volatile var declareWriteFailure: String? = null
+
     /** A status ask the test holds until [releaseStatus]: it answers whatever the id's state is then. */
     private class HeldStatus(val clientMessageId: String) {
         val asked = CountDownLatch(1)
@@ -269,6 +276,11 @@ class FakeMachineServer(
         holdWrites?.await(10, java.util.concurrent.TimeUnit.SECONDS)
         val input = JSONObject(body).optJSONObject("input")
         refuseWritesWith?.let { status -> return json(status, """{"message":"This device may not write to that session."}""") }
+        declareWriteFailure?.let { tag ->
+            val failure = JSONObject().put("_tag", tag).put("id", SESSION_ID).put("message", DECLARED_REASON)
+            input?.optString("clientMessageId")?.takeIf { it.isNotEmpty() }?.let { failure.put("clientMessageId", it) }
+            return json(422, failure.toString())
+        }
         if (failWrites) {
             input?.optString("clientMessageId")?.takeIf { it.isNotEmpty() }?.let { synchronized(lock) { failed += it } }
             return json(500, """{"message":"The stand-in is failing writes on purpose."}""")
@@ -376,6 +388,9 @@ class FakeMachineServer(
         const val SESSION_ID = "s-echo"
         const val WORKSPACE_ID = "ws-scratch"
         const val REQUEST_ID = "r-1"
+
+        /** The sentence of a write the stand-in declares failed ([declareWriteFailure]). */
+        const val DECLARED_REASON = "The agent would not take that message."
         const val PUSH_PATH = "/push"
         private const val GENERATION = "g1"
         private const val AT = 1_700_000_000_000L
