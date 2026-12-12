@@ -202,6 +202,17 @@ describe('the match', () => {
     expect(readTopLevelScalar('{"n": 7}', 'n')).toBe('7')
   })
 
+  it('reads a manifest the way the Exos CLI does (verifier minor)', () => {
+    expect(readTopLevelScalar('project: acme  # comment\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('\uFEFFproject: acme\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('\uFEFF{"project": "acme"}', 'project')).toBe('acme')
+    expect(readTopLevelScalar('name: x\r\nproject: acme\r\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('project: " acme "\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('project: ""\nproject: acme\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('project: #acme\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('project: "acme\n', 'project')).toBeNull()
+  })
+
   it('reads null for a missing key, a nested one, a block or a list', () => {
     expect(readTopLevelScalar('name: x\n', 'project')).toBeNull()
     expect(readTopLevelScalar('meta:\n  project: acme\n', 'project')).toBeNull()

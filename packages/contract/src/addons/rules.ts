@@ -424,16 +424,28 @@ export function parseAddon(content: string): AddonParse {
 
 /**
  * The scalar value of a top-level `key` of a YAML or a JSON document, as a
- * string, or null: a JSON object's own string (or number) member, else the
- * first YAML line `key: value` at column 0, the value unquoted (single or
- * double quotes), a trailing ` # comment` dropped. A block value, a list or
- * a map is not a scalar and reads as null.
+ * string, or null. The YAML reading is the Exos CLI's own
+ * (`readTopLevelScalar` in its `utils/slug.ts`), so a record Clave matches is
+ * one Exos confirms:
+ *
+ *   - a UTF-8 byte-order mark at the start is ignored; lines end in LF or CRLF;
+ *   - the FIRST line at column 0 whose key is `key` (bare, `"key"` or `'key'`,
+ *     spaces allowed before the colon); a line starting with `#` or white
+ *     space is never a key line;
+ *   - a quoted value (`"…"` or `'…'`) is the text up to the next same quote,
+ *     trimmed, no escapes (no closing quote: null); an unquoted one loses its
+ *     comment (a `#` opening it, or white space then `#`) and is trimmed;
+ *   - an empty value is null, and so is a missing key.
+ *
+ * Clave adds two things: a value opening a block, a list or a map reads as
+ * null (Exos reads it as text, which no slug can be), and a JSON document is
+ * read too, its object's own string (or number) member.
  */
 export function readTopLevelScalar(content: string, key: string): string | null {
-  const trimmed = content.trimStart()
-  if (trimmed.startsWith('{')) {
+  const text = content.startsWith('\uFEFF') ? content.slice(1) : content
+  if (text.trimStart().startsWith('{')) {
     try {
-      const parsed: unknown = JSON.parse(content)
+      const parsed: unknown = JSON.parse(text)
       if (!isObject(parsed)) return null
       const value = parsed[key]
       if (typeof value === 'string') return value
@@ -445,23 +457,21 @@ export function readTopLevelScalar(content: string, key: string): string | null 
   }
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const line = new RegExp(`^(?:"${escaped}"|'${escaped}'|${escaped})\\s*:(.*)$`)
-  for (const raw of content.split(/\r?\n/)) {
+  for (const raw of text.split(/\r?\n/)) {
     if (raw.startsWith('#') || /^\s/.test(raw)) continue
     const m = line.exec(raw)
     if (!m) continue
-    let value = m[1]!.trim()
-    if (!value) return null
-    if (value.startsWith('"')) {
-      const end = value.indexOf('"', 1)
-      return end > 0 ? value.slice(1, end) : null
+    const value = m[1]!.trim()
+    const quote = value[0]
+    if (quote === '"' || quote === "'") {
+      const end = value.indexOf(quote, 1)
+      if (end < 0) return null
+      const inner = value.slice(1, end).trim()
+      return inner === '' ? null : inner
     }
-    if (value.startsWith("'")) {
-      const end = value.indexOf("'", 1)
-      return end > 0 ? value.slice(1, end) : null
-    }
-    value = value.replace(/\s+#.*$/, '').trim()
-    if (!value || /^[[{|>&*!]/.test(value)) return null
-    return value
+    const bare = value.startsWith('#') ? '' : value.replace(/\s+#.*$/, '').trim()
+    if (!bare || /^[[{|>&*!]/.test(bare)) return null
+    return bare
   }
   return null
 }
