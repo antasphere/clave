@@ -114,10 +114,11 @@ class ChatRoundEvidenceTest {
                 notice = ComposerNoticeView("The machine did not answer in time.", retry = true),
             )
         },
+        // The message is on its card with its file; the field holds what was typed since.
         "unknown" to {
             chat(exchange).copy(
-                composer = ChatComposerState("Now bump the version and tag the release.", emptyList(), sending = false, deliveryMark = "Delivery has not been confirmed."),
-                unknownSend = UnknownSendView("Now bump the version and tag the release."),
+                composer = ChatComposerState("And tell me when it is out.", emptyList(), sending = false, deliveryMark = "Delivery has not been confirmed."),
+                unknownSend = UnknownSendView("Now bump the version and tag the release.", listOf("[Image #1] changelog.png")),
             )
         },
         "options" to {

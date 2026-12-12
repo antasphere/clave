@@ -366,15 +366,18 @@ class AppEvidenceTest {
         SystemClock.sleep(5_000)
         rule.waitForIdle()
         assertEquals("nothing is sent again on its own: ${requests("POST /sessions/write").map { it.body }}", 1, requests("POST /sessions/write").size)
-        // The draft stays in the field, and Send is disabled until the person picks the card's
-        // "Send again" or "Discard": a plain send would be a second message under a new id.
-        assertEquals("will this land?", rule.onNodeWithContentDescription("Message").editableText())
+        // The message is on its card and not in the field (the machine may hold it: a field that showed
+        // it again would be one tap from sending it twice), and Send is disabled until the person picks
+        // the card's "Send again" or "Discard": a plain send would be a second message under a new id.
+        waitForText("will this land?")
+        assertEquals("", rule.onNodeWithContentDescription("Message").editableText())
         rule.onNodeWithContentDescription("Send message").assertIsNotEnabled()
         screenshot("delivery-unknown.png")
 
         rule.onNodeWithText("Discard").performClick()
         waitForNoText("Delivery unknown")
-        rule.waitUntil(EVIDENCE_WAIT_MS) { rule.onNodeWithContentDescription("Message").editableText() == "" }
+        waitForNoText("will this land?")
+        assertEquals("", rule.onNodeWithContentDescription("Message").editableText())
         assertEquals("a discard sends nothing", 1, requests("POST /sessions/write").size)
 
         server.failWrites = false
