@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -23,13 +24,21 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import com.clave.android.fake.FakeMachineServer
+import com.clave.android.ui.ChatSession
 import com.clave.core.chat.attachmentDraftKey
 import com.clave.core.notifications.DeepLink
 import com.clave.core.notifications.toUri
 import com.clave.core.state.LAST_MACHINE_KEY
+import com.clave.ui.chat.FormDraft
+import com.clave.ui.chat.FormField
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -266,6 +275,49 @@ class ChatSendUxTest {
         waitForText("pong")
         assertEquals("one write", 1, writes().size)
         assertEquals("the message once", 1, count(SENT))
+    }
+
+    @Test
+    fun aLinkToOneRequestBringsItsCardAndRingsIt() = runBlocking {
+        val id = addStandIn()
+        clearConversation(owner(), id)
+        instrumentation.context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(DeepLink.Requests(id, FakeMachineServer.REQUEST_ID).toUri()))
+                .setPackage(UX_PACKAGE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        waitForText("Run ./gradlew test")
+        // The list says whose request it is, by the session's title and its workspace.
+        waitForText("Echo chat · Scratch")
+        rule.waitUntil("the linked request ringed", UX_WAIT_MS) {
+            rule.onAllNodesWithTag("request-highlighted").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
+        screenshot("ux-request-linked.png")
+        rule.waitUntil("the ring gone after its moment", UX_WAIT_MS) {
+            rule.onAllNodesWithTag("request-highlighted").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
+    }
+
+    @Test
+    fun aHalfFilledFormIsStillHalfFilledAfterTheChatWasLeft() = runBlocking {
+        val id = addStandIn()
+        val owner = owner()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            fun chat() = ChatSession(owner, id, FakeMachineServer.SESSION_ID, app.files, scope, { true }, {})
+            val draft = FormDraft(fields = mapOf("n" to FormField(words = "3")), step = 1)
+            val first = withContext(Dispatchers.Main) { chat().also { it.setForm("f1", draft) } }
+            withContext(Dispatchers.Main) { first.close() }
+            // Left for good and opened again: another session over the same conversation.
+            val second = withContext(Dispatchers.Main) { chat() }
+            assertEquals(mapOf("f1" to draft), second.state.value.forms)
+            // Another conversation of the same owner sees none of it.
+            val other = withContext(Dispatchers.Main) { ChatSession(owner, id, "another-session", app.files, scope, { true }, {}) }
+            assertTrue(other.state.value.forms.isEmpty())
+            withContext(Dispatchers.Main) { second.setForm("f1", FormDraft()) }
+        } finally {
+            scope.cancel()
+        }
     }
 
     private companion object {
