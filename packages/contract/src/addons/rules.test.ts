@@ -207,6 +207,21 @@ describe('the quoting of a build on each platform (verifier round 2, finding 3)'
     ).toEqual({ ok: true, command: `tasks page build "acme" --out "${winPath}"` })
   })
 
+  it('win32 refuses a value ending in a backslash, a record at a drive root (post-verdict nit)', () => {
+    expect(unquotableCharacter('C:\\', 'win32')).toBe('a trailing backslash')
+    expect(unquotableCharacter('C:\\', 'darwin')).toBeNull()
+    expect(() => shellQuote('C:\\', 'win32')).toThrow('a trailing backslash')
+    const result = substituteShellTokens(
+      'tasks page build {{slug}} --record {{record_path}}',
+      { slug: 'acme', record_path: 'C:\\' },
+      'win32'
+    )
+    expect(result.ok).toBe(false)
+    expect(!result.ok && result.reason).toContain('{{record_path}} holds a trailing backslash')
+    // A backslash anywhere else is a path's own: still one double-quoted word.
+    expect(shellQuote('C:\\Users\\A B', 'win32')).toBe('"C:\\Users\\A B"')
+  })
+
   it.each([
     ['"', 'a double quote'],
     ['%', 'a percent sign'],

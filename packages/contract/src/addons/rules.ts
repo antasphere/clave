@@ -85,7 +85,8 @@ const currentPlatform = (): string =>
 
 /** What cmd.exe still reads inside double quotes (`"` ends them, `%` and `!`
  *  expand, `^` escapes), and the line breaks that end a command: a value
- *  holding one cannot be put in as one word there. */
+ *  holding one cannot be put in as one word there; nor can a value ending in
+ *  a backslash (see `unquotableCharacter`). */
 const CMD_REFUSED: ReadonlyArray<readonly [string, string]> = [
   ['"', 'a double quote'],
   ['%', 'a percent sign'],
@@ -102,7 +103,11 @@ export function unquotableCharacter(
   platform: string = currentPlatform()
 ): string | null {
   if (platform !== 'win32') return null
-  return CMD_REFUSED.find(([character]) => value.includes(character))?.[1] ?? null
+  const refused = CMD_REFUSED.find(([character]) => value.includes(character))?.[1]
+  if (refused) return refused
+  // A backslash before the closing quote escapes it in a Windows command
+  // line's arguments: `"C:\"` is not the folder `C:\`.
+  return value.endsWith('\\') ? 'a trailing backslash' : null
 }
 
 /** A value as ONE word of the shell a build runs in. POSIX: single-quoted, an
