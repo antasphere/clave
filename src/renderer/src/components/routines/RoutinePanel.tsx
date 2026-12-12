@@ -37,6 +37,7 @@ import { claudeModelName } from '../../../../shared/claude-models'
 import { useRoutinesStore } from '../../store/routines-store'
 import { useSessionStore } from '../../store/session-store'
 import type { RoutineSurface } from './routine-servers'
+import { workspacePlacementWords } from './routine-sections'
 import { rememberTab, rememberedTab, type PanelTab } from './panel-tab'
 import { adoptServerStartedSessions } from '../../lib/adopt-record'
 import { describeCron } from '../../../../main/routines/cron'
@@ -90,6 +91,7 @@ export function RoutinePanel({
   const addon = view.routine.source?.startsWith('addon:')
     ? view.routine.source.slice('addon:'.length)
     : null
+  const placementWords = workspacePlacementWords(surface.placement)
   const viewer = useRoutinesStore((s) => s.viewer)
   const error = useRoutinesStore((s) => s.error)
   const runNow = useRoutinesStore((s) => s.runNow)
@@ -308,7 +310,15 @@ export function RoutinePanel({
               : view.routine.paused
                 ? 'Paused'
                 : `${describeCron(view.routine.schedule)}${next ? ` · next ${next}` : ''}`}
-            {surface.runsOn === 'server' ? ` · on ${surface.serverName}` : ''}
+            {placementWords
+              ? // A workspace placement says what it is (PRDCT-6246), then the
+                // machine that holds the workspace when one runs it.
+                ` · ${placementWords.where}${
+                  surface.runsOn === 'server' && surface.reachable ? ` (${surface.serverName})` : ''
+                }`
+              : surface.runsOn === 'server'
+                ? ` · on ${surface.serverName}`
+                : ''}
             {created ? ' · created here' : ''}
             {addon ? ` · from add-on ${addon}` : ''}
           </span>
@@ -334,7 +344,9 @@ export function RoutinePanel({
             }
             tooltip={
               !surface.reachable
-                ? `Runs on ${surface.serverName}, not connected`
+                ? surface.problem === 'unknown' && placementWords
+                  ? placementWords.nobody
+                  : `Runs on ${surface.serverName}, not connected`
                 : view.routine.paused && !addon
                   ? 'Paused: resume it to run it'
                   : running

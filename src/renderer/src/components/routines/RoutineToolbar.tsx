@@ -17,7 +17,12 @@ import { RunGlyph } from '../../../../../plugins/routine-report/src/RunGlyph'
 import { whenLabel } from '../../../../../plugins/routine-report/src/run-labels'
 import { routineBadge, routineInk } from './routine-badge'
 import { routineTitle } from './routine-title'
-import { aggregateBadge, sectionsOf, type RoutineSection } from './routine-sections'
+import {
+  aggregateBadge,
+  sectionsOf,
+  workspacePlacementWords,
+  type RoutineSection
+} from './routine-sections'
 import type { RoutineSurface } from './routine-servers'
 import { describeCron } from '../../../../main/routines/cron'
 
@@ -347,7 +352,7 @@ function RoutineList({
                   ? 'Cannot run'
                   : badge.state === 'unreachable'
                     ? s.problem === 'unknown'
-                      ? 'No machine runs it'
+                      ? (workspacePlacementWords(s.placement)?.nobody ?? 'No machine runs it')
                       : s.problem === 'absent'
                         ? `${s.serverName} does not read this file`
                         : `${s.serverName} is not connected`

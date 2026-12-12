@@ -4,6 +4,7 @@ import type {
   RoutineView,
   RoutinesListing
 } from '@clave/contract/routines/model'
+import { workspacePlacementKey } from '@clave/contract/server-name'
 
 /**
  * One toolbar for every server's routines (PRDCT-4149). A `.clave` file may
@@ -28,15 +29,17 @@ export interface RoutineSurface {
   /** The workspace id the toolbar filters by. */
   workspaceId: string
   /** Where the declaration says it runs (PRDCT-4241): `every`, a machine's
-   *  own name or id as written, or null when it says nothing (it is then
-   *  invalid and runs nowhere). */
+   *  own name or id as written, `workspace:<key>` (PRDCT-6246: the machine
+   *  where the workspace with that key is registered), or null when it says
+   *  nothing (it is then invalid and runs nowhere). */
   placement: string | null
   /** A routine placed on a machine that does not run it from here: `offline`
    *  when the name is a server saved here (by its connection label or a name
    *  heard from it) that is away, `absent` when that server is connected but
    *  lists no such routine (it does not read this file), `unknown` when no
-   *  machine this Mac knows answers to the name; null for a routine that runs
-   *  here or on a connected server that lists it. */
+   *  machine this Mac knows answers to the name (for a workspace placement:
+   *  no machine holds the workspace); null for a routine that runs here or
+   *  on a connected server that lists it. */
   problem: 'offline' | 'absent' | 'unknown' | null
 }
 
@@ -53,6 +56,10 @@ export interface RoutineSurfacesInput {
    *  away from a name nobody has. */
   knownNames?: Record<string, string>
   pairings: ServerPairings['servers']
+  /** Server id → the keys of the workspaces registered on that server, as
+   *  this Mac last heard them (PRDCT-6246): who holds a `workspace:<key>`
+   *  placement while its listing does not say it (away, or not heard yet). */
+  workspaceKeys?: Record<string, ReadonlyArray<string>>
 }
 
 /** A routine's identity across machines: its file relative to the file's
@@ -101,6 +108,7 @@ export function dedupeByIdentity(
 export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurface[] {
   const { local, remote, connected, connectionNames, pairings } = input
   const knownNames = input.knownNames ?? {}
+  const workspaceKeys = input.workspaceKeys ?? {}
   const surfaces: RoutineSurface[] = []
   const placed = new Set<string>()
   const add = (surface: RoutineSurface): void => {
@@ -168,6 +176,65 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
         workspaceId: decl.workspaceId,
         placement: null,
         problem: null
+      })
+      continue
+    }
+    // On the machine where a workspace is registered (PRDCT-6246). The
+    // servers whose registry holds the key run it: each says so in its own
+    // listing (`runsHere`, decided from its registry), and the keys last
+    // heard from a server stand for it while its listing does not say.
+    const workspaceKey = workspacePlacementKey(placement)
+    if (typeof workspaceKey === 'string') {
+      const id = relId(decl)
+      const twinOn = (serverId: string): RoutineView | undefined =>
+        remote[serverId]?.routines.find(
+          (v) => v.routine.runsHere === true && relId(v.routine) === id
+        )
+      // A server never heard from (no listing) is a candidate by its keys alone.
+      const candidates = [
+        ...serverIds,
+        ...Object.keys(workspaceKeys).filter((serverId) => !remote[serverId])
+      ]
+      const holders = candidates.filter(
+        (serverId) =>
+          (workspaceKeys[serverId] ?? []).includes(workspaceKey) || twinOn(serverId) !== undefined
+      )
+      // A holder's own copy of this routine IS this routine: it never
+      // surfaces again on its own, so the routine is never listed twice.
+      for (const serverId of holders) consumed.add(`${serverId}\u0000${id}`)
+      let surfaced = false
+      for (const serverId of holders) {
+        const twin = twinOn(serverId)
+        if (!twin || !connected.has(serverId)) continue
+        add({
+          view: twin,
+          serverId,
+          serverName: listingName(remote[serverId], serverId, connectionNames),
+          runsOn: 'server',
+          reachable: true,
+          workspaceId: decl.workspaceId,
+          placement,
+          problem: null
+        })
+        surfaced = true
+      }
+      if (surfaced) continue
+      const away = holders.find((serverId) => !connected.has(serverId))
+      const silent = holders.find((serverId) => connected.has(serverId))
+      const named = away ?? silent
+      add({
+        view,
+        serverId: LOCAL_SERVER_ID,
+        serverName: named
+          ? remote[named]
+            ? listingName(remote[named], named, connectionNames)
+            : (connectionNames[named] ?? knownNames[named] ?? named)
+          : placement,
+        runsOn: 'server',
+        reachable: false,
+        workspaceId: decl.workspaceId,
+        placement,
+        problem: away ? 'offline' : silent ? 'absent' : 'unknown'
       })
       continue
     }

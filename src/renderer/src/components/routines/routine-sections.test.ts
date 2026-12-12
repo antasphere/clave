@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
 import type { RoutineDeclaration, RoutineRun, RoutineView } from '@clave/contract/routines/model'
 import type { RoutineSurface } from './routine-servers'
-import { aggregateBadge, runsEverywhere, sectionsOf } from './routine-sections'
+import {
+  aggregateBadge,
+  runsEverywhere,
+  sectionsOf,
+  workspacePlacementWords
+} from './routine-sections'
 
 const decl = (over: Partial<RoutineDeclaration> = {}): RoutineDeclaration => ({
   key: `/r/.clave/workspaces/default.clave::${over.name ?? 'Digest'}`,
@@ -146,6 +151,46 @@ describe('the sections of the Routines popover (PRDCT-4244)', () => {
       placement: null
     })
     expect(sectionsOf([s])[0]).toMatchObject({ kind: 'here', surfaces: [s] })
+  })
+
+  it('a workspace no machine holds: the section says what the placement is, and that nobody holds it (PRDCT-6246)', () => {
+    const lost = surface({
+      view: view(decl({ name: 'Brain', runsOn: 'workspace:Tasks.acme', runsHere: false })),
+      serverName: 'workspace:Tasks.acme',
+      runsOn: 'server',
+      reachable: false,
+      problem: 'unknown'
+    })
+    const other = surface({
+      view: view(decl({ name: 'Other', runsOn: 'workspace:tasks.acme', runsHere: false })),
+      serverName: 'workspace:tasks.acme',
+      runsOn: 'server',
+      reachable: false,
+      problem: 'unknown'
+    })
+    const ghost = surface({
+      view: view(decl({ name: 'Ghost', runsOn: 'ghost', runsHere: false })),
+      serverName: 'ghost',
+      runsOn: 'server',
+      reachable: false,
+      problem: 'unknown'
+    })
+    const sections = sectionsOf([lost, other, ghost])
+    expect(sections.map((s) => [s.id, s.title, s.note])).toEqual([
+      ['away:ghost', 'ghost', 'No machine by that name'],
+      [
+        'away:workspace:Tasks.acme',
+        'On the machine where the workspace Tasks.acme is registered',
+        'No machine holds the workspace Tasks.acme'
+      ],
+      [
+        'away:workspace:tasks.acme',
+        'On the machine where the workspace tasks.acme is registered',
+        'No machine holds the workspace tasks.acme'
+      ]
+    ])
+    expect(workspacePlacementWords('box')).toBeNull()
+    expect(workspacePlacementWords('workspace:bad key')).toBeNull()
   })
 
   it('names this Mac as its server listing does', () => {
