@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Schema } from 'effect'
 import {
@@ -241,34 +243,35 @@ describe('a placement', () => {
 })
 
 describe('the match', () => {
-  it('reads a top-level scalar from YAML, quoted or not, and from JSON', () => {
-    expect(readTopLevelScalar('name: x\nproject: acme\n', 'project')).toBe('acme')
-    expect(readTopLevelScalar('project: "acme" # the slug\n', 'project')).toBe('acme')
-    expect(readTopLevelScalar("project: 'acme'\n", 'project')).toBe('acme')
-    expect(readTopLevelScalar('project: acme # note\n', 'project')).toBe('acme')
-    expect(readTopLevelScalar('{"project": "acme", "n": 1}', 'project')).toBe('acme')
-    expect(readTopLevelScalar('{"n": 7}', 'n')).toBe('7')
+  // The manifest lines both readers are tested on, a byte-for-byte copy of the
+  // Exos CLI's table (verifier round 2, finding 4). A row's `project` is the
+  // exact value the reader returns; the slug check comes after.
+  const table = JSON.parse(
+    readFileSync(path.resolve(__dirname, 'manifest-project-lines.json'), 'utf-8')
+  ) as Array<{ text: string; project: string | null }>
+
+  it.each(table)('reads $text as $project', ({ text, project }) => {
+    expect(readTopLevelScalar(text, 'project')).toBe(project)
   })
 
-  it('reads a manifest the way the Exos CLI does (verifier minor)', () => {
-    expect(readTopLevelScalar('project: acme  # comment\n', 'project')).toBe('acme')
-    expect(readTopLevelScalar('\uFEFFproject: acme\n', 'project')).toBe('acme')
-    expect(readTopLevelScalar('\uFEFF{"project": "acme"}', 'project')).toBe('acme')
-    expect(readTopLevelScalar('name: x\r\nproject: acme\r\n', 'project')).toBe('acme')
-    expect(readTopLevelScalar('project: " acme "\n', 'project')).toBe('acme')
+  it('reads the other lines a manifest may hold as Exos does', () => {
+    expect(readTopLevelScalar('name: x\nproject: acme\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('project: "acme" # the slug\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('project: acme # note\n', 'project')).toBe('acme')
+    expect(readTopLevelScalar('\uFEFF{"project": "acme"}', 'project')).toBeNull()
     expect(readTopLevelScalar('project: ""\nproject: acme\n', 'project')).toBeNull()
     expect(readTopLevelScalar('project: #acme\n', 'project')).toBeNull()
     expect(readTopLevelScalar('project: "acme\n', 'project')).toBeNull()
-  })
-
-  it('reads null for a missing key, a nested one, a block or a list', () => {
     expect(readTopLevelScalar('name: x\n', 'project')).toBeNull()
     expect(readTopLevelScalar('meta:\n  project: acme\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('projects: acme\n', 'project')).toBeNull()
+  })
+
+  it('reads null, unlike Exos, for an unquoted value opening a block, a list or a map', () => {
     expect(readTopLevelScalar('project:\n  - a\n', 'project')).toBeNull()
     expect(readTopLevelScalar('project: |\n  acme\n', 'project')).toBeNull()
     expect(readTopLevelScalar('project: [a]\n', 'project')).toBeNull()
-    expect(readTopLevelScalar('{"project": {"a": 1}}', 'project')).toBeNull()
-    expect(readTopLevelScalar('projects: acme\n', 'project')).toBeNull()
+    expect(readTopLevelScalar('project: {a: 1}\n', 'project')).toBeNull()
   })
 })
 

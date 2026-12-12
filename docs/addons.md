@@ -80,8 +80,9 @@ The repository of a `.clave` file is the folder holding its `.clave/` folder
 (`<repo>/.clave/workspaces/default.clave`, `<repo>/.clave/workspace.clave`), else the
 file's own folder. An add-on applies to every group of a file whose repository holds
 `match.file` with a top-level `match.key` whose value is a slug. The file is read as
-JSON when it is a JSON object, else as YAML's top level (`project: acme`, quoted or
-not, a trailing `# comment` ignored); a nested key, a list or a block is no value. A
+YAML's top level, the way the Exos CLI reads a manifest (`project: acme`, quoted or not,
+a trailing `# comment` ignored, the text inside quotes kept as it is, so `" acme "` is
+no slug); a nested key, a list, a block or a file written as JSON is no value. A
 missing file, a missing key or a value that is not a slug is no match, and nothing
 is said: most repositories are not the tool's.
 

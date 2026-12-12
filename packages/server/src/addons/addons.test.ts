@@ -186,6 +186,22 @@ describe('the repository and the match', () => {
   })
 })
 
+describe('the match against the manifest table (verifier round 2, finding 4)', () => {
+  it('matches neither a slug with spaces inside its quotes nor a manifest written as JSON', async () => {
+    files.addAddon(addon(), 'x')
+    const [stored] = files.addons.all()
+    const spaced = repo('spaced', 'project: " acme "\n')
+    const json = repo('json', '{"project":"acme"}\n')
+    expect(matchSlug(stored!, join(root, 'spaced'))).toBeNull()
+    expect(matchSlug(stored!, join(root, 'json'))).toBeNull()
+    expect(single(await files.read(spaced)).addons).toBeUndefined()
+    expect(single(await files.read(json)).addons).toBeUndefined()
+    // The same record written plainly matches.
+    repo('plain', 'project: acme\n')
+    expect(matchSlug(stored!, join(root, 'plain'))).toBe('acme')
+  })
+})
+
 describe('a read with the add-ons applied', () => {
   it('carries the pages, keyed and with their tokens substituted, and registers them', async () => {
     files.addAddon(addon(), 'x')

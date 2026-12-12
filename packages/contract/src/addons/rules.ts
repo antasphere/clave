@@ -5,8 +5,8 @@
  * - `parseAddon`: the text of an add-on file, validated whole, or the first
  *   field it breaks and why. What it answers is what the server stores.
  * - `readTopLevelScalar`: the one value an add-on's `match` reads, a
- *   top-level `key: value` of a YAML or JSON file (no YAML library: a
- *   server install carries none, and nothing deeper is ever read).
+ *   top-level `key: value` of a YAML file (no YAML library: a server install
+ *   carries none, and nothing deeper is ever read).
  * - `substituteTokens`, `tokensIn`: the `{{name}}` tokens of an add-on.
  * - `pageProblem`: a page's own checks, shared by the add-on file and by a
  *   `.clave` group's `pages`.
@@ -472,38 +472,27 @@ export function parseAddon(content: string): AddonParse {
 }
 
 /**
- * The scalar value of a top-level `key` of a YAML or a JSON document, as a
- * string, or null. The YAML reading is the Exos CLI's own
- * (`readTopLevelScalar` in its `utils/slug.ts`), so a record Clave matches is
- * one Exos confirms:
+ * The scalar value of a top-level `key: value` line of a YAML document, or
+ * null. The reading is the Exos CLI's own (`readTopLevelScalar` in its
+ * `utils/slug.ts`), so a record Clave matches is one Exos confirms; the table
+ * `manifest-project-lines.json` beside this file is the one both are tested on:
  *
  *   - a UTF-8 byte-order mark at the start is ignored; lines end in LF or CRLF;
  *   - the FIRST line at column 0 whose key is `key` (bare, `"key"` or `'key'`,
  *     spaces allowed before the colon); a line starting with `#` or white
  *     space is never a key line;
  *   - a quoted value (`"…"` or `'…'`) is the text up to the next same quote,
- *     trimmed, no escapes (no closing quote: null); an unquoted one loses its
- *     comment (a `#` opening it, or white space then `#`) and is trimmed;
- *   - an empty value is null, and so is a missing key.
+ *     as it is (no trim, no escapes; no closing quote: null); an unquoted one
+ *     loses its comment (a `#` opening it, or white space then `#`) and is
+ *     trimmed;
+ *   - an empty value is null, and so is a missing key;
+ *   - a manifest written as JSON (`{"project":"acme"}`) is not read: null.
  *
- * Clave adds two things: a value opening a block, a list or a map reads as
- * null (Exos reads it as text, which no slug can be), and a JSON document is
- * read too, its object's own string (or number) member.
+ * Clave adds one thing: an unquoted value opening a block, a list or a map
+ * reads as null (Exos reads it as text, which no slug can be).
  */
 export function readTopLevelScalar(content: string, key: string): string | null {
   const text = content.startsWith('\uFEFF') ? content.slice(1) : content
-  if (text.trimStart().startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(text)
-      if (!isObject(parsed)) return null
-      const value = parsed[key]
-      if (typeof value === 'string') return value
-      if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-      return null
-    } catch {
-      // Not JSON after all: read as YAML below (YAML's flow maps are rare here).
-    }
-  }
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const line = new RegExp(`^(?:"${escaped}"|'${escaped}'|${escaped})\\s*:(.*)$`)
   for (const raw of text.split(/\r?\n/)) {
@@ -515,7 +504,7 @@ export function readTopLevelScalar(content: string, key: string): string | null 
     if (quote === '"' || quote === "'") {
       const end = value.indexOf(quote, 1)
       if (end < 0) return null
-      const inner = value.slice(1, end).trim()
+      const inner = value.slice(1, end)
       return inner === '' ? null : inner
     }
     const bare = value.startsWith('#') ? '' : value.replace(/\s+#.*$/, '').trim()
