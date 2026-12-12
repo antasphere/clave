@@ -57,17 +57,17 @@ from someone you trust; remove it with `clave addon rm <id>`.
 }
 ```
 
-| Field | What it is |
-| --- | --- |
-| `$schema` | `clave-addon/1.0`, exactly. |
-| `id` | `^[a-z][a-z0-9-]{0,62}$`. Adding a file with an id already added replaces that add-on (the answer says `replaced`, with the previous version and digest). |
-| `name`, `version` | Shown by `clave addon list`; any non-empty text. |
-| `match.file` | A path relative to the project's repository, never leaving it (no `..`, not absolute). |
-| `match.key` | A top-level key of that file whose value is the project's **slug** (`^[a-z0-9][a-z0-9-]{0,62}$`). |
-| `prompt.before`, `prompt.after` | Optional text put before and after the root session's prompt. |
-| `pages[]` | The pages (below). Ids unique in the file. |
-| `routines[]` | The routines (below). Names unique in the file, case aside. |
-| `terminals[]` | Reserved: read and kept, never applied in this version. |
+| Field                           | What it is                                                                                                                                                |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`                       | `clave-addon/1.0`, exactly.                                                                                                                               |
+| `id`                            | `^[a-z][a-z0-9-]{0,62}$`. Adding a file with an id already added replaces that add-on (the answer says `replaced`, with the previous version and digest). |
+| `name`, `version`               | Shown by `clave addon list`; any non-empty text.                                                                                                          |
+| `match.file`                    | A path relative to the project's repository, never leaving it (no `..`, not absolute).                                                                    |
+| `match.key`                     | A top-level key of that file whose value is the project's **slug** (`^[a-z0-9][a-z0-9-]{0,62}$`).                                                         |
+| `prompt.before`, `prompt.after` | Optional text put before and after the root session's prompt.                                                                                             |
+| `pages[]`                       | The pages (below). Ids unique in the file.                                                                                                                |
+| `routines[]`                    | The routines (below). Names unique in the file, case aside.                                                                                               |
+| `terminals[]`                   | Reserved: read and kept, never applied in this version.                                                                                                   |
 
 A file the server refuses is refused with the field and the reason
 (`pages[0].icon: is not one of …`, `match.file: must stay inside the repository`).
@@ -88,12 +88,12 @@ is said: most repositories are not the tool's.
 
 ## Tokens
 
-| Token | Value | Where |
-| --- | --- | --- |
-| `{{slug}}` | The value `match.key` read | prompt, pages, project routines |
-| `{{record_path}}` | The repository's absolute path | prompt, pages, project routines |
+| Token              | Value                          | Where                           |
+| ------------------ | ------------------------------ | ------------------------------- |
+| `{{slug}}`         | The value `match.key` read     | prompt, pages, project routines |
+| `{{record_path}}`  | The repository's absolute path | prompt, pages, project routines |
 | `{{project_path}}` | The group's own folder (`cwd`) | prompt, pages, project routines |
-| `{{page_dir}}` | The page's output folder | a page's `build` only |
+| `{{page_dir}}`     | The page's output folder       | a page's `build` only           |
 
 In a page's `build`, which runs in a shell, every token's value is put in for you as
 one quoted word of that shell: `--out {{page_dir}}` reaches the command as one
@@ -214,14 +214,14 @@ routines show in the toolbar and in `clave_routine_list` with `source: "addon:ta
 
 ## The API
 
-| Route | Body | Answer |
-| --- | --- | --- |
-| `POST /addons/add` | `{ content, source }` | `{ id, name, version, sha256, replaced, previousSha256?, previousVersion? }`, or the `AddonRefused` error `{ message, field }` |
-| `GET /addons` | | `{ addons: [{ id, name, version, sha256, addedAt, source, pages, routines }] }` |
-| `POST /addons/remove` | `{ id }` | `{ removed }` |
-| `POST /pages/hold` | `{ key, holdId? }` | `{ holdId, state, preview: { lease, url, ttlMs } \| null }` |
-| `POST /pages/release` | `{ key, holdId }` | |
-| `POST /pages/rebuild` | `{ key }` | the page's state |
-| `GET /pages/state` | `{ key }` | `{ key, phase, rendered, log, changedAt, error }` |
+| Route                 | Body                  | Answer                                                                                                                         |
+| --------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /addons/add`    | `{ content, source }` | `{ id, name, version, sha256, replaced, previousSha256?, previousVersion? }`, or the `AddonRefused` error `{ message, field }` |
+| `GET /addons`         |                       | `{ addons: [{ id, name, version, sha256, addedAt, source, pages, routines }] }`                                                |
+| `POST /addons/remove` | `{ id }`              | `{ removed }`                                                                                                                  |
+| `POST /pages/hold`    | `{ key, holdId? }`    | `{ holdId, state, preview: { lease, url, ttlMs } \| null }`                                                                    |
+| `POST /pages/release` | `{ key, holdId }`     |                                                                                                                                |
+| `POST /pages/rebuild` | `{ key }`             | the page's state                                                                                                               |
+| `GET /pages/state`    | `{ key }`             | `{ key, phase, rendered, log, changedAt, error }`                                                                              |
 
 A page's change is pushed to every client as `page.changed { key, state, updated }`.
