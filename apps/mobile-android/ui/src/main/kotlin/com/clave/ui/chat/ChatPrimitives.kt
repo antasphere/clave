@@ -104,12 +104,15 @@ fun UserTurn(
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     Column(
-        modifier.fillMaxWidth().padding(start = Metrics.userTurnInset).alpha(if (pending) PENDING_TURN_ALPHA else 1f),
+        modifier.fillMaxWidth().padding(start = Metrics.userTurnInset),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
     ) {
+        // The message is dimmed while it is on its way; the caption under it keeps its ink, to be read.
+        val dim = Modifier.alpha(if (pending) PENDING_TURN_ALPHA else 1f)
         if (attachmentLabels.isNotEmpty()) {
             FlowRow(
+                modifier = dim,
                 horizontalArrangement = Arrangement.spacedBy(Metrics.space(1.5f), Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
             ) {
@@ -125,7 +128,7 @@ fun UserTurn(
             }
             BasicText(
                 text = body,
-                modifier = Modifier
+                modifier = dim
                     .clip(shape)
                     // A long press copies the message, as the desktop's copy button does.
                     .combinedClickable(

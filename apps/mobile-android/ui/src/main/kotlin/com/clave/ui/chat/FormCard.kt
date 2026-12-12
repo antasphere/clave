@@ -125,9 +125,9 @@ fun FormCard(
     val t = c.theme
     val shape = RoundedCornerShape(Metrics.radiusXl)
     var own by remember(questions) { mutableStateOf(FormDraft()) }
-    val hoisted = state != null && onStateChange != null
-    val form = if (hoisted) state!! else own
-    val change: (FormDraft) -> Unit = { next -> if (hoisted) onStateChange!!(next) else own = next }
+    // Kept by the host only when it both hands the value in and takes its changes.
+    val form = if (state != null && onStateChange != null) state else own
+    val change: (FormDraft) -> Unit = { next -> if (state != null && onStateChange != null) onStateChange(next) else own = next }
     // A field the person has not touched follows the agent's draft, whenever it lands.
     fun fieldFor(q: AgentQuestion): FormField = form.fields[questionKey(q)] ?: fieldOf(q, draft[questionKey(q)])
     val step = form.step.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
