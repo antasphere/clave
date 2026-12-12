@@ -356,6 +356,26 @@ class ToolsTest {
     }
 
     @Test
+    fun `a closed row adds only what its line does not say`() {
+        assertEquals("", toolRowHint(tool("a", name = "Read", input = j("""{"file_path":"/x"}"""))))
+        assertEquals("", toolRowHint(tool("b", name = "Bash", input = j("""{"command":"ls"}"""))))
+        assertEquals("", toolRowHint(tool("c", name = "TodoWrite")))
+        assertEquals("linear MCP", toolRowHint(tool("d", name = "mcp__linear__list_issues")))
+    }
+
+    @Test
+    fun `show all stops at its ceiling and says so`() {
+        val short = (0 until 20).joinToString("\n") { "line $it" }
+        assertEquals(ToolPreview(short, false), toolFull(short))
+        val long = toolFull((0 until FULL_LINES + 50).joinToString("\n") { "line $it" })
+        assertTrue(long.truncated)
+        assertEquals(FULL_LINES, long.text.split("\n").size)
+        val wide = toolFull("x".repeat(FULL_CHARS + 1))
+        assertTrue(wide.truncated)
+        assertEquals(FULL_CHARS, wide.text.length)
+    }
+
+    @Test
     fun `shows a run by its shared kind, or as tool calls when the kinds differ`() {
         val shell = tool("a", name = "Bash", input = j("""{"command":"ls"}"""))
         val read = tool("b", name = "Read", input = j("""{"file_path":"/x"}"""))

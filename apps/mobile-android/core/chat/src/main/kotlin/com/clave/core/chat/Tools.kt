@@ -364,6 +364,19 @@ fun toolPreview(text: String): ToolPreview {
     return ToolPreview(preview, preview.length < text.length)
 }
 
+const val FULL_LINES: Int = 400
+const val FULL_CHARS: Int = 40_000
+
+/**
+ * What "Show all" draws: the whole text up to [FULL_LINES] lines or [FULL_CHARS] characters. A
+ * phone lays out every line it is handed, so an output past that is cut and said to be.
+ */
+fun toolFull(text: String): ToolPreview {
+    var full = text.split("\n").take(FULL_LINES).joinToString("\n").take(FULL_CHARS)
+    if (full.isNotEmpty() && full.last().isHighSurrogate()) full = full.dropLast(1)
+    return ToolPreview(full, full.length < text.length)
+}
+
 /** The verb a row opens with, the way Codex writes it: "Ran npm test". */
 fun toolVerb(kind: ToolKind, label: String): String = when (kind) {
     ToolKind.Read -> "Read"
@@ -391,6 +404,17 @@ fun toolHint(tool: Entry.Tool): String {
         ToolKind.Agent -> "Subagent run"
         ToolKind.Other -> "Tool call"
     }
+}
+
+/**
+ * What a closed row adds after its line, and only what the line does not already say: the row
+ * opens with its verb ("Read", "Ran") and its kind's glyph, so the kind in words would take the
+ * width the path needs. An MCP call's server is not in the line, so it is said.
+ */
+fun toolRowHint(tool: Entry.Tool): String {
+    val kind = describeToolHead(tool).kind
+    val server = if (kind == ToolKind.Other) MCP.matchEntire(tool.name ?: "")?.groupValues?.get(1) else null
+    return if (server.isNullOrEmpty()) "" else "$server MCP"
 }
 
 /** The kind a whole run shows by: its own when every call shares it, a plain tool call
