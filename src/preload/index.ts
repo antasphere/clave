@@ -1035,7 +1035,8 @@ const workspaceFilesRelay = createReviewRelay({
       autoCommands: [...review.autoCommands],
       prompts: [...review.prompts],
       dangerous: review.dangerous,
-      ...(review.routines ? { routines: [...review.routines] } : {})
+      ...(review.routines ? { routines: [...review.routines] } : {}),
+      ...(review.pages ? { pages: [...review.pages] } : {})
     }) as Promise<{ response: 0 | 1 | 2; checkboxChecked: boolean }>,
   answer: (reviewId, answer) => {
     if (!answerReviewOn) return Promise.reject(new Error('no server to answer the review on'))

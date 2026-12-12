@@ -30,11 +30,17 @@ export function describeElevated(result: ClaveFileReadResult): {
    *  acts with nobody at the keyboard, so the file is elevated by their
    *  presence alone, and their prompts are listed with the others. */
   routines: string[]
+  /** Every page the file would show inside Clave (PRDCT-6246), by title and
+   *  what it shows: a page renders in Clave on a click and a `folder` page
+   *  serves a folder of the disk, so a file is elevated by its pages alone,
+   *  a page with no build included. */
+  pages: string[]
 } {
   const groups = result.type === 'multi' ? result.groups : [result]
   const autoCommands: string[] = []
   const prompts: string[] = []
   const routines: string[] = []
+  const pages: string[] = []
   let dangerous = false
   for (const g of groups) {
     for (const r of g.routines ?? []) {
@@ -50,6 +56,9 @@ export function describeElevated(result: ClaveFileReadResult): {
     // keypress: an auto-run command like a terminal's.
     for (const p of g.pages ?? []) {
       if (p.build && p.build.trim()) autoCommands.push(`page ${p.id}: ${p.build}`)
+      pages.push(
+        `${p.title} (${p.id}): ${p.folder !== undefined ? `the folder ${p.folder}` : 'what its build makes'}`
+      )
     }
     // A group-level prompt is auto-submitted to every session the group's `+`
     // launches, so it is elevated for exactly the same reason a session prompt is.
@@ -59,7 +68,7 @@ export function describeElevated(result: ClaveFileReadResult): {
       if (s.prompt && s.prompt.trim()) prompts.push(s.prompt)
     }
   }
-  return { autoCommands, prompts, dangerous, routines }
+  return { autoCommands, prompts, dangerous, routines, pages }
 }
 
 /** Strip elevated behavior: downgrade auto to prefill, disable dangerousMode,

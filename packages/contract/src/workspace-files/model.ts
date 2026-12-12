@@ -442,7 +442,9 @@ export const WorkspaceFileReviewNeeded = Schema.TaggedStruct('workspace_files.re
   prompts: Schema.Array(Schema.String),
   dangerous: Schema.Boolean,
   /** The routines the file would schedule (ADR 0004), by name; absent on an older server. */
-  routines: Schema.optional(Schema.Array(Schema.String))
+  routines: Schema.optional(Schema.Array(Schema.String)),
+  /** The pages the file would show inside Clave (PRDCT-6246); absent on an older server. */
+  pages: Schema.optional(Schema.Array(Schema.String))
 })
 
 export const WorkspaceFilesEvent = Schema.Union(WorkspaceFileChanged, WorkspaceFileReviewNeeded)

@@ -73,6 +73,42 @@ export const filePageHash = (filePath: string, groupIndex: number): string =>
 /** A path an add-on gave, absolute against the record when it is relative. */
 const absolute = (value: string, base: string): string => path.resolve(base, value)
 
+/** The real path of `target`: its longest existing part resolved through
+ *  its links, the part not made yet kept as written. */
+export function realPathOf(target: string): string {
+  const missing: string[] = []
+  let head = path.resolve(target)
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(head), ...missing)
+    } catch {
+      const parent = path.dirname(head)
+      if (parent === head) return path.resolve(target)
+      missing.unshift(path.basename(head))
+      head = parent
+    }
+  }
+}
+
+const isInside = (child: string, parent: string): boolean => {
+  const rel = path.relative(parent, child)
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel))
+}
+
+/** Whether a page's `folder` may be served: its real path, links followed,
+ *  inside the file's repository or the group's folder. A folder anywhere
+ *  else on the disk is never served, whoever declared it. */
+export function pageFolderAllowed(
+  folder: string,
+  repoRoot: string,
+  groupCwd: string | null | undefined
+): boolean {
+  const real = realPathOf(folder)
+  return [repoRoot, ...(groupCwd ? [groupCwd] : [])].some((root) =>
+    isInside(real, realPathOf(root))
+  )
+}
+
 export interface ApplyContext {
   readonly filePath: string
   readonly addons: ReadonlyArray<StoredAddon>
@@ -97,6 +133,12 @@ function applyToGroup(
   const hash = filePageHash(context.filePath, groupIndex)
   for (const page of group.pages ?? []) {
     if (taken.has(page.id)) continue
+    if (page.folder !== undefined && !pageFolderAllowed(page.folder, repoRoot, group.cwd)) {
+      log(
+        `[clave] page "${page.id}" dropped: its folder ${page.folder} is outside the repository and the group's folder`
+      )
+      continue
+    }
     const key = `file/${hash}/${page.id}`
     const dir = page.folder ?? registry.dirOf(key)
     const definition: PageDefinition = {
@@ -137,6 +179,12 @@ function applyToGroup(
         page.folder !== undefined
           ? absolute(substituteTokens(page.folder, tokens), repoRoot)
           : undefined
+      if (folder !== undefined && !pageFolderAllowed(folder, repoRoot, group.cwd)) {
+        log(
+          `[clave] add-on ${addon.id}: page "${page.id}" of ${slug} dropped, its folder ${folder} is outside the record and the group's folder`
+        )
+        continue
+      }
       const watch = (page.watch ?? []).map((w) => absolute(substituteTokens(w, tokens), repoRoot))
       // A shell command: each value one quoted word (a data folder under
       // "Application Support" stays one argument); the other fields keep raw values.

@@ -132,6 +132,8 @@ export interface ReviewRequest {
   readonly dangerous: boolean
   /** The routines the file would schedule (ADR 0004), by name. */
   readonly routines: ReadonlyArray<string>
+  /** The pages the file would show inside Clave (PRDCT-6246). */
+  readonly pages: ReadonlyArray<string>
 }
 
 /** Whoever can ask the person: answers the dialog's buttons, or null when
@@ -860,9 +862,13 @@ export class WorkspaceFiles {
       return null
     }
 
-    const { autoCommands, prompts, dangerous, routines } = describeElevated(result)
+    const { autoCommands, prompts, dangerous, routines, pages } = describeElevated(result)
     const elevated =
-      autoCommands.length > 0 || prompts.length > 0 || dangerous || routines.length > 0
+      autoCommands.length > 0 ||
+      prompts.length > 0 ||
+      dangerous ||
+      routines.length > 0 ||
+      pages.length > 0
     const trusted =
       this.isUnderTrustedRoot(absolutePath) ||
       (rootDir != null && this.isUnderTrustedRoot(rootDir)) ||
@@ -876,7 +882,8 @@ export class WorkspaceFiles {
       autoCommands,
       prompts,
       dangerous,
-      routines
+      routines,
+      pages
     })
     if (!answer || answer.response === 2) return null
     if (answer.checkboxChecked) this.trustRoot(folder)

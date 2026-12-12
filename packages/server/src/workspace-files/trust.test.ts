@@ -104,7 +104,13 @@ describe('describeElevated — what the review dialog must disclose', () => {
 
   it('says nothing is elevated when nothing is', () => {
     const described = describeElevated(single(group({ sessions: [session()] })))
-    expect(described).toEqual({ autoCommands: [], prompts: [], dangerous: false, routines: [] })
+    expect(described).toEqual({
+      autoCommands: [],
+      prompts: [],
+      dangerous: false,
+      routines: [],
+      pages: []
+    })
   })
 })
 
@@ -188,7 +194,8 @@ describe('sanitizeElevated — what "Open safely" must strip', () => {
       autoCommands: [],
       prompts: [],
       dangerous: false,
-      routines: []
+      routines: [],
+      pages: []
     })
   })
 })

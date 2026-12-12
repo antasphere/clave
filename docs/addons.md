@@ -142,8 +142,11 @@ optional `watch` list of files or folders. `icon` and `color` take the terminals
 names ([the skill](../plugin/skills/create-workspace/SKILL.md)); a colour may also be
 `#rrggbb`. A `.clave` group may declare `pages` of its own with the same fields
 ([the `.clave` field](../plugin/skills/create-workspace/SKILL.md)); the trust review of
-an untrusted `.clave` file names each page's `build` among the commands it would
-run, and "Open safely" drops the group's pages, like its routines.
+an untrusted `.clave` file lists every page it would show (a `folder` page included) and
+names each page's `build` among the commands it would run, and "Open safely" drops the
+group's pages, like its routines. A `folder` page, a file's or an add-on's, is served
+only when its real path (links followed) is inside the file's repository or the
+group's folder; one pointing elsewhere is dropped with a line in the server's log.
 
 The server builds and serves every page, wherever the window is:
 

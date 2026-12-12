@@ -4,7 +4,15 @@
  * wrapped prompt, the pages' registry, the round trip of a group's own
  * pages, and what the read carries once trust has spoken.
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -17,7 +25,7 @@ import {
 } from '../workspace-files/files'
 import { describeElevated, sanitizeElevated } from '../workspace-files/trust'
 import { AddonFileRefused, AddonStore } from './store'
-import { filePageHash, matchSlug, repositoryRootOf, wrapPrompt } from './apply'
+import { filePageHash, matchSlug, realPathOf, repositoryRootOf, wrapPrompt } from './apply'
 
 const addon = (overrides: Record<string, unknown> = {}): string =>
   JSON.stringify({
@@ -379,7 +387,73 @@ describe('the trust boundary for pages', () => {
       ]
     }
     expect(describeElevated(result).autoCommands).toEqual(['page gen: make page'])
+    expect(describeElevated(result).pages).toEqual([
+      'Gen (gen): what its build makes',
+      'Site (site): the folder /w/site'
+    ])
     const safe = sanitizeElevated(result)
     expect(safe.type === 'single' && safe.pages).toBeUndefined()
+  })
+})
+
+describe('a page’s folder and the review (verifier M1)', () => {
+  const far = '../../../../../../../../../../Users'
+  const site = (folder: string): Record<string, unknown> => ({
+    pages: [{ id: 'site', title: 'Site', icon: 'globe', color: 'blue', folder }]
+  })
+  const fileKeys = (): string[] =>
+    files.pages
+      .all()
+      .map((p) => p.key)
+      .filter((key) => key.startsWith('file/'))
+
+  it('sends an untrusted file with a folder-only page through the review, and Open safely drops it', async () => {
+    files.untrustRoot(root)
+    // Nothing else in the file asks for a review: no prompt, no command.
+    const file = repo('acme', null, {
+      ...site(far),
+      sessions: [{ cwd: '.', name: 'one', claudeMode: true }]
+    })
+    const asked: string[][] = []
+    const group = single(
+      await files.read(file, {
+        reviewer: async (request) => {
+          asked.push([...request.pages])
+          return { response: 0, checkboxChecked: false }
+        }
+      })
+    )
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toEqual([expect.stringMatching(/^Site \(site\): the folder \/.*Users$/)])
+    expect(group.pages).toBeUndefined()
+    expect(fileKeys()).toEqual([])
+  })
+
+  it('never serves a file’s folder page outside its repository, even trusted', async () => {
+    const group = single(await files.read(repo('acme', null, site(far))))
+    expect(group.pages).toBeUndefined()
+    expect(fileKeys()).toEqual([])
+  })
+
+  it('never serves a folder whose link leaves the repository, the file’s or an add-on’s', async () => {
+    const outside = join(root, 'outside')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'index.html'), '<p>not yours</p>')
+    const file = repo('acme', 'project: acme\n', {
+      pages: [
+        { id: 'site', title: 'Site', icon: 'globe', color: 'blue', folder: 'link' },
+        { id: 'kept', title: 'Kept', icon: 'globe', color: 'blue', folder: 'inside' }
+      ]
+    })
+    const repoDir = join(root, 'acme')
+    // The file's folders resolve against the file's own folder.
+    symlinkSync(outside, join(repoDir, '.clave', 'workspaces', 'link'))
+    // The add-on's `notes` folder resolves against the record.
+    symlinkSync(outside, join(repoDir, 'notes'))
+    files.addAddon(addon(), 'x')
+    const group = single(await files.read(file))
+    expect(group.pages?.map((p) => p.id)).toEqual(['kept', 'board'])
+    const served = files.pages.all().map((p) => realPathOf(p.dir))
+    expect(served.filter((dir) => dir.startsWith(outside))).toEqual([])
   })
 })

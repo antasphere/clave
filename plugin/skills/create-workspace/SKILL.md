@@ -727,8 +727,10 @@ the file builds and serves the page, so it works the same for a connected server
   shown (the build's own writes are ignored); a page not shown is marked stale, carries
   a dot on its button, and builds when it is next opened. A `folder` page watches its
   folder.
-- **Trust:** a page's `build` is a command, so the review dialog lists it and "Open safely"
-  drops the group's pages.
+- **Trust:** the review dialog lists every page (a page shows content inside Clave) and each
+  `build` among the commands, and "Open safely" drops the group's pages. A `folder` must
+  stay inside the file's repository or the group's folder, links followed, or the page is
+  dropped.
 - A tool may also bring pages to every project that uses it, without any `.clave` edit: an
   **add-on** (`clave addon add <file>`, the Clave repository's `docs/addons.md`). Its pages
   appear after the group's own; a group's own page with the same `id` wins. They are never
