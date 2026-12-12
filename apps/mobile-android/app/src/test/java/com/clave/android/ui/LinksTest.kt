@@ -8,8 +8,15 @@ class LinksTest {
     fun aWebPageAndAMailAddressOpen() {
         assertEquals(LinkTarget.Open("https://clave.app/changelog"), linkTarget("https://clave.app/changelog"))
         assertEquals(LinkTarget.Open("http://127.0.0.1:8080/x?y=1"), linkTarget(" http://127.0.0.1:8080/x?y=1 "))
-        assertEquals(LinkTarget.Open("HTTPS://Clave.app"), linkTarget("HTTPS://Clave.app"))
         assertEquals(LinkTarget.Open("mailto:ada@example.com"), linkTarget("mailto:ada@example.com"))
+    }
+
+    @Test
+    fun aSchemeInCapitalsIsOpenedInLowerCase() {
+        // An app's filter matches the scheme as written: "HTTPS://" resolves to nothing.
+        assertEquals(LinkTarget.Open("https://Clave.app/Changelog?Q=1"), linkTarget("HTTPS://Clave.app/Changelog?Q=1"))
+        assertEquals(LinkTarget.Open("http://clave.app"), linkTarget("Http://clave.app"))
+        assertEquals(LinkTarget.Open("mailto:Ada@Example.com"), linkTarget("MAILTO:Ada@Example.com"))
     }
 
     @Test
