@@ -102,6 +102,18 @@ class ShellStoreTest {
     }
 
     @Test
+    fun aRefreshThatIsWaitedOnReturnsWithEveryPartAnswered() = runBlocking {
+        // No polling here: the call itself is what a pull's "refreshing" lasts for.
+        shell.refreshAndWait("m1")
+        assertTrue(listOf(m().overview, m().claudeAccounts, m().codexAccounts, m().claudeUsage, m().codexUsage, m().serverInfo).all { it is ShellRead.Loaded })
+        failing = true
+        // A read that fails ends the wait too, and keeps what was shown.
+        shell.refreshLimitsAndWait("m1")
+        shell.refreshOverviewAndWait("m1")
+        assertEquals("Work", m().claudeAccounts.valueOrNull()!!.single().label)
+    }
+
+    @Test
     fun anOlderMacIsUnsupportedAndItsEventsAskNothing() = runBlocking {
         older = true
         shell.refresh("m1")

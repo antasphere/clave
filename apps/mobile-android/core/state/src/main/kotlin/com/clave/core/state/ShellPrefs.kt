@@ -33,6 +33,12 @@ public data class ShellPrefs(
 /** The key of one machine's shell preferences in the owner's store. */
 public fun shellPrefsKey(machineId: String): String = "clave.shell.$machineId"
 
+/**
+ * The key of the text typed in one machine's quick composer and not sent yet: kept as the
+ * chats' drafts are, so it is still there after the process died. Removed when empty.
+ */
+public fun shellComposerKey(machineId: String): String = "clave.shell.composer:$machineId"
+
 public fun encodeShellPrefs(prefs: ShellPrefs): String = buildJsonObject {
     prefs.lastWorkspace?.let { put("lastWorkspace", it) }
     prefs.lastProfile?.let { put("lastProfile", it) }

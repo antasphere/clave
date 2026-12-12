@@ -13,6 +13,7 @@ import com.clave.core.transport.messageOf
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -134,6 +135,23 @@ public class ShellStore(
     public fun refresh(machineId: String) {
         for (kind in Kind.entries) scope.launch { run(machineId, kind) }
     }
+
+    /**
+     * Every part of the shell of [machineId] again, returning once each read has answered or
+     * failed: what a pull waits on to say it is done. A read already under way is joined, as
+     * in [refresh], and not waited on twice.
+     */
+    public suspend fun refreshAndWait(machineId: String): Unit = coroutineScope {
+        for (kind in Kind.entries) launch { run(machineId, kind) }
+    }
+
+    /** The accounts and both usage snapshots again, returning once they answered (the limits page's pull). */
+    public suspend fun refreshLimitsAndWait(machineId: String): Unit = coroutineScope {
+        for (kind in listOf(Kind.Accounts, Kind.ClaudeUsage, Kind.CodexUsage)) launch { run(machineId, kind) }
+    }
+
+    /** The groups again, returning once they answered (the session list's pull). */
+    public suspend fun refreshOverviewAndWait(machineId: String): Unit = run(machineId, Kind.Overview)
 
     /** The groups again, alone (the session list's pull). */
     public fun refreshOverview(machineId: String) {

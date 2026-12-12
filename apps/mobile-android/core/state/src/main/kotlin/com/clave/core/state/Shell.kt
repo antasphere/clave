@@ -5,6 +5,7 @@ import com.clave.core.chat.workspaceOfSession
 import com.clave.core.contract.LaunchProfilePreferencesView
 import com.clave.core.contract.LaunchProfileView
 import com.clave.core.contract.LauncherFamily
+import com.clave.core.contract.PendingRequest
 import com.clave.core.contract.Session
 import com.clave.core.contract.SidebarOverview
 import com.clave.core.contract.UsageRead
@@ -106,8 +107,41 @@ public fun groupNameOf(overview: SidebarOverview?, sessionId: String): String? =
  */
 public fun recentSessions(sessions: List<Session>, activity: Map<String, Long>, limit: Int = 8): List<Session> =
     sessions
-        .sortedWith(compareByDescending<Session> { maxOf(it.createdAt, activity[it.id] ?: 0) }.thenBy { it.id })
+        .sortedWith(compareByDescending<Session> { lastActiveOf(it, activity) }.thenBy { it.id })
         .take(limit)
+
+/** The last time a session was active as far as the phone heard: an event's time, else its creation. */
+public fun lastActiveOf(session: Session, activity: Map<String, Long>): Long =
+    maxOf(session.createdAt, activity[session.id] ?: 0)
+
+// ── what needs the person ──
+
+/** A session the person is needed in: the requests it waits on, oldest first (none when only its state says so), and its last activity. */
+public data class NeedingSession(val session: Session, val requests: List<PendingRequest>, val lastActive: Long)
+
+/** The sessions that need the person, and the requests of sessions the list does not hold. */
+public data class NeedsYou(val sessions: List<NeedingSession>, val unlisted: List<PendingRequest>)
+
+/**
+ * Every session of the machine the person is needed in, whatever its age and its workspace:
+ * one a request is pending for, and one whose own state says so ([waits]: waiting, or stopped
+ * on an error). The one heard of last comes first. A request whose session is not in
+ * [sessions] is kept apart ([NeedsYou.unlisted]), so nothing pending is ever left unsaid.
+ */
+public fun needsYou(
+    sessions: List<Session>,
+    pending: List<PendingRequest>,
+    activity: Map<String, Long>,
+    waits: (Session) -> Boolean,
+): NeedsYou {
+    val asked = pending.groupBy { it.sessionId }
+    val needing = sessions
+        .filter { it.id in asked || waits(it) }
+        .map { NeedingSession(it, asked[it.id].orEmpty().sortedBy { r -> r.createdAt }, lastActiveOf(it, activity)) }
+        .sortedWith(compareByDescending<NeedingSession> { it.lastActive }.thenBy { it.session.id })
+    val listed = needing.mapTo(HashSet()) { it.session.id }
+    return NeedsYou(needing, pending.filter { it.sessionId !in listed })
+}
 
 // ── usage limits (src/shared/account-pool.ts, src/shared/usage-summary.ts) ──
 

@@ -4,6 +4,8 @@ import com.clave.core.contract.AgentState
 import com.clave.core.contract.LaunchProfilePreferencesView
 import com.clave.core.contract.LaunchProfileView
 import com.clave.core.contract.LauncherFamily
+import com.clave.core.contract.PendingRequest
+import com.clave.core.contract.RequestKind
 import com.clave.core.contract.Session
 import com.clave.core.contract.SidebarGroupView
 import com.clave.core.contract.SidebarOverview
@@ -230,6 +232,42 @@ class ShellTest {
         assertEquals("claude-chat", defaultChatProfile(list, null, null)?.id)
         assertNull(defaultChatProfile(emptyList(), p, null))
     }
+
+    // ── what needs the person ──
+
+    private fun request(id: String, sessionId: String, createdAt: Long = 1) =
+        PendingRequest(id = id, sessionId = sessionId, kind = RequestKind.Permission, description = "Run $id", createdAt = createdAt)
+
+    @Test
+    fun needsYouListsEverySessionThatWaitsWhateverItsAge() {
+        // Twelve sessions, the two that need the person among the oldest: Recent's eight would miss them.
+        val sessions = (1..12).map { session("s$it", createdAt = it.toLong()) }
+        val blocked = setOf("s1")
+        val needs = needsYou(sessions, listOf(request("r2", "s2", 7), request("r1", "s2", 3)), activity = mapOf("s1" to 50), waits = { it.id in blocked })
+        // s1 only says so by its state; s2 by its requests, oldest first; the one heard of last is first.
+        assertEquals(listOf("s1", "s2"), needs.sessions.map { it.session.id })
+        assertEquals(emptyList<String>(), needs.sessions[0].requests.map { it.id })
+        assertEquals(listOf("r1", "r2"), needs.sessions[1].requests.map { it.id })
+        assertEquals(50L, needs.sessions[0].lastActive)
+        assertTrue(needs.unlisted.isEmpty())
+    }
+
+    @Test
+    fun aRequestOfASessionTheListDoesNotHoldIsKeptApart() {
+        val needs = needsYou(listOf(session("s1")), listOf(request("r1", "s1"), request("r9", "gone")), emptyMap(), waits = { false })
+        assertEquals(listOf("s1"), needs.sessions.map { it.session.id })
+        assertEquals(listOf("r9"), needs.unlisted.map { it.id })
+        // Nothing waits: nothing is listed, and nothing pending is lost.
+        val none = needsYou(listOf(session("s1")), emptyList(), emptyMap(), waits = { false })
+        assertTrue(none.sessions.isEmpty() && none.unlisted.isEmpty())
+    }
+
+    @Test
+    fun theLastActivityIsTheLastEventHeardElseTheCreation() {
+        assertEquals(9L, lastActiveOf(session("s1", createdAt = 9), emptyMap()))
+        assertEquals(40L, lastActiveOf(session("s1", createdAt = 9), mapOf("s1" to 40)))
+        assertEquals(9L, lastActiveOf(session("s1", createdAt = 9), mapOf("s1" to 2)))
+    }
 }
 
 class ShellPrefsTest {
@@ -241,6 +279,7 @@ class ShellPrefsTest {
         assertEquals("w1", back.preferredWorkspace)
         assertEquals("codex-chat", back.preferredProfile)
         assertEquals("clave.shell.dev:1", shellPrefsKey("dev:1"))
+        assertEquals("clave.shell.composer:dev:1", shellComposerKey("dev:1"))
     }
 
     @Test
