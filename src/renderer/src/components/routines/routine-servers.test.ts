@@ -503,6 +503,52 @@ describe('a routine placed on a workspace, workspace:<key> (PRDCT-6246)', () => 
   })
 })
 
+describe('a routine of the machine itself, in no workspace (PRDCT-6246)', () => {
+  // An add-on's `for: machine` routine: once per server, listed with an empty workspace id.
+  const machine = (rootDir: string): RoutineDeclaration =>
+    decl({ rootDir, name: 'Capture', workspaceId: '', workspaceName: 'Tasks', runsOn: 'every' })
+
+  it('a server lists one: no throw, once under its server, in no workspace, even with a combining pairing', () => {
+    const theirs = view(machine('/home/machine'))
+    const run = (): RoutineSurface[] =>
+      mergeRoutineSurfaces(
+        input({
+          remote: { s1: listing('s1', 'box', [theirs]) },
+          connected: new Set(['s1']),
+          pairings: {
+            s1: {
+              combine: true,
+              color: '#f00',
+              pairs: { '': 'mac-ws', 'box-ws': 'mac-ws' },
+              declined: []
+            }
+          }
+        })
+      )
+    expect(run).not.toThrow()
+    expect(run()).toEqual([
+      {
+        view: theirs,
+        serverId: 's1',
+        serverName: 'box',
+        runsOn: 'server',
+        reachable: true,
+        workspaceId: null,
+        placement: 'every',
+        problem: null
+      }
+    ])
+  })
+
+  it('this Mac’s server lists one: here, in no workspace', () => {
+    const mine = view(machine(MAC))
+    const out = mergeRoutineSurfaces(input({ local: listing('l', 'Mac', [mine]) }))
+    expect(out).toEqual([
+      expect.objectContaining({ view: mine, runsOn: 'here', workspaceId: null })
+    ])
+  })
+})
+
 describe('one server, two saved connections (round 1)', () => {
   it('two listings answering to one name: the connected one is the pinned routine’s surface (Gap 5)', () => {
     const mine = decl({ rootDir: MAC, workspaceId: 'mac-ws', runsOn: 'studio', runsHere: false })

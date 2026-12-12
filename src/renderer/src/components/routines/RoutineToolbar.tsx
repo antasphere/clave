@@ -74,7 +74,11 @@ export function RoutineToolbar(): React.JSX.Element | null {
   /** Deeper (a row, a “+”, Edit) comes in from the right; back, from the left. */
   const go = (next: Page, direction: 1 | -1): void => setNav({ page: next, direction })
   const shown = useMemo(
-    () => surfaces.filter((s) => !activeWorkspaceId || s.workspaceId === activeWorkspaceId),
+    () =>
+      // A routine of the machine itself (no workspace, PRDCT-6246) shows in every workspace.
+      surfaces.filter(
+        (s) => !activeWorkspaceId || s.workspaceId === null || s.workspaceId === activeWorkspaceId
+      ),
     [surfaces, activeWorkspaceId]
   )
   const localName = local?.server?.name

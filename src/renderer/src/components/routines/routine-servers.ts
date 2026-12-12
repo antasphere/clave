@@ -26,8 +26,9 @@ export interface RoutineSurface {
   runsOn: 'here' | 'server'
   /** False when a pinned routine's server is not connected (its view is then the LOCAL listing's). */
   reachable: boolean
-  /** The workspace id the toolbar filters by. */
-  workspaceId: string
+  /** The workspace id the toolbar filters by; null for a routine of the
+   *  machine itself, in no workspace (PRDCT-6246), which shows in every one. */
+  workspaceId: string | null
   /** Where the declaration says it runs (PRDCT-4241): `every`, a machine's
    *  own name or id as written, `workspace:<key>` (PRDCT-6246: the machine
    *  where the workspace with that key is registered), or null when it says
@@ -71,6 +72,11 @@ export function relId(decl: Pick<RoutineDeclaration, 'rootDir' | 'file' | 'name'
     root && decl.file.startsWith(`${root}/`) ? decl.file.slice(root.length + 1) : decl.file
   return `${file}::${decl.name}`
 }
+
+/** A declaration's workspace: none for a routine of the machine itself,
+ *  which the listing gives as an empty id (PRDCT-6246). */
+const workspaceOf = (decl: Pick<RoutineDeclaration, 'workspaceId'>): string | null =>
+  decl.workspaceId === '' ? null : decl.workspaceId
 
 /** Whether the listing server runs the view's routine. A server older than
  *  the field lists no `runsHere` at all, and it ran every routine it read. */
@@ -158,7 +164,7 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
         serverName: local?.server?.name ?? 'This Mac',
         runsOn: 'here',
         reachable: true,
-        workspaceId: decl.workspaceId,
+        workspaceId: workspaceOf(decl),
         placement,
         problem: null
       })
@@ -173,7 +179,7 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
         serverName: local?.server?.name ?? 'This Mac',
         runsOn: 'here',
         reachable: true,
-        workspaceId: decl.workspaceId,
+        workspaceId: workspaceOf(decl),
         placement: null,
         problem: null
       })
@@ -212,7 +218,7 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
           serverName: listingName(remote[serverId], serverId, connectionNames),
           runsOn: 'server',
           reachable: true,
-          workspaceId: decl.workspaceId,
+          workspaceId: workspaceOf(decl),
           placement,
           problem: null
         })
@@ -232,7 +238,7 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
           : placement,
         runsOn: 'server',
         reachable: false,
-        workspaceId: decl.workspaceId,
+        workspaceId: workspaceOf(decl),
         placement,
         problem: away ? 'offline' : silent ? 'absent' : 'unknown'
       })
@@ -253,7 +259,7 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
         serverName: listingName(remote[owner], owner, connectionNames),
         runsOn: 'server',
         reachable: true,
-        workspaceId: decl.workspaceId,
+        workspaceId: workspaceOf(decl),
         placement,
         problem: null
       })
@@ -270,7 +276,7 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
           : placement,
       runsOn: 'server',
       reachable: false,
-      workspaceId: decl.workspaceId,
+      workspaceId: workspaceOf(decl),
       placement,
       problem: owner && connected.has(owner) ? 'absent' : saved ? 'offline' : 'unknown'
     })
@@ -283,14 +289,17 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
       const decl = view.routine
       if (consumed.has(`${serverId}\u0000${relId(decl)}`)) continue
       const pairing = pairings[serverId]
-      const paired = pairing?.combine === true ? pairing.pairs[decl.workspaceId] : undefined
+      // A machine routine (no workspace, PRDCT-6246) is paired with none and
+      // keyed to none: it stays its server's.
+      const raw = workspaceOf(decl)
+      const paired = raw !== null && pairing?.combine === true ? pairing.pairs[raw] : undefined
       add({
         view,
         serverId,
         serverName: listingName(listing, serverId, connectionNames),
         runsOn: 'server',
         reachable: connected.has(serverId),
-        workspaceId: paired ?? resourceKey('workspace', serverId, decl.workspaceId),
+        workspaceId: paired ?? (raw === null ? null : resourceKey('workspace', serverId, raw)),
         placement: decl.runsOn ?? null,
         problem: null
       })

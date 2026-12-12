@@ -524,7 +524,8 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
     const spawn: SpawnOptions = {
       ...resolved.spawn,
       initialPrompt: message,
-      workspaceId: d.workspaceId,
+      // A machine routine (PRDCT-6246) has no workspace: its run's tab has none either.
+      ...(d.workspaceId ? { workspaceId: d.workspaceId } : {}),
       link: { kind: 'routine', routineKey: d.key, runId: run.id },
       // A run dies with the server by design: no tmux session to survive it.
       tmuxMode: false,
@@ -1176,7 +1177,7 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
       const spawn: SpawnOptions = {
         ...resolved.spawn,
         resumeSessionId: providerSessionId,
-        workspaceId: d.workspaceId,
+        ...(d.workspaceId ? { workspaceId: d.workspaceId } : {}),
         tmuxMode: false,
         ...(mode === 'panel' ? { link: { kind: 'routine', routineKey: d.key, runId: run.id } } : {})
       }

@@ -72,7 +72,12 @@ export const RoutineDeclaration = Schema.Struct({
   file: Schema.String,
   rootDir: Schema.String,
   group: Schema.String,
+  /** The registry workspace it belongs to; empty for a routine of the machine
+   *  itself, in no workspace (PRDCT-6246: an add-on's `for: machine` routine,
+   *  once per server). A consumer that scopes a routine by workspace takes
+   *  the empty id as none, never as an id. */
   workspaceId: Schema.String,
+  /** The workspace's name; the add-on's for a machine routine. */
   workspaceName: Schema.String,
   /** The five-field cron expression, as written. */
   schedule: Schema.String,
