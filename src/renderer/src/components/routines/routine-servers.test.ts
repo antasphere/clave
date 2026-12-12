@@ -540,6 +540,26 @@ describe('add-on routines of two projects with one name (PRDCT-6246)', () => {
     ])
   })
 
+  it('placed on a machine by name, another project’s copy there is not this one’s either', () => {
+    const byName = (slug: string, rootDir: string, runsHere: boolean): RoutineView => {
+      const v = brain(slug, rootDir, runsHere, 'mac-ws')
+      return view({ ...v.routine, runsOn: 'box' })
+    }
+    const acme = byName('acme', `${MAC}/acme-os`, false)
+    const globex = byName('globex', `${BOX}/globex-os`, true)
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [acme]),
+        remote: { s1: listing('s1', 'box', [globex]) },
+        connected: new Set(['s1'])
+      })
+    )
+    expect(out.map((s) => [s.serverId, s.view.routine.key, s.problem])).toEqual([
+      [LOCAL_SERVER_ID, 'addon:tasks/acme::Brain', 'absent'],
+      ['s1', 'addon:tasks/globex::Brain', null]
+    ])
+  })
+
   it('the same project’s copy on its holder is this one’s', () => {
     const mine = brain('acme', `${MAC}/acme-os`, false, 'mac-ws')
     const theirs = brain('acme', `${BOX}/acme-os`, true, 'box-ws')
