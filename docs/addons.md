@@ -215,6 +215,22 @@ An add-on's routines have the fields of a `.clave` routine
 routine invalid. A routine that names no `report` gets the built-in report page. The
 routines show in the toolbar and in `clave_routine_list` with `source: "addon:tasks"`.
 
+## Versions
+
+- **A Clave older than add-ons** has no `clave addon` command (it answers
+  `Unknown command: run clave --help for the list.`), and its reader builds a group field
+  by field, so a `.clave` file's `pages` are not read: the group opens without them.
+- **An add-on file of another version** is refused when it is added. `parseAddon`
+  answers the field `$schema` with the reason `must be "clave-addon/1.0"`, and
+  `clave addon add` prints `$schema: must be "clave-addon/1.0".`
+- **An app and its server.** The add-ons live on the server, and the server that reads
+  a group's `.clave` file is the one that applies them: its read answer carries the
+  pages, the add-ons and the wrapped prompt, and its routine service runs the add-on's
+  routines whatever app is connected. An app reads that answer with its own schema,
+  which drops the fields it does not know, so an older app on a newer server shows
+  what its own code knows how to draw: no page buttons, and the root session started
+  with the file's own prompt.
+
 ## The API
 
 | Route                 | Body                  | Answer                                                                                                                         |
