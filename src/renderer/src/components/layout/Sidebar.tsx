@@ -1,3 +1,4 @@
+import { hasLanding, openGroupLanding } from '../../store/page-store'
 import { FleetRequestHost } from '../fleet/FleetControls'
 import { closeTab } from '../../lib/close-tab'
 import { ownerOf, isRemoteKey } from '../../lib/fleet-identity'
@@ -1051,9 +1052,11 @@ export function Sidebar(): React.JSX.Element {
     await launchSession({
       setup: getLastAgentSetup(workspaceId),
       cwd,
-      initialPrompt: group.prompt
-        ? substituteTokens(group.prompt, root, group.cwd ?? root ?? '')
-        : undefined,
+      // The add-ons' wrapping of the brief (PRDCT-6246), else the brief.
+      initialPrompt:
+        (group.launchPrompt ?? group.prompt)
+          ? substituteTokens(group.launchPrompt ?? group.prompt!, root, group.cwd ?? root ?? '')
+          : undefined,
       groupId
     })
   }, [])
@@ -2050,28 +2053,30 @@ export function Sidebar(): React.JSX.Element {
           // Collapsed group: expand it and select
           toggleGroupCollapsed(group.id)
           selectSessions(group.sessionIds)
-          if (group.view) setActiveGroupView(group.id)
+          // Its view, else its first page (PRDCT-6246).
+          openGroupLanding(group)
         } else if (allSelected) {
-          if (group.view && state.activeGroupViewId !== group.id) {
-            // Selected but showing the mosaic: bring the attached view back
-            // before any collapse.
+          if (hasLanding(group) && state.activeGroupViewId !== group.id) {
+            // Selected but showing the mosaic: bring the attached view (or
+            // the first page) back before any collapse.
             selectSessions(group.sessionIds)
-            setActiveGroupView(group.id)
+            openGroupLanding(group)
           } else {
             // Already selected and expanded: collapse it
             toggleGroupCollapsed(group.id)
           }
         } else {
-          // Not selected: select it — a group carrying a view opens on it
+          // Not selected: select it — a group carrying a view opens on it,
+          // one carrying pages on its first (PRDCT-6246)
           selectSessions(group.sessionIds)
-          if (group.view) setActiveGroupView(group.id)
+          openGroupLanding(group)
         }
         if (group.sessionIds.length > 0) {
           selectionAnchorRef.current = group.sessionIds[0]
         }
       }
     },
-    [selectSessions, toggleGroupCollapsed, setActiveGroupView]
+    [selectSessions, toggleGroupCollapsed]
   )
 
   const clearRenaming = useCallback(() => setRenamingId(null), [])

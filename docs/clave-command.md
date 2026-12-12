@@ -1,6 +1,6 @@
 # The `clave` command
 
-`clave` sets a Clave server's workspaces and Claude accounts from a shell: a provisioning script, an agent, or a person on a machine with no window to click in. It talks to the server over the same HTTP API the app's settings use, with the bearer token the server keeps in its data folder, so it works on a Mac running the app and on a server running the daemon alike. On the other side, `clave server` saves a remote server in the Clave app of the computer you run it on, as Settings → Servers does ([below](#saving-a-remote-server-in-the-app)).
+`clave` sets a Clave server's workspaces, Claude accounts and add-ons from a shell: a provisioning script, an agent, or a person on a machine with no window to click in. It talks to the server over the same HTTP API the app's settings use, with the bearer token the server keeps in its data folder, so it works on a Mac running the app and on a server running the daemon alike. On the other side, `clave server` saves a remote server in the Clave app of the computer you run it on, as Settings → Servers does ([below](#saving-a-remote-server-in-the-app)).
 
 ```sh
 clave workspace add <dir> [--key <key>] [--name <name>] [--profile <file>] [--account <label>]
@@ -9,6 +9,9 @@ clave account add <label>          # the token on stdin; the same label replaces
 clave account list                 # never a token
 clave account rm <label>
 clave status                       # which server answers, its version
+clave addon add <file>             # read on this machine; adding it trusts it; the same id replaces it
+clave addon list
+clave addon remove <id>
 clave server add <name> --url <address>   # the token on stdin; the same name replaces its address and token
 clave server list                  # the servers saved in the app, and those queued for it; never a token
 clave server rm <name>
@@ -72,6 +75,25 @@ clave account add "Studio login" < token.txt
 
 **`status`** says which server answers and its version.
 
+## Add-ons
+
+An add-on is one JSON file that brings pages, routines and prompt words to every project of the server it matches ([add-ons](addons.md)). **Adding one is the act of trusting it**: its page builds and its routines then run on that server, for every project it matches, without the review a `.clave` file goes through. Add only a file you have read, or one from someone you trust.
+
+**`addon add <file>`** reads the file on the machine you run the command on (resolved from your folder) and sends its text and its absolute path to the server, which checks it and keeps it. The same id again replaces the add-on and says what it replaced. A file the server refuses is refused in its sentence, which names the field (`match.key: …`). **`addon list`** lists the add-ons, one line each. **`addon remove <id>`** removes one; an id that is not added is a refusal. A server from before add-ons is refused with ``This Clave server is too old for `clave addon add`: update it.`` (`list`, `remove` alike).
+
+```sh
+$ clave addon add ./tasks.json
+added tasks 1.0.0 0123456789ab
+$ clave addon add ./tasks.json
+replaced tasks 1.1.0 4f2a9c01d7e3 (was 1.0.0 0123456789ab)
+$ clave addon list
+tasks 1.1.0 4f2a9c01d7e3 2 pages · 1 routines
+$ clave addon remove tasks
+removed tasks
+```
+
+The hash is the first 12 characters of the sha256 of the text added.
+
 ## Saving a remote server in the app
 
 `clave server add` does from a shell what Settings → Servers does by hand: it saves a Clave server running elsewhere (a rented machine, a container) in the Clave app of this computer, which then connects to it. It is a building block for scripts, so it assumes nothing about where the address and the token come from:
@@ -121,6 +143,9 @@ One object on one line of stdout; stderr may still carry the sentences above. `s
 - `account list`: `{ "ok": true, "server", "accounts": [ { "id", "label", "hasToken", "tokenInvalid" } ] }` (the Default machine login not listed)
 - `account rm`: `{ "ok": true, "server", "removed": { "id", "label" } }`
 - `status`: `{ "ok": true, "server", "version": string | null, "name": string | null }`
+- `addon add`: `{ "ok": true, "server", "id", "name", "version", "sha256", "replaced": bool, "previousSha256"?, "previousVersion"? }` (the last two when it replaced one); a refusal of the file also carries `"reason": "refused"` and `"field"`, the field the server named
+- `addon list`: `{ "ok": true, "server", "addons": [ { "id", "name", "version", "sha256", "addedAt", "source", "pages", "routines" } ] }` (`pages` and `routines` are counts)
+- `addon remove`: `{ "ok": true, "server", "removed": true }`; an id that is not added is a refusal with `"reason": "not-found"`
 
 The `server` verbs answer `app` (`{ "dataDir", "running": bool }`) where the others answer `server`:
 

@@ -1824,11 +1824,175 @@ describe('server add, list and rm: the Clave app of this computer (PRDCT-6217)',
   })
 })
 
+// PRDCT-6246: the add-ons of a server (docs/addons.md).
+describe('addon add, list and remove', () => {
+  const SHA = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+  const OLD_SHA = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
+  const TEXT = '{"$schema":"clave-addon/1.0","id":"tasks","name":"Tasks","version":"1.0.0"}\n'
+  let folder
+
+  beforeAll(() => {
+    folder = mkdtempSync(path.join(os.tmpdir(), 'clave-cli-addon-'))
+    mkdirSync(path.join(folder, 'addons'))
+    writeFileSync(path.join(folder, 'addons', 'tasks.json'), TEXT)
+  })
+
+  afterAll(() => rmSync(folder, { recursive: true, force: true }))
+
+  const added = {
+    id: 'tasks',
+    name: 'Tasks',
+    version: '1.0.0',
+    sha256: SHA,
+    replaced: false
+  }
+
+  it('parses the three verbs and refuses a missing argument', () => {
+    expect(parseArgs(['addon', 'add', 'x.json'])).toMatchObject({
+      verb: 'addon add',
+      value: 'x.json'
+    })
+    expect(parseArgs(['addon', 'list', '--json'])).toMatchObject({ verb: 'addon list', json: true })
+    expect(parseArgs(['addon', 'remove', 'tasks'])).toMatchObject({
+      verb: 'addon remove',
+      value: 'tasks'
+    })
+    for (const [argv, sentence] of [
+      [['addon'], 'clave addon takes add, list or remove.'],
+      [['addon', 'add'], 'clave addon add takes one argument, the file.'],
+      [['addon', 'remove'], 'clave addon remove takes one argument, the id.'],
+      [['addon', 'list', 'x'], 'clave addon list takes no argument.']
+    ])
+      expect(() => parseArgs(argv)).toThrow(sentence)
+  })
+
+  it('reads the file here and posts its text with its absolute path, in JSON and in words', async () => {
+    fake.answers['POST /addons/add'] = [200, added]
+    const result = await cli(['addon', 'add', 'addons/tasks.json', '--data-dir', dir, '--json'], {
+      cwd: folder
+    })
+    expect(result.code).toBe(0)
+    expect(fake.routes()).toEqual([
+      ['POST', '/addons/add', { content: TEXT, source: path.join(folder, 'addons', 'tasks.json') }]
+    ])
+    expect(result.json).toEqual({ ok: true, server, ...added })
+    const plain = await cli(['addon', 'add', 'addons/tasks.json', '--data-dir', dir], {
+      cwd: folder
+    })
+    expect(plain.code).toBe(0)
+    expect(plain.stdout).toBe('added tasks 1.0.0 0123456789ab\n')
+  })
+
+  it('says what a second add with the same id replaced', async () => {
+    const replaced = {
+      ...added,
+      version: '1.1.0',
+      replaced: true,
+      previousVersion: '1.0.0',
+      previousSha256: OLD_SHA
+    }
+    fake.answers['POST /addons/add'] = [200, replaced]
+    const plain = await cli(['addon', 'add', path.join(folder, 'addons', 'tasks.json')], {
+      env: { CLAVE_DATA_DIR: dir }
+    })
+    expect(plain.code).toBe(0)
+    expect(plain.stdout).toBe('replaced tasks 1.1.0 0123456789ab (was 1.0.0 fedcba987654)\n')
+    const json = await cli(['addon', 'add', path.join(folder, 'addons', 'tasks.json'), '--json'], {
+      env: { CLAVE_DATA_DIR: dir }
+    })
+    expect(json.json).toEqual({ ok: true, server, ...replaced })
+  })
+
+  it("prints the server's refusal naming the field, and exits 1", async () => {
+    fake.answers['POST /addons/add'] = [
+      422,
+      { _tag: 'AddonRefused', message: 'match.key: must be a non-empty string', field: 'match.key' }
+    ]
+    const plain = await cli(['addon', 'add', 'addons/tasks.json', '--data-dir', dir], {
+      cwd: folder
+    })
+    expect(plain.code).toBe(1)
+    expect(plain.stdout).toBe('')
+    expect(plain.stderr).toBe('match.key: must be a non-empty string.\n')
+    const json = await cli(['addon', 'add', 'addons/tasks.json', '--data-dir', dir, '--json'], {
+      cwd: folder
+    })
+    expect(json.code).toBe(1)
+    expect(json.json).toEqual({
+      ok: false,
+      error: 'match.key: must be a non-empty string.',
+      reason: 'refused',
+      field: 'match.key'
+    })
+  })
+
+  it('refuses a file it cannot read, calling no route', async () => {
+    const result = await cli(['addon', 'add', 'missing.json', '--data-dir', dir], { cwd: folder })
+    expect(result.code).toBe(1)
+    expect(result.stderr).toBe(`Could not read ${path.join(folder, 'missing.json')} (ENOENT).\n`)
+    expect(fake.routes()).toEqual([])
+  })
+
+  it('lists the add-ons, one line each', async () => {
+    const addons = [
+      {
+        id: 'tasks',
+        name: 'Tasks',
+        version: '1.0.0',
+        sha256: SHA,
+        addedAt: '2026-12-01T10:00:00.000Z',
+        source: '/work/acme/tasks.json',
+        pages: 2,
+        routines: 1
+      }
+    ]
+    fake.answers['GET /addons'] = [200, { addons }]
+    const json = await cli(['addon', 'list', '--data-dir', dir, '--json'])
+    expect(json.code).toBe(0)
+    expect(json.json).toEqual({ ok: true, server, addons })
+    expect((await cli(['addon', 'list', '--data-dir', dir])).stdout).toBe(
+      'tasks 1.0.0 0123456789ab 2 pages · 1 routines\n'
+    )
+    fake.answers['GET /addons'] = [200, { addons: [] }]
+    expect((await cli(['addon', 'list', '--data-dir', dir])).stdout).toBe('No add-ons.\n')
+  })
+
+  it('removes an add-on, and refuses an id that is not added (exit 1)', async () => {
+    fake.answers['POST /addons/remove'] = [200, { removed: true }]
+    const json = await cli(['addon', 'remove', 'tasks', '--data-dir', dir, '--json'])
+    expect(json.code).toBe(0)
+    expect(fake.routes()).toEqual([['POST', '/addons/remove', { id: 'tasks' }]])
+    expect(json.json).toEqual({ ok: true, server, removed: true })
+    expect((await cli(['addon', 'remove', 'tasks', '--data-dir', dir])).stdout).toBe(
+      'removed tasks\n'
+    )
+    fake.answers['POST /addons/remove'] = [200, { removed: false }]
+    const absent = await cli(['addon', 'remove', 'tasks', '--data-dir', dir, '--json'])
+    expect(absent.code).toBe(1)
+    expect(absent.json).toEqual({
+      ok: false,
+      error: 'No add-on tasks on this server.',
+      reason: 'not-found'
+    })
+  })
+
+  it.each([
+    [['addon', 'add', 'addons/tasks.json'], 'clave addon add'],
+    [['addon', 'list'], 'clave addon list'],
+    [['addon', 'remove', 'tasks'], 'clave addon remove']
+  ])('says the server is too old when the route of %j is not there', async (argv, command) => {
+    const result = await cli([...argv, '--data-dir', dir], { cwd: folder })
+    expect(result.code).toBe(1)
+    expect(result.stderr).toBe(`This Clave server is too old for \`${command}\`: update it.\n`)
+  })
+})
+
 describe('help', () => {
   it('prints the usage on stdout and exits 0', async () => {
     const result = await spawnCli(['--help'])
     expect(result.code).toBe(0)
     expect(result.stdout).toContain('account add <label>')
+    expect(result.stdout).toContain('addon add <file>')
     expect(result.stdout).toContain('CLAVE_DATA_DIR')
   })
 })

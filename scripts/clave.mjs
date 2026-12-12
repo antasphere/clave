@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- plain JS, run from a shell */
 // `clave`: a Clave server's workspaces and Claude accounts, set from a shell
-// (PRDCT-5824, docs/clave-command.md), and the remote servers the Clave app
-// of this computer connects to (PRDCT-6217).
+// (PRDCT-5824, docs/clave-command.md), its add-ons (PRDCT-6246,
+// docs/addons.md), and the remote servers the Clave app of this computer
+// connects to (PRDCT-6217).
 //
 // The command finds the server the way a person would: the daemon's data
 // folder first, the Clave app's own second, each one's `clave-server.json`
@@ -58,6 +59,11 @@ export const USAGE = `Usage: clave <command> [--json] [--data-dir <dir>]
   account rm <label>    remove a Claude account
   status                which server answers, and its version
 
+  addon add <file>      add an add-on to the server, the file read on this machine;
+                        adding it trusts it. The same id again replaces it
+  addon list            the add-ons of the server
+  addon remove <id>     remove an add-on
+
   server add <name> --url <address>
                         save a remote Clave server in the Clave app of this computer,
                         the token read from stdin; the same name again replaces its
@@ -95,11 +101,27 @@ export class Refusal extends Error {
   }
 }
 
-/** The server answered with an HTTP error. */
+/** The server answered with an HTTP error. `problem`: its parsed body, for
+ *  a caller that tells a declared failure (`_tag`) apart; never printed. */
 class HttpRefusal extends Refusal {
-  constructor(message, status) {
+  constructor(message, status, problem = null) {
     super(message, 1)
     this.status = status
+    this.problem = problem
+  }
+}
+
+/** A route the server does not serve (404): a server from before the verb. */
+const tooOld = (command) =>
+  new Refusal(`This Clave server is too old for \`${command}\`: update it.`)
+
+/** One call of a verb whose route a server from before it lacks. */
+async function callRoute(call, command, method, route, body) {
+  try {
+    return await call(method, route, body)
+  } catch (error) {
+    if (error instanceof HttpRefusal && error.status === 404) throw tooOld(command)
+    throw error
   }
 }
 
@@ -112,6 +134,9 @@ const VERBS = {
   'account list': { positional: 0, options: [] },
   'account rm': { positional: 1, options: [] },
   status: { positional: 0, options: [] },
+  'addon add': { positional: 1, options: [] },
+  'addon list': { positional: 0, options: [] },
+  'addon remove': { positional: 1, options: [] },
   'server add': { positional: 1, options: ['--url'] },
   'server list': { positional: 0, options: [] },
   'server rm': { positional: 1, options: [] }
@@ -125,7 +150,13 @@ const OPTION_OWNER = {
   '--account': 'workspace add',
   '--url': 'server add'
 }
-const ARGUMENT = { workspace: 'the folder', account: 'the label', server: 'the name' }
+const ARGUMENT = {
+  workspace: 'the folder',
+  account: 'the label',
+  server: 'the name',
+  'addon add': 'the file',
+  'addon remove': 'the id'
+}
 
 /**
  * The command line, unresolved: paths stay as given (`run` resolves them
@@ -171,7 +202,8 @@ export function parseArgs(argv) {
     const subs = {
       workspace: 'add or list',
       account: 'add, list or rm',
-      server: 'add, list or rm'
+      server: 'add, list or rm',
+      addon: 'add, list or remove'
     }[words[0]]
     throw usage(
       subs ? `clave ${words[0]} takes ${subs}.` : 'Unknown command: run clave --help for the list.'
@@ -182,7 +214,7 @@ export function parseArgs(argv) {
     throw usage(
       spec.positional === 0
         ? `clave ${verb} takes no argument.`
-        : `clave ${verb} takes one argument, ${ARGUMENT[verb.split(' ')[0]]}.`
+        : `clave ${verb} takes one argument, ${ARGUMENT[verb] ?? ARGUMENT[verb.split(' ')[0]]}.`
     )
   for (const option of Object.keys(values))
     if (option !== '--data-dir' && !spec.options.includes(option))
@@ -329,7 +361,8 @@ async function request(fetchImpl, server, method, route, body, timeoutMs = CALL_
         : undefined
     throw new HttpRefusal(
       `The server answered ${res.status}${said ? `: ${endSentence(said)}` : '.'}`,
-      res.status
+      res.status,
+      parsed && typeof parsed === 'object' ? parsed : null
     )
   }
   return parsed
@@ -391,14 +424,7 @@ async function workspaceAdd(args, call, io) {
   if (args.account !== undefined) body.claudeAccount = args.account
   if (args.name !== undefined) body.name = args.name
   if (args.profile !== undefined) body.profileFile = path.resolve(io.cwd, args.profile)
-  let answer
-  try {
-    answer = await call('POST', '/workspaces/add', body)
-  } catch (error) {
-    if (error instanceof HttpRefusal && error.status === 404)
-      throw new Refusal('This Clave server is too old for `clave workspace add`: update it.')
-    throw error
-  }
+  const answer = await callRoute(call, 'clave workspace add', 'POST', '/workspaces/add', body)
   if (!answer || typeof answer !== 'object')
     throw new Refusal('The server did not answer the workspace it added.')
   if (answer.ok === false)
@@ -540,6 +566,81 @@ async function status(_args, call, _io, known) {
     json: { version, name },
     text: `Clave server${name ? ` ${name}` : ''}${version ? `, version ${version}` : ''}.`
   }
+}
+
+// ---------------------------------------------------------------------------
+// The add-on verbs (PRDCT-6246, docs/addons.md)
+// ---------------------------------------------------------------------------
+
+/** A sha256 as a line shows it: its first 12 characters. */
+const shortSha = (sha) => (typeof sha === 'string' ? sha.slice(0, 12) : '-')
+
+/** The file is read here, on the command's machine, and its text sent: the
+ *  server never reads a path of the caller's. Adding it is the trust act. */
+async function addonAdd(args, call, io) {
+  const source = path.resolve(io.cwd, args.value)
+  let content
+  try {
+    content = readFileSync(source, 'utf8')
+  } catch (error) {
+    throw new Refusal(`Could not read ${source}${error?.code ? ` (${error.code})` : ''}.`)
+  }
+  let answer
+  try {
+    answer = await callRoute(call, 'clave addon add', 'POST', '/addons/add', { content, source })
+  } catch (error) {
+    // The declared failure: the server's sentence names the field.
+    if (error instanceof HttpRefusal && error.problem?._tag === 'AddonRefused') {
+      const { message, field } = error.problem
+      const refusal = new Refusal(
+        endSentence(
+          typeof message === 'string' && message ? message : 'The server refused the add-on'
+        ),
+        1,
+        'refused'
+      )
+      if (typeof field === 'string') refusal.field = field
+      throw refusal
+    }
+    throw error
+  }
+  if (!answer || typeof answer.id !== 'string' || typeof answer.sha256 !== 'string')
+    throw new Refusal('The server did not answer the add-on it added.')
+  const line = `${answer.id} ${answer.version} ${shortSha(answer.sha256)}`
+  return {
+    json: answer,
+    text:
+      answer.replaced === true
+        ? `replaced ${line} (was ${answer.previousVersion ?? '-'} ${shortSha(answer.previousSha256)})`
+        : `added ${line}`
+  }
+}
+
+async function addonList(_args, call) {
+  const answer = await callRoute(call, 'clave addon list', 'GET', '/addons')
+  if (!Array.isArray(answer?.addons))
+    throw new Refusal('The server did not answer a list of add-ons.')
+  return {
+    json: answer,
+    text:
+      answer.addons.length === 0
+        ? 'No add-ons.'
+        : answer.addons
+            .map(
+              (a) =>
+                `${a.id} ${a.version} ${shortSha(a.sha256)} ${a.pages} pages · ${a.routines} routines`
+            )
+            .join('\n')
+  }
+}
+
+async function addonRemove(args, call) {
+  const id = args.value
+  const answer = await callRoute(call, 'clave addon remove', 'POST', '/addons/remove', { id })
+  if (typeof answer?.removed !== 'boolean')
+    throw new Refusal(`The server did not say whether it removed the add-on ${id}.`)
+  if (!answer.removed) throw new Refusal(`No add-on ${id} on this server.`, 1, 'not-found')
+  return { json: answer, text: `removed ${id}` }
 }
 
 // ---------------------------------------------------------------------------
@@ -1082,7 +1183,10 @@ const HANDLERS = {
   'account add': accountAdd,
   'account list': accountList,
   'account rm': accountRm,
-  status
+  status,
+  'addon add': addonAdd,
+  'addon list': addonList,
+  'addon remove': addonRemove
 }
 
 /** What the command reads of the process, injectable for tests. */
@@ -1152,7 +1256,8 @@ export async function run(argv, overrides = {}) {
       error instanceof Refusal ? error : new Refusal(`clave: ${error?.message ?? 'failed'}`)
     if (wantsJson) {
       const reason = refusal.reason ? { reason: refusal.reason } : {}
-      io.out(`${JSON.stringify({ ok: false, error: refusal.message, ...reason })}\n`)
+      const field = refusal.field !== undefined ? { field: refusal.field } : {}
+      io.out(`${JSON.stringify({ ok: false, error: refusal.message, ...reason, ...field })}\n`)
       io.err(`${refusal.message}\n`)
     } else if (refusal.code === 2) io.err(`${refusal.message}\n\n${USAGE}\n`)
     else io.err(`${refusal.message}\n`)
