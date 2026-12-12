@@ -10,6 +10,7 @@ import com.clave.core.chat.DeliveryMark
 import com.clave.core.chat.Entry
 import com.clave.core.chat.HistoryCursor
 import com.clave.core.chat.PendingTurn
+import com.clave.core.chat.markOf
 import com.clave.core.chat.transcriptOf
 import com.clave.core.chat.Reachability as CoreReachability
 import com.clave.core.chat.UnknownSend
@@ -440,7 +441,7 @@ class MappingTest {
     fun theMessageOnItsWayIsDrawnUntilTheConversationSaysIt() {
         val loaded = HistoryCursor(before = null, loaded = true, loading = false)
         val before = Conversation(entries = listOf(Entry.User("Fix the parser", final = true, at = 1)))
-        val pending = PendingTurn("Also bump the version", startedAt = 9_000, mark = 1)
+        val pending = PendingTurn("Also bump the version", startedAt = 9_000, mark = markOf(before))
         val chat = ChatSessionState(sending = true, pending = pending)
         val waiting = chatState(chatStore(before, loaded), "m", "s", chat, now)
         assertEquals(PendingTurnView("Also bump the version"), waiting.pendingTurn)

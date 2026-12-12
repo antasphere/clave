@@ -5,6 +5,7 @@ import com.clave.core.contract.HistoryItem
 import com.clave.core.contract.SessionEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +15,9 @@ class TranscriptTest {
         events.fold(emptyConversation) { c, e -> reduceConversation(c, Action.Event(e, at = 1_000)) }
 
     private fun user(text: String, id: String? = null) = SessionEvent.UserMessage(clientMessageId = id, text = text)
+
+    /** A message as another tab's delivery writes it. */
+    private val deliveredText = "$ANONYMOUS_PROVENANCE_HEADER\n\nlooks good"
 
     private fun keyOf(transcript: Transcript, text: String): String =
         transcript.keys[transcript.blocks.indexOfFirst { (it as? Entry.User)?.text == text }]
@@ -68,26 +72,73 @@ class TranscriptTest {
         assertTrue(keys.contains("tools-t1~2"))
     }
 
+    /** A conversation of entries stamped as given: `(text, at, id)`. */
+    private fun stamped(vararg messages: Triple<String, Long, String?>, first: Int = 0): Conversation = Conversation(
+        entries = messages.map { (text, at, id) -> Entry.User(text, final = true, at = at, clientMessageId = id) },
+        first = first,
+    )
+
     @Test
-    fun `a sent message is echoed by its id, by its place, or by its words`() {
-        val before = said(user("hello"))
-        val byId = PendingTurn("hello", startedAt = 5, clientMessageId = "m1", mark = nextOrdinal(before))
-        assertFalse(echoed(before, byId))
-        assertTrue(echoed(reduceConversation(before, Action.Event(user("hello", "m1"))), byId))
+    fun `a sent message is echoed under its id, wherever and whenever the conversation holds it`() {
+        // Nothing but the id can say so: no mark, and a stamp long before the send.
+        val sent = PendingTurn("hello", startedAt = 60_000, clientMessageId = "m1")
+        assertTrue(echoed(stamped(Triple("hello", 1_000L, "m1")), sent))
+        assertFalse(echoed(stamped(Triple("hello", 1_000L, "m2")), sent))
+        assertFalse(echoed(stamped(Triple("hello", 1_000L, null)), sent))
+        // A message another tab delivered is never the person's own echo.
+        val delivered = reduceConversation(emptyConversation, Action.Event(user(deliveredText, "m1"), at = 70_000))
+        assertNotNull(parseDelivery(deliveredText))
+        assertFalse(echoed(delivered, sent))
+    }
 
-        // A server that does not say the id back: any message of the person's own after the mark.
-        val byPlace = PendingTurn("hello [Image #1]", startedAt = 5, mark = nextOrdinal(before))
-        assertFalse(echoed(before, byPlace))
-        assertTrue(echoed(reduceConversation(before, Action.Event(user("hello"))), byPlace))
+    @Test
+    fun `without an id a sent message is echoed by its place after the send`() {
+        val before = stamped(Triple("hello", 1_000L, null))
+        val sent = PendingTurn("hello [Image #1]", startedAt = 60_000, mark = markOf(before))
+        assertEquals(TranscriptMark(first = 0, next = 1), sent.mark)
+        assertFalse(echoed(before, sent))
+        // The server rewrote the words and its stamp is far behind: its place alone says it.
+        assertTrue(echoed(before.copy(entries = before.entries + Entry.User("hello", final = true, at = 2_000)), sent))
         // A page of the past moves no ordinal, so it echoes nothing.
-        assertFalse(echoed(reduceConversation(before, Action.Prepend(listOf(HistoryItem(user("hello"), at = 1)))), byPlace))
+        val paged = reduceConversation(before, Action.Prepend(listOf(HistoryItem(user("hello [Image #1]"), at = 500))))
+        assertEquals(-1, paged.first)
+        assertFalse(echoed(paged, sent))
+    }
 
-        // Sent before the first page was in: the same words, or a stamp no earlier than the send.
-        val byWords = PendingTurn("fresh", startedAt = 60_000)
-        assertFalse(echoed(before, byWords))
-        assertTrue(echoed(reduceConversation(before, Action.Event(user(" fresh\n"), at = 1_000)), byWords))
-        assertTrue(echoed(reduceConversation(before, Action.Event(user("fresh [Image #1]"), at = 60_000 - ECHO_CLOCK_SLACK_MS)), byWords))
-        assertFalse(echoed(reduceConversation(before, Action.Event(user("an older one"), at = 30_000)), byWords))
+    @Test
+    fun `a conversation read again from its first page is not counted by a mark taken before`() {
+        // Two pages of the past had been read: the mark stands at first = -2, next = 1.
+        val before = stamped(Triple("one", 100L, null), Triple("two", 200L, null), Triple("three", 300L, null), first = -2)
+        val sent = PendingTurn("four", startedAt = 60_000, mark = markOf(before))
+        // Read again, the same three entries start at zero: "two" and "three" now sit at or past the mark.
+        val reread = before.copy(first = 0)
+        assertFalse("an older message is not taken for the echo", echoed(reread, sent))
+        // The echo is in the page read again, under the machine's stamp, a little behind the phone's clock.
+        val arrived = reread.copy(entries = reread.entries + Entry.User("four", final = true, at = 60_000 - ECHO_CLOCK_SLACK_MS))
+        assertTrue(echoed(arrived, sent))
+    }
+
+    @Test
+    fun `a re-reading the mark cannot see still finds the echo by its stamp, and never early`() {
+        val before = stamped(Triple("one", 100L, null), Triple("two", 200L, null), Triple("three", 300L, null))
+        val sent = PendingTurn("four", startedAt = 60_000, mark = markOf(before))
+        // Read again from a later first page: `first` is zero as before, the ordinals moved down.
+        val shorter = stamped(Triple("three", 300L, null))
+        assertFalse(echoed(shorter, sent))
+        assertTrue(echoed(shorter.copy(entries = shorter.entries + Entry.User("four", final = true, at = 60_000)), sent))
+        // The place said no, so a stamp just before the send is an earlier message, not this one.
+        assertFalse(echoed(shorter.copy(entries = shorter.entries + Entry.User("earlier", final = true, at = 59_000)), sent))
+    }
+
+    @Test
+    fun `sent before the first page was in, a message is echoed by its stamp and never by its words`() {
+        val sent = PendingTurn("continue", startedAt = 60_000)
+        // The first page brings the same words, said long before.
+        assertFalse(echoed(stamped(Triple("continue", 1_000L, null)), sent))
+        assertTrue(echoed(stamped(Triple("continue", 1_000L, null), Triple("continue", 61_000L, null)), sent))
+        // The machine's clock may run a little behind the phone's.
+        assertTrue(echoed(stamped(Triple("continue [Image #1]", 60_000 - ECHO_CLOCK_SLACK_MS, null)), sent))
+        assertFalse(echoed(stamped(Triple("continue", 60_000 - ECHO_CLOCK_SLACK_MS - 1, null)), sent))
     }
 
     @Test

@@ -17,7 +17,7 @@ import com.clave.core.chat.attachmentDraftKey
 import com.clave.core.chat.labelled
 import com.clave.core.chat.Entry
 import com.clave.core.chat.formAnswerText
-import com.clave.core.chat.nextOrdinal
+import com.clave.core.chat.markOf
 import com.clave.core.chat.openRequests
 import com.clave.core.contract.Attachment
 import com.clave.core.contract.FormAnswer
@@ -58,9 +58,9 @@ const val ATTACH_FAILED: String = "The file could not be attached. Try again."
 const val DRAFT_DEBOUNCE_MS: Long = 300
 
 /**
- * How long a message the machine accepted stays drawn as "on its way" when the conversation
- * never says it back (a stream that dropped it, a text the server rewrote past recognition).
- * Its own copy then goes: the transcript must not show for good a turn the conversation lacks.
+ * How long a message the machine accepted stays drawn from the phone's own copy when the
+ * conversation never says it back (a stream that dropped it). The copy then goes: the
+ * transcript must not show for good a turn the conversation lacks.
  */
 const val ECHO_WAIT_MS: Long = 15_000
 
@@ -403,7 +403,7 @@ class ChatSession(
             attachments = attachments,
             startedAt = System.currentTimeMillis(),
             // Nothing can be counted before the first page is in.
-            mark = conversation?.takeIf { it.cursor.loaded }?.let { nextOrdinal(it.conversation) },
+            mark = conversation?.takeIf { it.cursor.loaded }?.let { markOf(it.conversation) },
         )
         // The message leaves the field for the transcript at once; the field takes the next draft.
         _state.update {

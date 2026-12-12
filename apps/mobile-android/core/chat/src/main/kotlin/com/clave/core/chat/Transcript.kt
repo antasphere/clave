@@ -37,44 +37,67 @@ fun transcriptOf(conversation: Conversation): Transcript {
 }
 
 /**
+ * Where a conversation stood at one moment: the ordinal of its first entry and the ordinal its
+ * next entry would take. Ordinals are comparable with it only while the conversation was not
+ * read again from its first page ([comparableWith]).
+ */
+data class TranscriptMark(val first: Int, val next: Int)
+
+/** Where [conversation] stands now: what a send records as it begins. */
+fun markOf(conversation: Conversation): TranscriptMark =
+    TranscriptMark(conversation.first, conversation.first + conversation.entries.size)
+
+/**
+ * Whether [conversation]'s ordinals still mean what they meant at [mark]. A page of the past
+ * lowers `first` and moves no entry's ordinal; a conversation read again from its first page
+ * (a re-subscription) starts over at zero, above a `first` that pages had lowered, and its
+ * ordinals then name other entries. A re-reading that leaves `first` where it was cannot be
+ * told apart here: its ordinals can only have moved down, so the mark then matches late, never early.
+ */
+private fun comparableWith(conversation: Conversation, mark: TranscriptMark): Boolean = conversation.first <= mark.first
+
+/**
  * A message this phone sent that the conversation does not show yet: its text and files as the
- * composer held them, when the send began, the id the send went under once it is known, and
- * [mark], the ordinal the next entry of the conversation would take when the send began (null
- * when the first page was not in yet, so no entry could be counted).
+ * composer held them, when the send began, the id it went under once the machine accepted it
+ * (null while the write is out), and where the conversation stood when the send began (null
+ * when the first page was not in yet, so nothing could be counted).
  */
 data class PendingTurn(
     val text: String,
     val attachments: List<Attachment> = emptyList(),
     val startedAt: Long,
     val clientMessageId: String? = null,
-    val mark: Int? = null,
+    val mark: TranscriptMark? = null,
 )
-
-/**
- * Whether the conversation now says [pending] itself, so the phone's own copy of it goes: the
- * message under the send's id; or, for a server that does not say the id back, a message of
- * the person's own that arrived after the send began (at or past [PendingTurn.mark]); or, when
- * nothing could be counted at the send, one with the same words or stamped no earlier than
- * the send ([ECHO_CLOCK_SLACK_MS] allowed for two clocks that disagree).
- */
-fun echoed(conversation: Conversation, pending: PendingTurn): Boolean {
-    val id = pending.clientMessageId
-    val mark = pending.mark
-    return conversation.entries.withIndex().any { (index, entry) ->
-        if (entry !is Entry.User || parseDelivery(entry.text) != null) return@any false
-        when {
-            id != null && entry.clientMessageId == id -> true
-            mark != null -> conversation.first + index >= mark
-            else -> entry.text.trim() == pending.text.trim() || entry.at >= pending.startedAt - ECHO_CLOCK_SLACK_MS
-        }
-    }
-}
 
 /** How far the machine's clock may run behind the phone's and its stamp still count as "after the send". */
 const val ECHO_CLOCK_SLACK_MS: Long = 5_000
 
-/** The ordinal the conversation's next entry takes: what [PendingTurn.mark] records at a send. */
-fun nextOrdinal(conversation: Conversation): Int = conversation.first + conversation.entries.size
+/**
+ * Whether the conversation now says [pending] itself, so the phone's own copy of it goes. A
+ * message of the person's own counts as its echo:
+ *
+ * - under the send's id, whatever else: the servers of today say the id back;
+ * - else by its place, at or past the mark, while the mark's ordinals are still comparable;
+ * - else by its stamp. Where the place could be counted and said no, only a stamp no earlier
+ *   than the send (a re-reading the mark could not see). Where nothing could be counted (the
+ *   first page was not in at the send, or the conversation was read again), a stamp up to
+ *   [ECHO_CLOCK_SLACK_MS] before it, for a machine whose clock runs behind.
+ *
+ * Never by its words: the same words may have been said before ("continue"), and an older
+ * message taken for the echo would hide a message that has not arrived.
+ */
+fun echoed(conversation: Conversation, pending: PendingTurn): Boolean {
+    val id = pending.clientMessageId
+    val mark = pending.mark?.takeIf { comparableWith(conversation, it) }
+    val since = if (mark != null) pending.startedAt else pending.startedAt - ECHO_CLOCK_SLACK_MS
+    return conversation.entries.withIndex().any { (index, entry) ->
+        if (entry !is Entry.User || parseDelivery(entry.text) != null) return@any false
+        (id != null && entry.clientMessageId == id) ||
+            (mark != null && conversation.first + index >= mark.next) ||
+            entry.at >= since
+    }
+}
 
 /**
  * Whether the transcript owes the reader a sign that the agent is at work: it works, and its
