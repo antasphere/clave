@@ -178,15 +178,16 @@ describe('the sections of the Routines popover (PRDCT-4244)', () => {
     const sections = sectionsOf([lost, other, ghost])
     expect(sections.map((s) => [s.id, s.title, s.note])).toEqual([
       ['away:ghost', 'ghost', 'No machine by that name'],
-      [
-        'away:workspace:Tasks.acme',
-        'On the machine where the workspace Tasks.acme is registered',
-        'No machine holds the workspace Tasks.acme'
-      ],
+      // A key is compared exactly: two keys in two cases are two sections.
       [
         'away:workspace:tasks.acme',
         'On the machine where the workspace tasks.acme is registered',
         'No machine holds the workspace tasks.acme'
+      ],
+      [
+        'away:workspace:Tasks.acme',
+        'On the machine where the workspace Tasks.acme is registered',
+        'No machine holds the workspace Tasks.acme'
       ]
     ])
     expect(workspacePlacementWords('box')).toBeNull()
