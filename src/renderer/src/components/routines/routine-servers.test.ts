@@ -503,6 +503,59 @@ describe('a routine placed on a workspace, workspace:<key> (PRDCT-6246)', () => 
   })
 })
 
+describe('add-on routines of two projects with one name (PRDCT-6246)', () => {
+  // Every project's record holds the same file under its root, and a routine
+  // named without its slug ("Brain") reads the same there: only the add-on's
+  // key (add-on, slug, name) tells one project's from another's.
+  const brain = (slug: string, rootDir: string, runsHere: boolean, workspaceId: string) =>
+    view(
+      decl({
+        rootDir,
+        file: `${rootDir}/.clave/workspaces/default.clave`,
+        key: `addon:tasks/${slug}::Brain`,
+        source: 'addon:tasks',
+        name: 'Brain',
+        workspaceId,
+        runsOn: `workspace:tasks.${slug}`,
+        runsHere
+      })
+    )
+
+  it('another project’s copy on a server is never taken for this one’s', () => {
+    const acme = brain('acme', `${MAC}/acme-os`, false, 'mac-ws')
+    const globex = brain('globex', `${MAC}/globex-os`, false, 'mac-ws')
+    const initech = brain('initech', `${BOX}/initech-os`, true, 'box-ws')
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [acme, globex]),
+        remote: { s1: listing('s1', 'box', [initech]) },
+        connected: new Set(['s1']),
+        workspaceKeys: { s1: ['tasks.initech'] }
+      })
+    )
+    expect(out.map((s) => [s.serverId, s.view.routine.key, s.workspaceId, s.problem])).toEqual([
+      [LOCAL_SERVER_ID, 'addon:tasks/acme::Brain', 'mac-ws', 'unknown'],
+      [LOCAL_SERVER_ID, 'addon:tasks/globex::Brain', 'mac-ws', 'unknown'],
+      ['s1', 'addon:tasks/initech::Brain', resourceKey('workspace', 's1', 'box-ws'), null]
+    ])
+  })
+
+  it('the same project’s copy on its holder is this one’s', () => {
+    const mine = brain('acme', `${MAC}/acme-os`, false, 'mac-ws')
+    const theirs = brain('acme', `${BOX}/acme-os`, true, 'box-ws')
+    const out = mergeRoutineSurfaces(
+      input({
+        local: listing('l', 'Mac', [mine]),
+        remote: { s1: listing('s1', 'box', [theirs]) },
+        connected: new Set(['s1'])
+      })
+    )
+    expect(out).toEqual([
+      expect.objectContaining({ view: theirs, serverId: 's1', workspaceId: 'mac-ws' })
+    ])
+  })
+})
+
 describe('a routine of the machine itself, in no workspace (PRDCT-6246)', () => {
   // An add-on's `for: machine` routine: once per server, listed with an empty workspace id.
   const machine = (rootDir: string): RoutineDeclaration =>

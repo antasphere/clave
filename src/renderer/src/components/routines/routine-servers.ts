@@ -65,8 +65,16 @@ export interface RoutineSurfacesInput {
 
 /** A routine's identity across machines: its file relative to the file's
  *  root, and its name. Two machines hold the same tree at different paths;
- *  the same routine is the same file under each root. */
-export function relId(decl: Pick<RoutineDeclaration, 'rootDir' | 'file' | 'name'>): string {
+ *  the same routine is the same file under each root. An add-on's routine
+ *  (PRDCT-6246) is its key, the add-on, the project's slug and the name, the
+ *  same on every machine: two projects' records are the same file under
+ *  their roots, and a routine named without its slug would otherwise be
+ *  taken for the other project's. */
+export function relId(
+  decl: Pick<RoutineDeclaration, 'rootDir' | 'file' | 'name'> &
+    Partial<Pick<RoutineDeclaration, 'key' | 'source'>>
+): string {
+  if (decl.source?.startsWith('addon:') && decl.key) return decl.key
   const root = decl.rootDir.replace(/\/+$/, '')
   const file =
     root && decl.file.startsWith(`${root}/`) ? decl.file.slice(root.length + 1) : decl.file
@@ -194,7 +202,10 @@ export function mergeRoutineSurfaces(input: RoutineSurfacesInput): RoutineSurfac
       const id = relId(decl)
       const twinOn = (serverId: string): RoutineView | undefined =>
         remote[serverId]?.routines.find(
-          (v) => v.routine.runsHere === true && relId(v.routine) === id
+          (v) =>
+            v.routine.runsHere === true &&
+            v.routine.runsOn === decl.runsOn &&
+            relId(v.routine) === id
         )
       // A server never heard from (no listing) is a candidate by its keys alone.
       const candidates = [
