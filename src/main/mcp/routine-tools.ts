@@ -144,6 +144,8 @@ export interface RoutineRow {
   machine: { id: string; label: string; ownName: string | null }
   origin: 'file' | 'created'
   file: string | null
+  /** Where a routine no file declares comes from (PRDCT-6246): `addon:<id>`. */
+  source: string | null
   paused: boolean
   schedule: string
   runsOn: string | null
@@ -162,6 +164,7 @@ const rowOf = (view: RoutineView, l: Listed, problems: string[]): RoutineRow => 
     machine: { id: l.machine.id, label: l.machine.label, ownName: l.listing?.server?.name ?? null },
     origin: d.origin ?? 'file',
     file: (d.origin ?? 'file') === 'file' ? d.file : null,
+    source: d.source ?? null,
     paused: d.paused === true,
     schedule: d.schedule,
     runsOn: d.runsOn ?? null,
@@ -233,6 +236,23 @@ export function rowsOf(
         continue
       const problems: string[] = []
       if (d.invalid) problems.push(d.invalid)
+      // Placed on a workspace (PRDCT-6246): the machine holding a workspace
+      // with that key runs it; its row stands, this twin is dropped.
+      if (d.runsHere === false && d.runsOn && lower(d.runsOn).startsWith('workspace:')) {
+        const owned = listed.some(
+          (o) =>
+            o !== l &&
+            o.listing?.routines.some(
+              (v) => v.routine.key === d.key && v.routine.runsHere !== false
+            )
+        )
+        if (owned) continue
+        problems.push(
+          `runs on the server holding the workspace "${d.runsOn.slice('workspace:'.length)}", which none of the reachable servers lists`
+        )
+        rows.push(rowOf(view, l, problems))
+        continue
+      }
       if (d.runsHere === false && d.runsOn && lower(d.runsOn) !== RUNS_EVERYWHERE) {
         if (ownerLists(d, listed)) continue
         problems.push(
@@ -699,7 +719,7 @@ export function registerRoutineTools(server: McpServer, deps: RoutineToolDeps): 
     'clave_routine_pause',
     {
       description:
-        'Put a created routine on hold (listed, never run) or take it off hold. A routine a .clave file declares is refused: pause it by editing the file.',
+        'Put a created routine, or an add-on\'s routine, on hold (listed, never run) or take it off hold. A routine a .clave file declares is refused: pause it by editing the file.',
       inputSchema: {
         key: z.string().min(1).max(500),
         paused: z.boolean().describe('true to hold, false to resume'),
@@ -718,7 +738,7 @@ export function registerRoutineTools(server: McpServer, deps: RoutineToolDeps): 
     'clave_routine_run',
     {
       description:
-        "Run a routine now, on the machine that runs it, outside its schedule (the toolbar's Run now). Refused while a run is in flight, on a paused routine, or on a machine that is not the one the routine names.",
+        "Run a routine now, on the machine that runs it, outside its schedule (the toolbar's Run now). Refused while a run is in flight, on a paused routine (an add-on's paused routine runs), or on a machine that is not the one the routine names.",
       inputSchema: {
         key: z.string().min(1).max(500),
         machine: machineArg

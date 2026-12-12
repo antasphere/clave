@@ -73,6 +73,7 @@ import {
   type RegistryWorkspace,
   type ServerIdentity,
   resolveRoutines,
+  isAddonRoutineKey,
   workspaceFilesOf
 } from './resolve'
 import { ON_TIME_MS, TICK_MS, decideTick, nextRunAt } from './scheduler'
@@ -267,7 +268,8 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
         options.files,
         workspaces,
         undefined,
-        options.identity()
+        options.identity(),
+        { ...(options.defaultTemplate !== undefined && { defaultTemplate: options.defaultTemplate }) }
       )
       // The routines this server keeps in its own store (PRDCT-4242), after
       // the files': the same shape, a key no file can take.
@@ -280,7 +282,15 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
           defaultTemplate: options.defaultTemplate ?? ''
         })
       )
-      declarations = [...resolved.declarations, ...ownRoutines]
+      // An add-on's routine (PRDCT-6246): the person's pause or resume, kept
+      // by key, over what the add-on declares; a declaration that unpauses
+      // it unpauses it unless the person paused it themselves.
+      const fromFiles = resolved.declarations.map((d) => {
+        if (!isAddonRoutineKey(d.key)) return d
+        const word = store.personPaused(d.key)
+        return word === undefined ? d : { ...d, paused: word }
+      })
+      declarations = [...fromFiles, ...ownRoutines]
       const liveKeys = new Set(declarations.map((d) => d.key))
       for (const d of declarations) store.seen(d.key)
       for (const key of store.prune(liveKeys)) removeRoutineDecks(decksRoot, key)
@@ -935,6 +945,17 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
     return { name: d.name, file, group: group.name, template, runsOn: written.runsOn }
   }
   async function pauseNow(key: string, paused: boolean): Promise<RoutineView> {
+    // An add-on's routine (PRDCT-6246): the person's word, kept by key.
+    if (isAddonRoutineKey(key)) {
+      const d = declaration(key)
+      if (!d) throw new Error(`No routine "${key}" is declared on this server`)
+      store.setPersonPaused(key, paused)
+      if (!paused) store.considered(key, now(), d.schedule)
+      await refresh()
+      const view = service.list().routines.find((v) => v.routine.key === key)
+      if (!view) throw new Error(`No routine "${key}" is declared on this server`)
+      return view
+    }
     const current = ownRoutine(key, paused ? 'pause' : 'resume')
     created.replace({ ...current, paused })
     // Resumed: what was missed while on hold is not caught up (verifier round 1, F5).
@@ -1040,7 +1061,9 @@ export function createRoutineService(options: RoutineServiceOptions): RoutineSer
         throw new Error(
           `"${d.name}" runs on ${d.runsOn ?? 'another server'}, not on ${options.identity().name}: ask that server to run it`
         )
-      if (d.paused) throw new Error(`"${d.name}" is paused: resume it to run it`)
+      // A paused add-on's routine runs by hand (PRDCT-6246); a created one does not.
+      if (d.paused && !isAddonRoutineKey(key))
+        throw new Error(`"${d.name}" is paused: resume it to run it`)
       if (runningOf(key)) throw new Error(`"${d.name}" is running; wait for it to end`)
       if (claimsProblem)
         throw new Error(

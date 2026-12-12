@@ -103,8 +103,12 @@ export const RoutineDeclaration = Schema.Struct({
    *  server's disk, or the server's own store of created routines. Absent
    *  on the wire from an older server: a reader takes it as `file`. */
   origin: Schema.optional(Schema.Literal('file', 'created')),
-  /** A created routine put on hold: listed, never ticked, Run now refused. */
+  /** A routine put on hold: listed, never ticked. A created routine's Run
+   *  now is refused while it is; an add-on's (PRDCT-6246) runs by hand. */
   paused: Schema.optional(Schema.Boolean),
+  /** Where a routine that no `.clave` file declares comes from (PRDCT-6246):
+   *  `addon:<id>` for an add-on's. Absent for a file's and a created one. */
+  source: Schema.optional(Schema.String),
   /** A created routine's prompt as written, before the `@`-tokens: what a
    *  move into a file writes, so the file keeps the tokens (PRDCT-4243). */
   promptTemplate: Schema.optional(Schema.String),
