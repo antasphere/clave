@@ -5,6 +5,16 @@
  * own bar is hidden with `?bar=0`: Clave's bar carries the choice instead.
  */
 
+/** A group's page in its view (PRDCT-6246): the working folder, without
+ *  Slideless's bar. A page is built again from its record by its command: it
+ *  has no versions, so neither the bar nor a version is ever offered for it. */
+export function pageFrame(url: string): string {
+  const page = new URL(url)
+  page.searchParams.set('bar', '0')
+  page.searchParams.delete('v')
+  return page.toString()
+}
+
 /** The preview's own page without Slideless's bar, on the version chosen in Clave's bar. */
 export function withVersion(url: string, shown: string): string {
   const page = new URL(url)

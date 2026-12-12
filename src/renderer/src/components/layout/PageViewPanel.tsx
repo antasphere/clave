@@ -4,6 +4,7 @@ import { startHoldLoop } from '../../lib/artefact-hold'
 import { pageId, usePageStore } from '../../store/page-store'
 import type { GroupPage } from '../../store/session-types'
 import { pageLook } from '../../lib/page-look'
+import { pageFrame } from '../../lib/artefact-version'
 
 /** How long a hold of a page with nothing to show yet waits before it asks again
  *  (a change of the page, heard from its server, asks at once). */
@@ -19,7 +20,8 @@ const LOG_TAIL = 40
  * The header names the page and keeps the way back to the sessions; its
  * reload builds the page again. While a build runs the last render stays (or
  * "Building…" with the log's last lines when there is none yet); a failed
- * build shows its log and a retry.
+ * build shows its log and a retry. A page has no versions: the view carries
+ * no version chip, and the frame hides Slideless's own bar (`PageFrame`).
  */
 export function PageViewPanel({ page }: { page: GroupPage }): React.JSX.Element {
   const id = pageId(page.serverId, page.key)
@@ -114,15 +116,7 @@ export function PageViewPanel({ page }: { page: GroupPage }): React.JSX.Element 
             <div className="mt-1 text-xs">{refused}</div>
           </div>
         ) : url && !(failed && !state?.rendered) ? (
-          <iframe
-            key={`${url}#${reloads}`}
-            src={url}
-            data-testid="page-view-frame"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
-            referrerPolicy="no-referrer"
-            className="w-full h-full border-0 bg-white"
-            title={page.title}
-          />
+          <PageFrame key={`${url}#${reloads}`} url={url} title={page.title} />
         ) : (
           <div className="h-full overflow-auto px-4 py-6" data-testid="page-view-status">
             <div className="text-sm text-text-secondary">
@@ -142,5 +136,22 @@ export function PageViewPanel({ page }: { page: GroupPage }): React.JSX.Element 
         )}
       </div>
     </div>
+  )
+}
+
+/** The page's frame: the preview of its folder, always the working folder and
+ *  never under Slideless's version bar (its Save version would keep versions
+ *  of a folder the build writes again). The artefacts' frame keeps its own
+ *  choice of version (`SlidelessArtefact`). */
+export function PageFrame({ url, title }: { url: string; title: string }): React.JSX.Element {
+  return (
+    <iframe
+      src={pageFrame(url)}
+      data-testid="page-view-frame"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+      referrerPolicy="no-referrer"
+      className="w-full h-full border-0 bg-white"
+      title={title}
+    />
   )
 }
