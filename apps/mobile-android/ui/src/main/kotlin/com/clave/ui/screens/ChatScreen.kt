@@ -141,12 +141,14 @@ data class ChatComposerState(
 )
 
 /**
- * The message this phone just sent, as the transcript draws it at once: dimmed, at the end,
- * until the conversation says it itself. It is the phone's copy of the message, never a second
- * send of it.
+ * The message this phone just sent, as the transcript draws it at once, at the end, until the
+ * conversation says it itself. It is the phone's copy of the message, never a second send of
+ * it. While [sending] (the write is out) it is dimmed over "Sending…"; once the machine has
+ * accepted it, it is a turn like any other, waiting only for the conversation's own copy to
+ * take its place: saying "Sending…" then would be saying what is no longer true.
  */
 @Immutable
-data class PendingTurnView(val text: String, val attachments: List<String> = emptyList())
+data class PendingTurnView(val text: String, val attachments: List<String> = emptyList(), val sending: Boolean = true)
 
 /**
  * A sentence about the last send or the last attachment, said directly above the composer
@@ -675,7 +677,7 @@ private fun Transcript(
                 is TranscriptRow.Prose -> MarkdownBlock(row.block, Modifier.fillMaxWidth(), onLink = onLink)
                 is TranscriptRow.Foot ->
                     if (row.answer.final) AnswerFoot(row.answer.text, stamp(row.answer.at, state.now)) else WritingDot()
-                is TranscriptRow.Pending -> UserTurn(row.turn.text, attachmentLabels = row.turn.attachments, pending = true)
+                is TranscriptRow.Pending -> UserTurn(row.turn.text, attachmentLabels = row.turn.attachments, pending = row.turn.sending)
                 is TranscriptRow.Working -> WorkingRow(row.since)
             }
         }

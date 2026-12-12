@@ -76,9 +76,9 @@ data class ChatSessionState(
     /** [error] is a failed send's: its text is back in the field and can go again. */
     val errorRetry: Boolean = false,
     /**
-     * The message on its way, or sent and not said by the conversation yet: the transcript
-     * draws it dimmed until [echoed]. A send that did not land gives its text back to the
-     * field and leaves nothing here.
+     * The message on its way, or accepted and not said by the conversation yet: the transcript
+     * draws it until [echoed], dimmed over "Sending…" only while its write is out. A send that
+     * did not land gives its text back to the field and leaves nothing here.
      */
     val pending: PendingTurn? = null,
     /** What the person has filled in on each open form of this conversation, by request id. */
@@ -366,7 +366,10 @@ fun chatState(
         expanded = chat.expanded,
         now = now,
         blockKeys = drawn.keys,
-        pendingTurn = pending?.let { PendingTurnView(it.text, it.attachments.map(::attachmentChip)) },
+        // The id is known once the machine accepted the write: from then on it is no longer being sent.
+        pendingTurn = pending?.let {
+            PendingTurnView(it.text, it.attachments.map(::attachmentChip), sending = it.clientMessageId == null)
+        },
         workingSince = workingSince(conversation, pending),
         // Retry sends the draft again: not while a choice on an unknown delivery is still owed.
         notice = chat.error?.let { ComposerNoticeView(it, retry = chat.errorRetry && chat.unknownSend == null && !chat.sending) },

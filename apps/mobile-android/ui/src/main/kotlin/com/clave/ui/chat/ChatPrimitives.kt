@@ -96,7 +96,7 @@ fun UserTurn(
     interrupted: Boolean = false,
     /** When it was said ("5 min ago"); null draws no stamp. */
     timestamp: String? = null,
-    /** Sent from this phone and not said by the conversation yet: drawn dimmed, "Sending…" under it. */
+    /** Its write is out and not answered yet: drawn dimmed, "Sending…" under it. */
     pending: Boolean = false,
 ) {
     val t = Clave.colors.theme

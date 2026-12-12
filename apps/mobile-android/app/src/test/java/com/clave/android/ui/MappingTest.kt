@@ -444,7 +444,11 @@ class MappingTest {
         val pending = PendingTurn("Also bump the version", startedAt = 9_000, mark = markOf(before))
         val chat = ChatSessionState(sending = true, pending = pending)
         val waiting = chatState(chatStore(before, loaded), "m", "s", chat, now)
-        assertEquals(PendingTurnView("Also bump the version"), waiting.pendingTurn)
+        assertEquals(PendingTurnView("Also bump the version", sending = true), waiting.pendingTurn)
+        // Accepted by the machine and not said by the conversation yet: still drawn, no longer "being sent".
+        val accepted = chatState(chatStore(before, loaded), "m", "s", ChatSessionState(pending = pending.copy(clientMessageId = "m-1")), now)
+        assertEquals(PendingTurnView("Also bump the version", sending = false), accepted.pendingTurn)
+        assertFalse(accepted.composer.sending)
         // The field is free for the next draft while the message is out.
         assertEquals("", waiting.composer.text)
         assertTrue(waiting.composer.sending)

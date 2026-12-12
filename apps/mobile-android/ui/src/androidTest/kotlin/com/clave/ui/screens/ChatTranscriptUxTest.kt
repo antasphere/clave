@@ -129,6 +129,18 @@ class ChatTranscriptUxTest {
     }
 
     @Test
+    fun aMessageTheMachineAcceptedNoLongerSaysItIsBeingSent() {
+        val asked = listOf(Entry.User("Run the tests", final = true, at = now - 12_000))
+        show(state(asked).copy(pendingTurn = PendingTurnView("And bump the version", sending = true)))
+        rule.onNodeWithText("And bump the version", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Sending…", useUnmergedTree = true).assertIsDisplayed()
+        // Accepted, the conversation's own copy not here yet: the message stays, the caption goes.
+        rule.runOnIdle { shown = shown.copy(pendingTurn = PendingTurnView("And bump the version", sending = false)) }
+        rule.onNodeWithText("And bump the version", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Sending…", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
     fun theAgentsWorkIsSaidUntilItsFirstWordThenTheAnswerBreathes() {
         val asked = listOf(Entry.User("Run the tests", final = true, at = now - 12_000))
         show(state(asked).copy(working = true, workingSince = now - 12_000))
