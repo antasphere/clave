@@ -329,7 +329,8 @@ fun ChatScreen(
         header = {
             ChatHeader(
                 title = state.title,
-                subtitle = listOfNotNull(state.machineName, state.status.label).joinToString(" · "),
+                // The state leads: a long machine name is what the line may cut, never the word that says what the agent is doing.
+                subtitle = listOfNotNull(state.status.label, state.machineName).joinToString(" · "),
                 provider = state.provider,
                 onBack = onBack,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },

@@ -199,7 +199,7 @@ class FixtureFlowTest {
 
         // 3. The relay as one of the phone's addresses (an earlier run may have added it), and
         //    the fixture's machine listed through it.
-        rule.waitUntil(STEP_MS) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        waitForText("Add an address")
         if (!shown(fixture.relay)) {
             // The address is added from the sheet "Add an address" opens.
             rule.onNodeWithText("Add an address").performScrollTo().performClick()
@@ -303,6 +303,9 @@ class FixtureFlowTest {
                 }
             }
             Thread.sleep(500)
+            // "Paired with …" opens the machine by itself after a pause, and under the test rule
+            // that pause runs on Compose's own clock: a sleep alone would never let it end.
+            rule.mainClock.advanceTimeBy(500)
         }
         throw AssertionError("the pairing with ${fixture.machine} did not open its Home")
     }

@@ -305,12 +305,12 @@ class AppEvidenceTest {
         openEchoChat()
         server.setSessionState("working")
         waitForDescription("Interrupt")
-        waitForText("$machineName · Working")
+        waitForText("Working · $machineName")
         screenshot("stop-working.png")
 
         rule.onNodeWithContentDescription("Interrupt").performClick()
         rule.waitUntil(EVIDENCE_WAIT_MS) { writesOf("interrupt").isNotEmpty() }
-        waitForText("$machineName · Idle")
+        waitForText("Idle · $machineName")
         rule.waitForIdle()
         val interrupts = writesOf("interrupt")
         assertEquals("one Stop is one interrupt write: ${interrupts.map { it.body }}", 1, interrupts.size)

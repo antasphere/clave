@@ -147,6 +147,8 @@ answers `GET /machines` with the hub's access token and serves a machine at `/m/
   was issued for, whichever address lists it, so a device session never goes elsewhere.
 - Removing an address forgets its unpaired machines. A paired machine stays, from its pairing
   record, until "Forget this machine" on its row clears its notifications and its credential.
+- An address is added from the "Add an address" row, which opens a sheet. Removing an address,
+  forgetting a machine and signing out each ask first, in a sheet that names the consequence.
 
 `MultiAddressFlowTest` (connected) serves two stand-in machines at two loopback addresses,
 stops the first and chats on the second.

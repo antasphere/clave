@@ -565,7 +565,7 @@ class ScreensTest {
         chat({ chatState(blocks) }, ChatEvents())
         rule.onNodeWithText("Hello there", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("Sure, done.", substring = true, useUnmergedTree = true).assertIsDisplayed()
-        rule.onNodeWithText("Studio · Working", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Working · Studio", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
