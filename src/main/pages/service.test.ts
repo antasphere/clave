@@ -454,7 +454,7 @@ describe('a build through the real shell', () => {
           registry: files.pages,
           previews: {
             holds: createPreviewHolds({
-              servers: { serve: async () => ({ url: '', holder: 'h' }), release: () => {} },
+              servers: { serve: async () => ({ url: 'http://127.0.0.1:9/', holder: 'h' }), release: () => {} },
               forwards: new ForwardRegistry(),
               now: Date.now,
               awaited: () => false,
@@ -534,7 +534,7 @@ describe('a build that runs past its time (verifier minor)', () => {
         registry: files.pages,
         previews: {
           holds: createPreviewHolds({
-            servers: { serve: async () => ({ url: '', holder: 'h' }), release: () => {} },
+            servers: { serve: async () => ({ url: 'http://127.0.0.1:9/', holder: 'h' }), release: () => {} },
             forwards: new ForwardRegistry(),
             now: Date.now,
             awaited: () => false,
