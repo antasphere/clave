@@ -472,3 +472,86 @@ describe('a build through the real shell', () => {
     }
   )
 })
+
+describe('a build that runs past its time (verifier minor)', () => {
+  it('is stopped with every process it started: a sleep left in the background is gone', async () => {
+    vi.useRealTimers()
+    const base = realpathSync(root)
+    const repo = join(base, 'acme')
+    mkdirSync(join(repo, '.clave', 'workspaces'), { recursive: true })
+    writeFileSync(join(repo, 'manifest.yaml'), 'project: acme\n')
+    const file = join(repo, '.clave', 'workspaces', 'default.clave')
+    writeFileSync(
+      file,
+      JSON.stringify({ $schema: 'clave/1.0', name: 'Acme', cwd: '.', sessions: [], terminals: [] })
+    )
+    const files = new WorkspaceFiles(fileWorkspaceFilesStorage(join(base, 'data')))
+    const pidFile = join(repo, 'sleep.pid')
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    let pid = 0
+    try {
+      files.trustRoot(base)
+      files.addAddon(
+        JSON.stringify({
+          $schema: 'clave-addon/1.0',
+          id: 'tasks',
+          name: 'Tasks',
+          version: '1.0.0',
+          match: { file: 'manifest.yaml', key: 'project' },
+          // The shell starts a child of its own and waits on it.
+          pages: [
+            {
+              id: 'board',
+              title: 'Board',
+              icon: 'bolt',
+              color: 'purple',
+              build: 'sleep 30 & echo $! > sleep.pid; wait'
+            }
+          ],
+          routines: [],
+          terminals: []
+        }),
+        'x'
+      )
+      await files.read(file)
+      const service = createPageService({
+        registry: files.pages,
+        previews: {
+          holds: createPreviewHolds({
+            servers: { serve: async () => ({ url: '', holder: 'h' }), release: () => {} },
+            forwards: new ForwardRegistry(),
+            now: Date.now,
+            awaited: () => false,
+            onExited: () => {}
+          }),
+          ready: () => {}
+        },
+        watch: () => ({ close: () => {} }),
+        timeoutMs: 400
+      })
+      service.start()
+      await service.hold('tasks/acme/board')
+      const until = Date.now() + 5_000
+      while (!pid && Date.now() < until) {
+        if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, 'utf-8').trim()) || 0
+        if (!pid) await new Promise((r) => setTimeout(r, 25))
+      }
+      expect(pid).toBeGreaterThan(0)
+      // Past the timeout, the whole group is stopped: the sleep with its shell.
+      while (alive(pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
+      expect(alive(pid)).toBe(false)
+      service.stop()
+    } finally {
+      // Only the one pid this test started, should the stop have missed it.
+      if (pid && alive(pid)) process.kill(pid, 'SIGKILL')
+      files.close()
+    }
+  }, 15_000)
+})
