@@ -59,6 +59,19 @@ a profile that is not strict JSON carries no key, and the add goes on. A key giv
 (`key-mismatch`). Saving a `.clave` file from the app keeps a top-level `key` the file
 already carries; the key is a registry hint, never a group field.
 
+A key also places a routine: `runsOn: "workspace:<key>"` runs it on the server holding the
+workspace with exactly that key, in a `.clave` file or an add-on
+([ADR 0004](adr/0004-routines.md), [add-ons](addons.md)). Give the workspace whose server should
+run a project's routines a key such as `tasks.acme`, and an add-on can say
+`workspace:tasks.{{slug}}`.
+
+## Add-ons
+
+A server applies its add-ons ([add-ons](addons.md)) to every `.clave` file it reads, whichever
+workspace the file belongs to: a group whose repository matches an add-on gets its pages, its
+routines and its words around the root session's prompt, and nothing is written into the
+workspace. The groups of a workspace on a connected server get the add-ons of that server.
+
 ## The workspace's Claude account
 
 A workspace may name the Claude account its sessions run on (PRDCT-6183): its

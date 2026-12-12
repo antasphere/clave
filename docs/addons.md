@@ -1,0 +1,204 @@
+# Add-ons: one file that equips every project of a server
+
+An add-on is one JSON file a tool ships so that every project that uses the tool
+gets the same pages, routines and prompt words in Clave, without anyone editing
+the project's own `.clave` file. It is added to a Clave server once
+(`clave addon add tasks.json`, [the command](clave-command.md)), and from then on
+the server applies it to every `.clave` it reads whose repository the add-on
+matches (PRDCT-6246).
+
+**Adding an add-on is the act of trusting it.** Its page builds and its routines
+run on that server, for every project it matches, without the review an untrusted
+`.clave` file goes through (the trust seam is `WorkspaceFiles.read`, which applies
+the add-ons after the review of the file itself). Add a file you have read, or one
+from someone you trust; remove it with `clave addon remove <id>`.
+
+## The file
+
+```json
+{
+  "$schema": "clave-addon/1.0",
+  "id": "tasks",
+  "name": "Tasks",
+  "version": "1.0.0",
+  "match": { "file": "manifest.yaml", "key": "project" },
+  "prompt": {
+    "before": "This session belongs to the project {{slug}}.",
+    "after": "Wait for my request."
+  },
+  "pages": [
+    {
+      "id": "board",
+      "title": "Board",
+      "icon": "bolt",
+      "color": "purple",
+      "build": "tasks page build board {{slug}} --out {{page_dir}}",
+      "watch": ["{{record_path}}/knowledge/board"]
+    }
+  ],
+  "routines": [
+    {
+      "name": "Tasks brain · {{slug}}",
+      "for": "project",
+      "runsOn": "workspace:tasks.{{slug}}",
+      "paused": true,
+      "schedule": "0 6 * * *",
+      "prompt": "/tasks:brain {{slug}}"
+    },
+    {
+      "name": "Tasks capture",
+      "for": "machine",
+      "runsOn": "every",
+      "schedule": "0 5 * * *",
+      "prompt": "/tasks:capture"
+    }
+  ],
+  "terminals": []
+}
+```
+
+| Field | What it is |
+| --- | --- |
+| `$schema` | `clave-addon/1.0`, exactly. |
+| `id` | `^[a-z][a-z0-9-]{0,62}$`. Adding a file with an id already added replaces that add-on (the answer says `replaced`, with the previous version and digest). |
+| `name`, `version` | Shown by `clave addon list`; any non-empty text. |
+| `match.file` | A path relative to the project's repository, never leaving it (no `..`, not absolute). |
+| `match.key` | A top-level key of that file whose value is the project's **slug** (`^[a-z0-9][a-z0-9-]{0,62}$`). |
+| `prompt.before`, `prompt.after` | Optional text put before and after the root session's prompt. |
+| `pages[]` | The pages (below). Ids unique in the file. |
+| `routines[]` | The routines (below). Names unique in the file, case aside. |
+| `terminals[]` | Reserved: read and kept, never applied in this version. |
+
+A file the server refuses is refused with the field and the reason
+(`pages[0].icon: is not one of …`, `match.file: must stay inside the repository`).
+The server keeps the file at `<server data>/addons/<id>.json` with its digest
+(sha256 of the text as added), the time it was added and the path it came from.
+
+## The match
+
+The repository of a `.clave` file is the folder holding its `.clave/` folder
+(`<repo>/.clave/workspaces/default.clave`, `<repo>/.clave/workspace.clave`), else the
+file's own folder. An add-on applies to every group of a file whose repository holds
+`match.file` with a top-level `match.key` whose value is a slug. The file is read as
+JSON when it is a JSON object, else as YAML's top level (`project: acme`, quoted or
+not, a trailing `# comment` ignored); a nested key, a list or a block is no value. A
+missing file, a missing key or a value that is not a slug is no match, and nothing
+is said: most repositories are not the tool's.
+
+## Tokens
+
+| Token | Value | Where |
+| --- | --- | --- |
+| `{{slug}}` | The value `match.key` read | prompt, pages, project routines |
+| `{{record_path}}` | The repository's absolute path | prompt, pages, project routines |
+| `{{project_path}}` | The group's own folder (`cwd`) | prompt, pages, project routines |
+| `{{page_dir}}` | The page's output folder | a page's `build` only |
+
+A routine's own `params` keys stay its `{{param}}`, substituted into its prompt as in
+a `.clave` routine. Any other token is refused when the file is added. A machine
+routine (`for: "machine"`) runs once per server, for no project: it takes no project
+token, and one that names one is refused.
+
+## What a matched group gets
+
+The server applies the add-ons on every read of a `.clave` file, after the trust
+review, and writes nothing into the project folder. The read answer carries, per
+group:
+
+- `addons`: `[{ id, slug, recordPath }]`, one per add-on that applies;
+- `pages`: the group's own pages first, then each add-on's, in add-on id order and
+  declaration order. A group's own page wins over an add-on's with the same id; of two
+  add-ons with a page of the same id the first by add-on id wins, and the other is
+  dropped with a line in the server's log. Every page carries its `key` (below), and
+  an add-on's its `source` (`addon:tasks`);
+- the root session's (else the first session's) `launchPrompt`: the add-ons'
+  `before` texts, the session's prompt, their `after` texts, joined by blank lines.
+  The window launches the session with it, and the group's `+` too; the prompt the
+  file says is kept apart, so pinning or saving the group never writes the add-on's
+  words into the file.
+
+Adding or removing an add-on tells every window as if each watched `.clave` file
+had changed: the groups pick up their pages and prompts at once.
+
+## Pages
+
+A page is a button on its group's row in the sidebar (and on the toolbar for a
+toolbar group): its icon in its colour, its title as the tooltip. A click shows the
+page over the whole pane, in the layer a group's view uses, the sidebar staying; the
+header names the page, keeps the way back to the sessions, and its reload builds the
+page again. A click on a group that has pages, no `view` and no `groupView` terminal
+opens its first page.
+
+A page is `build` (a shell command that writes the page into `$PAGE_DIR`, the
+`{{page_dir}}` token) or `folder` (a folder served as it is), never both, with an
+optional `watch` list of files or folders. `icon` and `color` take the terminals'
+names ([the skill](../plugin/skills/create-workspace/SKILL.md)); a colour may also be
+`#rrggbb`. A `.clave` group may declare `pages` of its own with the same fields
+([the `.clave` field](../plugin/skills/create-workspace/SKILL.md)); the trust review of
+an untrusted `.clave` file names each page's `build` among the commands it would
+run, and "Open safely" drops the group's pages, like its routines.
+
+The server builds and serves every page, wherever the window is:
+
+- **Where.** Each page's output folder is
+  `<server data>/pages/<add-on id, or "file">/<slug, or a short hash of the .clave path and group>/<page id>/`,
+  and that path, relative to `pages/`, is the page's `key`: a window names a page by
+  its key alone and never hands the server a command. The definition is written
+  beside it (`<key>.json`), and the build's log too (`<key>.log`, its last 200 lines).
+- **When.** A `build` page builds at its first open in the server's run, then again
+  after every change of what it `watch`es once the changes have been quiet for two
+  seconds. One build of a page runs at a time; a rebuild asked during one runs once
+  after it. The changes heard while the page's own build runs, and for one second
+  after it ends, are the build's own writes and are ignored, so a build that writes
+  into a folder it watches never loops. A `folder` page watches its folder.
+- **How.** The command runs in a shell, in the repository for an add-on's page and
+  in the group's folder for the group's own, with `PAGE_DIR` set; it is stopped after
+  120 seconds. Folders are watched recursively. **A watched path that does not exist
+  yet is looked for again every 30 seconds** and watched from the moment it appears
+  (its appearance counts as a change): a watch on its parent would hear every
+  sibling's change, so the page waits a little longer for a folder nobody has made.
+- **Shown.** While a build runs the page keeps its last render (or says
+  "Building…" with the log's last lines when there is none yet); a failed build shows
+  its log and a retry. The folder is served by the artefacts' preview
+  ([artefacts](artefacts.md)): the same holds, times and forwarder leases, so a page
+  of a connected server is framed through this Mac's forward, and the frame reloads
+  when the folder changes.
+- **The dot.** Every page the server knows is watched from the moment a read
+  resolved it, shown or not; a page whose folder changed while it was not on screen
+  carries a dot on its button until it is opened.
+
+## Routines
+
+An add-on's routines have the fields of a `.clave` routine
+([ADR 0004](adr/0004-routines.md)) and two more:
+
+- `for`: `"project"` (the default) declares the routine once per matched project, its
+  tokens substituted, its `cwd` the repository unless it says otherwise, its key
+  `addon:<id>/<slug>::<name>`; `"machine"` declares it once per server, its `cwd` the
+  home folder unless set, its key `addon:<id>::<name>`.
+- `paused` (default `false`): a paused routine is listed with its next time and never
+  fires until a person resumes it (the toolbar's Pause and Resume, or
+  `clave_routine_pause`). The person's word is kept by key in the server's routine
+  store and outlives a re-add of the add-on; a later version that says
+  `paused: false` unpauses the routine unless a person paused it. Run now works on a
+  paused add-on routine.
+
+`runsOn` is required. Besides a server's name and `every`, it may be
+`workspace:<key>`: the server holding the registered workspace with exactly that key
+([workspaces](workspaces.md#the-key)), case-sensitive; a malformed key makes the
+routine invalid. A routine that names no `report` gets the built-in report page. The
+routines show in the toolbar and in `clave_routine_list` with `source: "addon:tasks"`.
+
+## The API
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST /addons/add` | `{ content, source }` | `{ id, name, version, sha256, replaced, previousSha256?, previousVersion? }`, or the `AddonRefused` error `{ message, field }` |
+| `GET /addons` | | `{ addons: [{ id, name, version, sha256, addedAt, source, pages, routines }] }` |
+| `POST /addons/remove` | `{ id }` | `{ removed }` |
+| `POST /pages/hold` | `{ key, holdId? }` | `{ holdId, state, preview: { lease, url, ttlMs } \| null }` |
+| `POST /pages/release` | `{ key, holdId }` | |
+| `POST /pages/rebuild` | `{ key }` | the page's state |
+| `GET /pages/state` | `{ key }` | `{ key, phase, rendered, log, changedAt, error }` |
+
+A page's change is pushed to every client as `page.changed { key, state, updated }`.
