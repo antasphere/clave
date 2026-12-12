@@ -80,7 +80,8 @@ fun PaneHeader(
             Column(
                 Modifier
                     .weight(1f)
-                    .padding(start = if (onBack == null) Metrics.space(3) else Metrics.space(1)),
+                    // Back's own box already holds the title off the edge.
+                    .padding(start = if (onBack == null) Metrics.space(3) else Metrics.space(0)),
             ) {
                 BasicText(
                     text = title,
@@ -105,7 +106,7 @@ fun PaneHeader(
 }
 
 /**
- * The sidebar row: 36 tall at least, the gutter on both sides; a row that opens somewhere
+ * The sidebar row: 44 tall at least, the gutter on both sides; a row that opens somewhere
  * says so with the chevron unless it brings its own trailing control.
  */
 @Composable

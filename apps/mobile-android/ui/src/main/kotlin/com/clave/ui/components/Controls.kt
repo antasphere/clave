@@ -16,10 +16,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,9 +75,10 @@ enum class ButtonKind {
 }
 
 /**
- * `.btn-*` at the control metrics: 36 tall, 10 sides, 6 gap, a 13 label, an 8 corner. A
- * [busy] button is at work on its tap: a spinner takes its glyph's place and it takes no
- * other tap until it is done.
+ * `.btn-*` at the control metrics: 36 tall at least, 10 sides, 6 gap, a 13 label, an 8
+ * corner. The height is a minimum: at a large font scale the button grows with its label
+ * rather than cutting it. A [busy] button is at work on its tap: a spinner takes its glyph's
+ * place and it takes no other tap until it is done.
  */
 @Composable
 fun ClaveButton(
@@ -121,8 +122,8 @@ fun ClaveButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .height(Metrics.controlHeight)
-            .padding(horizontal = Metrics.controlPadding),
+            .heightIn(min = Metrics.controlHeight)
+            .padding(horizontal = Metrics.controlPadding, vertical = Metrics.space(1.5f)),
         horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -142,7 +143,12 @@ fun ClaveButton(
 
 /**
  * `.btn-icon`: a fixed square, the glyph tertiary at rest and primary under a press on the
- * surface-200 fill; `active` is a state, so it wears the accent.
+ * surface-200 fill; `active` is a state, so it wears the accent. The square drawn is [size];
+ * the box that takes the tap is [Metrics.touchTarget] wide for a full-size button, so two of
+ * them side by side in a header are two targets and not one. Its height stays the square's:
+ * a header or a row gives it the room above and below, where a lone control's reach is
+ * extended to the same 48 by the pointer input itself. A smaller button (a chip's remove,
+ * a row's own affordance) keeps its own box, since it sits inside another control.
  */
 @Composable
 fun ClaveIconButton(
@@ -172,10 +178,8 @@ fun ClaveIconButton(
     }
     Box(
         modifier = modifier
-            .size(size)
+            .size(width = if (small) size else maxOf(size, Metrics.touchTarget), height = size)
             .alpha(if (enabled) 1f else Metrics.disabledAlpha)
-            .clip(shape)
-            .background(fill)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -189,7 +193,48 @@ fun ClaveIconButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = ink, size = if (small) Metrics.controlSmIcon else Metrics.controlIcon)
+        Box(Modifier.size(size).clip(shape).background(fill), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = ink, size = if (small) Metrics.controlSmIcon else Metrics.controlIcon)
+        }
+    }
+}
+
+/**
+ * A composer's round verb: the action fill when it can act, surface-200 when it cannot, and a
+ * spinner in its place while it is [busy] with the tap it took.
+ */
+@Composable
+fun RoundActionButton(
+    icon: ClaveIcon,
+    onClick: () -> Unit,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    size: Dp = Metrics.sendButton,
+) {
+    val t = Clave.colors.theme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val fill = when {
+        !enabled || busy -> t.surface200
+        pressed -> t.actionHover
+        else -> t.action
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(fill)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled && !busy, role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(Metrics.controlSmIcon), color = t.accent, strokeWidth = Metrics.focusRing)
+        } else {
+            Icon(icon, contentDescription = null, tint = if (enabled) t.actionForeground else t.textTertiary, size = Metrics.chatGlyph)
+        }
     }
 }
 
@@ -240,6 +285,58 @@ fun Chip(
                 contentDescription = "Remove $label",
                 size = Metrics.controlSmHeight,
             )
+        }
+    }
+}
+
+/** One choice of a [Segmented] control: its label and, when it counts something, how many. */
+data class Segment(val label: String, val count: Int? = null)
+
+/**
+ * One choice among a few, side by side in one track: surface-100 under them all, the chosen
+ * one raised on surface-300 in the primary ink, the others in the secondary. Each segment is
+ * a control's height and an equal share of the width, so none is a small target.
+ */
+@Composable
+fun Segmented(segments: List<Segment>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val t = Clave.colors.theme
+    val track = RoundedCornerShape(Metrics.controlRadius)
+    val thumb = RoundedCornerShape(Metrics.controlSmRadius)
+    Row(
+        modifier
+            .clip(track)
+            .background(t.surface100)
+            .padding(Metrics.space(0.5f)),
+        horizontalArrangement = Arrangement.spacedBy(Metrics.space(0.5f)),
+    ) {
+        segments.forEachIndexed { index, segment ->
+            val chosen = index == selected
+            Row(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = Metrics.controlHeight)
+                    .clip(thumb)
+                    .background(if (chosen) t.surface300 else Color.Transparent)
+                    .selectable(selected = chosen, role = Role.Tab, onClick = { onSelect(index) })
+                    .padding(horizontal = Metrics.controlSmPadding),
+                horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(
+                    segment.label,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = ClaveTypography.type(Metrics.controlSmText).copy(color = if (chosen) t.textPrimary else t.textSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (segment.count != null) {
+                    BasicText(
+                        segment.count.toString(),
+                        style = ClaveTypography.type(Metrics.controlSmText).copy(color = t.textTertiary),
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -364,6 +461,8 @@ fun ClaveTextField(
     trailing: (@Composable () -> Unit)? = null,
     /** A secret is masked as typed: pass the password transformation. */
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    /** A glyph before the text that says what the field is for (a search's magnifier). */
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val t = Clave.colors.theme
     val shape = RoundedCornerShape(Metrics.fieldRadius)
@@ -390,7 +489,9 @@ fun ClaveTextField(
                     .defaultMinSize(minHeight = Metrics.fieldHeight)
                     .padding(start = Metrics.fieldPadding, end = if (trailing != null) Metrics.space(1) else Metrics.fieldPadding),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (leading != null) Metrics.space(2) else Metrics.space(0)),
             ) {
+                if (leading != null) leading()
                 Box(Modifier.weight(1f).padding(vertical = Metrics.space(2))) {
                     if (value.isEmpty() && placeholder != null) {
                         // One line, ellipsised: a long placeholder at a large font scale ends in

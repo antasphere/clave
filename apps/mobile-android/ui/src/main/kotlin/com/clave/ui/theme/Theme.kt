@@ -1,5 +1,6 @@
 package com.clave.ui.theme
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -107,6 +108,9 @@ object Metrics {
     val controlXsHeight = 28.dp
     val controlXsIcon = 14.dp
 
+    /** The least a control's own touch box measures across, whatever the size of what it draws. */
+    val touchTarget = 48.dp
+
     // `.input-field`: the desktop's 32px field, a touch step taller.
     val fieldHeight = 40.dp
     val fieldPadding = 12.dp
@@ -134,8 +138,10 @@ object Metrics {
     val textBase = 16.sp
     val textLg = 18.sp
     val textControl = 13.sp
-    val textMeta = 11.sp
-    val textBadge = 10.sp
+    // The desktop's 11px label and 10px badge, at the phone's floor: a line that carries a
+    // state (a pane's subtitle, a badge, a count) is never set under 12sp.
+    val textMeta = 12.sp
+    val textBadge = 12.sp
 
     /** The chat view's code size: text-sm less a quarter spacing. */
     val codeSize = 13.sp
@@ -155,7 +161,8 @@ object Metrics {
 
     // The pane header and the rows.
     val paneHeaderHeight = 44.dp
-    val rowMinHeight = 36.dp
+    /** A row is a target: the desktop's 36px row, a thumb taller. */
+    val rowMinHeight = 44.dp
     val statusDot = 6.dp
 
     // Markdown.
@@ -171,7 +178,7 @@ object Metrics {
     val userTurnPaddingX = 14.dp
     val userTurnPaddingY = 10.dp
     val providerMark = 14.dp
-    val sendButton = 32.dp
+    val sendButton = 40.dp
     val composerMinLines = 1
     val composerMaxLines = 6
 
@@ -200,12 +207,16 @@ object Metrics {
 
     // Opacities and timings.
     const val disabledAlpha = 0.4f
+    /** A row that is listed and cannot be used here (a terminal session): dimmed, still readable. */
+    const val dimmedAlpha = 0.6f
     const val activeWashAlpha = 0.12f
     const val pulseLowAlpha = 0.4f
     const val restingChevronAlpha = 0.6f
     const val pulseMillis = 1250
     const val spinMillis = 1000
     const val pressMillis = 120
+    /** How much of the primary ink a pressed surface takes: the one press feedback, in place of a ripple. */
+    const val pressWashAlpha = 0.08f
 
     /** A screen pushed over another, or pulled off it: inside the 250 to 300 ms a phone's own screens take. */
     const val navMillis = 280
@@ -378,6 +389,10 @@ fun ClaveTheme(theme: ThemeName, content: @Composable () -> Unit) {
         LocalClaveShadows provides shadows,
         LocalThemeName provides theme,
     ) {
-        MaterialTheme(colorScheme = scheme, typography = materialTypography, content = content)
+        MaterialTheme(colorScheme = scheme, typography = materialTypography) {
+            // Inside Material's theme, which provides its ripple: whatever takes a tap without
+            // drawing its own pressed fill answers it the design system's way.
+            CompositionLocalProvider(LocalIndication provides PressWash, content = content)
+        }
     }
 }
