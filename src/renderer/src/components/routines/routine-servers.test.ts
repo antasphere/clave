@@ -507,7 +507,12 @@ describe('add-on routines of two projects with one name (PRDCT-6246)', () => {
   // Every project's record holds the same file under its root, and a routine
   // named without its slug ("Brain") reads the same there: only the add-on's
   // key (add-on, slug, name) tells one project's from another's.
-  const brain = (slug: string, rootDir: string, runsHere: boolean, workspaceId: string) =>
+  const brain = (
+    slug: string,
+    rootDir: string,
+    runsHere: boolean,
+    workspaceId: string
+  ): RoutineView =>
     view(
       decl({
         rootDir,
