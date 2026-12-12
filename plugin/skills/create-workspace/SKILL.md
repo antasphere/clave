@@ -723,9 +723,10 @@ the file builds and serves the page, so it works the same for a connected server
   folder, at the page's first open, and is stopped after 120 s) or `folder` (a folder that
   already holds the page, served as it is).
 - `watch` (optional): files or folders, relative to the `.clave` file's folder like every
-  path here; a change, once quiet for two seconds, builds the page again (the build's own
-  writes are ignored). A `folder` page watches its folder. A page whose folder changed
-  while it was not shown carries a dot on its button.
+  path here; a change, once quiet for two seconds, builds the page again while it is
+  shown (the build's own writes are ignored); a page not shown is marked stale, carries
+  a dot on its button, and builds when it is next opened. A `folder` page watches its
+  folder.
 - **Trust:** a page's `build` is a command, so the review dialog lists it and "Open safely"
   drops the group's pages.
 - A tool may also bring pages to every project that uses it, without any `.clave` edit: an

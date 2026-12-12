@@ -62,7 +62,7 @@ export const USAGE = `Usage: clave <command> [--json] [--data-dir <dir>]
   addon add <file>      add an add-on to the server, the file read on this machine;
                         adding it trusts it. The same id again replaces it
   addon list            the add-ons of the server
-  addon remove <id>     remove an add-on
+  addon rm <id>         remove an add-on
 
   server add <name> --url <address>
                         save a remote Clave server in the Clave app of this computer,
@@ -136,7 +136,7 @@ const VERBS = {
   status: { positional: 0, options: [] },
   'addon add': { positional: 1, options: [] },
   'addon list': { positional: 0, options: [] },
-  'addon remove': { positional: 1, options: [] },
+  'addon rm': { positional: 1, options: [] },
   'server add': { positional: 1, options: ['--url'] },
   'server list': { positional: 0, options: [] },
   'server rm': { positional: 1, options: [] }
@@ -155,7 +155,7 @@ const ARGUMENT = {
   account: 'the label',
   server: 'the name',
   'addon add': 'the file',
-  'addon remove': 'the id'
+  'addon rm': 'the id'
 }
 
 /**
@@ -194,7 +194,9 @@ export function parseArgs(argv) {
     words.push(arg)
   }
   if (words.length === 0) throw usage('Which command? Run clave --help for the list.')
-  const verb = words[0] === 'status' ? 'status' : words.slice(0, 2).join(' ')
+  const typed = words[0] === 'status' ? 'status' : words.slice(0, 2).join(' ')
+  // `remove`, the verb's first name, still works, unsaid: `rm` is the file's convention.
+  const verb = typed === 'addon remove' ? 'addon rm' : typed
   const spec = VERBS[verb]
   // A command word is echoed only when it is one of the command's own: a
   // value typed in the wrong place (a token among them) never is.
@@ -203,7 +205,7 @@ export function parseArgs(argv) {
       workspace: 'add or list',
       account: 'add, list or rm',
       server: 'add, list or rm',
-      addon: 'add, list or remove'
+      addon: 'add, list or rm'
     }[words[0]]
     throw usage(
       subs ? `clave ${words[0]} takes ${subs}.` : 'Unknown command: run clave --help for the list.'
@@ -636,7 +638,7 @@ async function addonList(_args, call) {
 
 async function addonRemove(args, call) {
   const id = args.value
-  const answer = await callRoute(call, 'clave addon remove', 'POST', '/addons/remove', { id })
+  const answer = await callRoute(call, 'clave addon rm', 'POST', '/addons/remove', { id })
   if (typeof answer?.removed !== 'boolean')
     throw new Refusal(`The server did not say whether it removed the add-on ${id}.`)
   if (!answer.removed) throw new Refusal(`No add-on ${id} on this server.`, 1, 'not-found')
@@ -1186,7 +1188,7 @@ const HANDLERS = {
   status,
   'addon add': addonAdd,
   'addon list': addonList,
-  'addon remove': addonRemove
+  'addon rm': addonRemove
 }
 
 /** What the command reads of the process, injectable for tests. */

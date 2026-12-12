@@ -11,7 +11,7 @@ matches (PRDCT-6246).
 run on that server, for every project it matches, without the review an untrusted
 `.clave` file goes through (the trust seam is `WorkspaceFiles.read`, which applies
 the add-ons after the review of the file itself). Add a file you have read, or one
-from someone you trust; remove it with `clave addon remove <id>`.
+from someone you trust; remove it with `clave addon rm <id>`.
 
 ## The file
 
@@ -145,9 +145,13 @@ The server builds and serves every page, wherever the window is:
   and that path, relative to `pages/`, is the page's `key`: a window names a page by
   its key alone and never hands the server a command. The definition is written
   beside it (`<key>.json`), and the build's log too (`<key>.log`, its last 200 lines).
-- **When.** A `build` page builds at its first open in the server's run, then again
-  after every change of what it `watch`es once the changes have been quiet for two
-  seconds. One build of a page runs at a time; a rebuild asked during one runs once
+- **When.** A `build` page builds at its first open in the server's run. After that
+  only what someone looks at is built again: once the changes of what it `watch`es
+  have been quiet for two seconds, a page a window holds right now (shown) builds
+  again; any other page opened in this run is only marked stale, its dot lit, and
+  builds when it is next opened. A page never opened since the server started is left
+  alone and builds at its first open. A machine with many projects watches every
+  page, and a sync that writes every record must not start a build per project. One build of a page runs at a time; a rebuild asked during one runs once
   after it. The changes heard while the page's own build runs, and for one second
   after it ends, are the build's own writes and are ignored, so a build that writes
   into a folder it watches never loops. A `folder` page watches its folder.
@@ -164,8 +168,10 @@ The server builds and serves every page, wherever the window is:
   of a connected server is framed through this Mac's forward, and the frame reloads
   when the folder changes.
 - **The dot.** Every page the server knows is watched from the moment a read
-  resolved it, shown or not; a page whose folder changed while it was not on screen
-  carries a dot on its button until it is opened.
+  resolved it. A page opened in this run whose sources or folder changed while it
+  was not on screen carries a dot on its button until it is opened again; a page
+  never opened since the server started has no dot (there is nothing to compare
+  with).
 
 ## Routines
 

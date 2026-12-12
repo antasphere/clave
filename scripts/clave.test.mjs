@@ -1853,14 +1853,20 @@ describe('addon add, list and remove', () => {
       value: 'x.json'
     })
     expect(parseArgs(['addon', 'list', '--json'])).toMatchObject({ verb: 'addon list', json: true })
+    expect(parseArgs(['addon', 'rm', 'tasks'])).toMatchObject({
+      verb: 'addon rm',
+      value: 'tasks'
+    })
+    // The verb's first name, kept as a silent alias.
     expect(parseArgs(['addon', 'remove', 'tasks'])).toMatchObject({
-      verb: 'addon remove',
+      verb: 'addon rm',
       value: 'tasks'
     })
     for (const [argv, sentence] of [
-      [['addon'], 'clave addon takes add, list or remove.'],
+      [['addon'], 'clave addon takes add, list or rm.'],
       [['addon', 'add'], 'clave addon add takes one argument, the file.'],
-      [['addon', 'remove'], 'clave addon remove takes one argument, the id.'],
+      [['addon', 'rm'], 'clave addon rm takes one argument, the id.'],
+      [['addon', 'remove'], 'clave addon rm takes one argument, the id.'],
       [['addon', 'list', 'x'], 'clave addon list takes no argument.']
     ])
       expect(() => parseArgs(argv)).toThrow(sentence)
@@ -1959,15 +1965,16 @@ describe('addon add, list and remove', () => {
 
   it('removes an add-on, and refuses an id that is not added (exit 1)', async () => {
     fake.answers['POST /addons/remove'] = [200, { removed: true }]
-    const json = await cli(['addon', 'remove', 'tasks', '--data-dir', dir, '--json'])
+    const json = await cli(['addon', 'rm', 'tasks', '--data-dir', dir, '--json'])
     expect(json.code).toBe(0)
     expect(fake.routes()).toEqual([['POST', '/addons/remove', { id: 'tasks' }]])
     expect(json.json).toEqual({ ok: true, server, removed: true })
+    // `remove` is the same verb, unsaid.
     expect((await cli(['addon', 'remove', 'tasks', '--data-dir', dir])).stdout).toBe(
       'removed tasks\n'
     )
     fake.answers['POST /addons/remove'] = [200, { removed: false }]
-    const absent = await cli(['addon', 'remove', 'tasks', '--data-dir', dir, '--json'])
+    const absent = await cli(['addon', 'rm', 'tasks', '--data-dir', dir, '--json'])
     expect(absent.code).toBe(1)
     expect(absent.json).toEqual({
       ok: false,
@@ -1979,7 +1986,7 @@ describe('addon add, list and remove', () => {
   it.each([
     [['addon', 'add', 'addons/tasks.json'], 'clave addon add'],
     [['addon', 'list'], 'clave addon list'],
-    [['addon', 'remove', 'tasks'], 'clave addon remove']
+    [['addon', 'rm', 'tasks'], 'clave addon rm']
   ])('says the server is too old when the route of %j is not there', async (argv, command) => {
     const result = await cli([...argv, '--data-dir', dir], { cwd: folder })
     expect(result.code).toBe(1)

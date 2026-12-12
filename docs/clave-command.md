@@ -11,7 +11,7 @@ clave account rm <label>
 clave status                       # which server answers, its version
 clave addon add <file>             # read on this machine; adding it trusts it; the same id replaces it
 clave addon list
-clave addon remove <id>
+clave addon rm <id>
 clave server add <name> --url <address>   # the token on stdin; the same name replaces its address and token
 clave server list                  # the servers saved in the app, and those queued for it; never a token
 clave server rm <name>
@@ -79,7 +79,7 @@ clave account add "Studio login" < token.txt
 
 An add-on is one JSON file that brings pages, routines and prompt words to every project of the server it matches ([add-ons](addons.md)). **Adding one is the act of trusting it**: its page builds and its routines then run on that server, for every project it matches, without the review a `.clave` file goes through. Add only a file you have read, or one from someone you trust.
 
-**`addon add <file>`** reads the file on the machine you run the command on (resolved from your folder) and sends its text and its absolute path to the server, which checks it and keeps it. The same id again replaces the add-on and says what it replaced. A file the server refuses is refused in its sentence, which names the field (`match.key: …`). **`addon list`** lists the add-ons, one line each. **`addon remove <id>`** removes one; an id that is not added is a refusal. A server from before add-ons is refused with ``This Clave server is too old for `clave addon add`: update it.`` (`list`, `remove` alike).
+**`addon add <file>`** reads the file on the machine you run the command on (resolved from your folder) and sends its text and its absolute path to the server, which checks it and keeps it. The same id again replaces the add-on and says what it replaced. A file the server refuses is refused in its sentence, which names the field (`match.key: …`). **`addon list`** lists the add-ons, one line each. **`addon rm <id>`** removes one (`addon remove` is the same verb); an id that is not added is a refusal. A server from before add-ons is refused with ``This Clave server is too old for `clave addon add`: update it.`` (`list`, `rm` alike).
 
 ```sh
 $ clave addon add ./tasks.json
@@ -88,7 +88,7 @@ $ clave addon add ./tasks.json
 replaced tasks 1.1.0 4f2a9c01d7e3 (was 1.0.0 0123456789ab)
 $ clave addon list
 tasks 1.1.0 4f2a9c01d7e3 2 pages · 1 routines
-$ clave addon remove tasks
+$ clave addon rm tasks
 removed tasks
 ```
 
@@ -145,7 +145,7 @@ One object on one line of stdout; stderr may still carry the sentences above. `s
 - `status`: `{ "ok": true, "server", "version": string | null, "name": string | null }`
 - `addon add`: `{ "ok": true, "server", "id", "name", "version", "sha256", "replaced": bool, "previousSha256"?, "previousVersion"? }` (the last two when it replaced one); a refusal of the file also carries `"reason": "refused"` and `"field"`, the field the server named
 - `addon list`: `{ "ok": true, "server", "addons": [ { "id", "name", "version", "sha256", "addedAt", "source", "pages", "routines" } ] }` (`pages` and `routines` are counts)
-- `addon remove`: `{ "ok": true, "server", "removed": true }`; an id that is not added is a refusal with `"reason": "not-found"`
+- `addon rm`: `{ "ok": true, "server", "removed": true }`; an id that is not added is a refusal with `"reason": "not-found"`
 
 The `server` verbs answer `app` (`{ "dataDir", "running": bool }`) where the others answer `server`:
 
