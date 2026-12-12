@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -318,15 +319,17 @@ fun Segmented(segments: List<Segment>, selected: Int, onSelect: (Int) -> Unit, m
                     .clip(thumb)
                     .background(if (chosen) t.surface300 else Color.Transparent)
                     .selectable(selected = chosen, role = Role.Tab, onClick = { onSelect(index) })
-                    .padding(horizontal = Metrics.controlSmPadding),
+                    .padding(horizontal = Metrics.controlSmPadding, vertical = Metrics.space(1)),
                 horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BasicText(
                     segment.label,
                     modifier = Modifier.weight(1f, fill = false),
-                    style = ClaveTypography.type(Metrics.controlSmText).copy(color = if (chosen) t.textPrimary else t.textSecondary),
-                    maxLines = 1,
+                    style = ClaveTypography.type(Metrics.controlSmText)
+                        .copy(color = if (chosen) t.textPrimary else t.textSecondary, textAlign = TextAlign.Center),
+                    // Two lines at a large font, where a third of the width no longer holds "Needs you" on one.
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (segment.count != null) {
