@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -40,17 +41,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import com.clave.ui.chat.ProviderMark
-import com.clave.ui.components.ClaveIconButton
-import com.clave.ui.components.ClaveTextField
 import com.clave.ui.components.ListRow
 import com.clave.ui.components.Notice
 import com.clave.ui.components.NoticeKind
+import com.clave.ui.components.RoundActionButton
 import com.clave.ui.components.SectionLabel
 import com.clave.ui.theme.Clave
 import com.clave.ui.theme.ClaveIcon
 import com.clave.ui.theme.ClaveTypography
 import com.clave.ui.theme.Icon
 import com.clave.ui.theme.Metrics
+import com.clave.ui.theme.shadow
 
 /** A workspace the quick composer can start in. */
 @Immutable
@@ -87,10 +88,11 @@ const val QUICK_COMPOSER_FIELD: String = "quick-composer-field"
 
 /**
  * Type, tap Send: a new chat starts in the chosen workspace on the chosen profile and opens
- * with the message sent. The two chips open their lists in a sheet; the profile list ends on
- * "More options", the full launch form (terminals too). [autoFocus] puts the cursor in the
- * field with the keyboard up, once per visit of the screen, so typing is the first thing the
- * person does and a return from the chat does not raise the keyboard again.
+ * with the message sent. One surface, the chat composer's: the text on top, and under it the
+ * two chips that open their lists in a sheet (the profile list ends on "More options", the
+ * full launch form, terminals too) and the round Send. What it has to say, the server's
+ * refusal or why Send waits, is a notice above it. [autoFocus] puts the cursor in the field
+ * with the keyboard up, once per visit of the screen: the caller says when a visit earns it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,7 +108,7 @@ fun QuickComposer(
 ) {
     val c = Clave.colors
     val t = c.theme
-    val shape = RoundedCornerShape(Metrics.radiusXl)
+    val shape = RoundedCornerShape(Metrics.radiusXxl)
     var picker by rememberSaveable { mutableStateOf<Picker?>(null) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -119,65 +121,84 @@ fun QuickComposer(
             keyboard?.show()
         }
     }
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(t.surface50)
-            .border(Metrics.hairline, t.border, shape)
-            .padding(Metrics.space(2)),
-        verticalArrangement = Arrangement.spacedBy(Metrics.space(2)),
-    ) {
-        ClaveTextField(
-            value = state.text,
-            onValueChange = onTextChange,
-            modifier = Modifier.fillMaxWidth().heightIn(min = Metrics.space(16)).focusRequester(focus).testTag(QUICK_COMPOSER_FIELD),
-            placeholder = state.profile?.let { "Message ${it.name.removeSuffix(" (chat)")}" } ?: "Start a new chat",
-            singleLine = false,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            enabled = !state.starting,
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
-        ) {
-            Row(
-                Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
-            ) {
-                PickerChip(
-                    label = state.workspace?.name ?: "No workspace",
-                    description = "Workspace: ${state.workspace?.name ?: "none"}",
-                    leading = { Icon(ClaveIcon.Folder, contentDescription = null, tint = t.textTertiary, size = Metrics.controlSmIcon) },
-                    enabled = state.workspaces.isNotEmpty() && !state.starting,
-                    onClick = { picker = Picker.Workspace },
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                PickerChip(
-                    label = state.profile?.name ?: "No agent",
-                    description = "Agent: ${state.profile?.name ?: "none"}",
-                    leading = { state.profile?.let { ProviderMark(it.provider, size = Metrics.controlSmIcon) } },
-                    enabled = !state.starting,
-                    onClick = { picker = Picker.Profile },
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
-            if (state.starting) {
-                Box(Modifier.size(Metrics.controlHeight), contentAlignment = Alignment.Center) { SmallSpinner() }
-            } else {
-                ClaveIconButton(
-                    icon = ClaveIcon.ArrowUp,
-                    onClick = onSend,
-                    contentDescription = "Send",
-                    active = state.canSend,
-                    enabled = state.canSend,
-                )
-            }
-        }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f))) {
         val line = state.error ?: state.hint
         if (line != null) {
             Notice(line, kind = if (state.error != null) NoticeKind.Destructive else NoticeKind.Info)
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .shadow(Clave.shadows.raised, shape)
+                .clip(shape)
+                .background(t.surfaceRaised)
+                .border(Metrics.hairline, t.borderSubtle, shape)
+                .padding(Metrics.space(1.5f)),
+            verticalArrangement = Arrangement.spacedBy(Metrics.space(1)),
+        ) {
+            val style = ClaveTypography.type(Metrics.textSm, lineHeight = Metrics.proseLineHeight).copy(color = t.textPrimary)
+            val placeholder = state.profile?.let { "Message ${it.name.removeSuffix(" (chat)")}" } ?: "Start a new chat"
+            BasicTextField(
+                value = state.text,
+                onValueChange = onTextChange,
+                // Read-only while the chat starts: the field keeps its focus and the keyboard stays up.
+                readOnly = state.starting,
+                textStyle = style,
+                minLines = Metrics.composerMinLines,
+                maxLines = Metrics.composerMaxLines,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                cursorBrush = SolidColor(t.accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Metrics.fieldHeight)
+                    .focusRequester(focus)
+                    .testTag(QUICK_COMPOSER_FIELD),
+                decorationBox = { inner ->
+                    Box(
+                        Modifier.padding(horizontal = Metrics.space(2.5f), vertical = Metrics.space(2)),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (state.text.isEmpty()) {
+                            BasicText(placeholder, style = style.copy(color = t.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        inner()
+                    }
+                },
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
+            ) {
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
+                ) {
+                    PickerChip(
+                        label = state.workspace?.name ?: "No workspace",
+                        description = "Workspace: ${state.workspace?.name ?: "none"}",
+                        leading = { Icon(ClaveIcon.Folder, contentDescription = null, tint = t.textTertiary, size = Metrics.controlSmIcon) },
+                        enabled = state.workspaces.isNotEmpty() && !state.starting,
+                        onClick = { picker = Picker.Workspace },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    PickerChip(
+                        label = state.profile?.name ?: "No agent",
+                        description = "Agent: ${state.profile?.name ?: "none"}",
+                        leading = { state.profile?.let { ProviderMark(it.provider, size = Metrics.controlSmIcon) } },
+                        enabled = !state.starting,
+                        onClick = { picker = Picker.Profile },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                RoundActionButton(
+                    icon = ClaveIcon.ArrowUp,
+                    onClick = onSend,
+                    contentDescription = "Send",
+                    enabled = state.canSend,
+                    busy = state.starting,
+                )
+            }
         }
     }
 

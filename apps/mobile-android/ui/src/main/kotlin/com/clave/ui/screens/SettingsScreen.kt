@@ -69,6 +69,7 @@ fun SettingsScreen(
 ) {
     val t = Clave.colors.theme
     var picker by rememberSaveable { mutableStateOf<DefaultPicker?>(null) }
+    var signingOut by rememberSaveable { mutableStateOf(false) }
     ScreenScaffold(modifier = modifier, header = { PaneHeader(title = "Settings", onBack = onBack) }) { padding ->
         Column(
             Modifier
@@ -141,7 +142,7 @@ fun SettingsScreen(
             Rule(Modifier.padding(vertical = Metrics.space(2)))
             ClaveButton(
                 label = if (state.signingOut) "Signing out…" else "Sign out",
-                onClick = onSignOut,
+                onClick = { signingOut = true },
                 kind = ButtonKind.Destructive,
                 icon = ClaveIcon.ArrowRightStartOnRectangle,
                 enabled = !state.signingOut && state.accountEmail != null,
@@ -175,6 +176,16 @@ fun SettingsScreen(
             }
         }
         null -> Unit
+    }
+    // Signing out asks first, naming what follows; [onSignOut] is called on the confirmation only.
+    if (signingOut) {
+        ConfirmSheet(
+            title = "Sign out?",
+            consequence = SIGN_OUT_CONSEQUENCE,
+            confirm = "Sign out",
+            onConfirm = onSignOut,
+            onDismiss = { signingOut = false },
+        )
     }
 }
 

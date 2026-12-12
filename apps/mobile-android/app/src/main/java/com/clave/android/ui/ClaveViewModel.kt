@@ -9,6 +9,7 @@ import com.clave.android.AppServices
 import com.clave.android.OwnerSession
 import com.clave.core.auth.AuthPhase
 import com.clave.core.auth.AuthStatus
+import com.clave.core.chat.Reachability
 import com.clave.core.contract.LaunchProfileView
 import com.clave.core.contract.RequestResponse
 import com.clave.core.contract.SessionInfo
@@ -25,6 +26,7 @@ import com.clave.core.state.ShellPrefs
 import com.clave.core.state.ShellStore
 import com.clave.core.state.decodeShellPrefs
 import com.clave.core.state.encodeShellPrefs
+import com.clave.core.state.shellComposerKey
 import com.clave.core.state.shellPrefsKey
 import com.clave.core.state.StoreState
 import com.clave.core.transport.messageOf
@@ -35,6 +37,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -75,6 +79,9 @@ const val SIGNED_OUT_NO_RETRY: String =
 const val SIGN_OUT_FAILED: String = "Sign-out could not complete. Try again."
 const val MACHINE_UNAVAILABLE: String = "The machine is not available. Return to Machines and refresh."
 const val PAIRING_FAILED: String = "Pairing could not complete. Try again."
+
+/** The least a pull shows its refreshing mark: a read that answers at once is still seen to have been made. */
+private const val MIN_REFRESH_MS: Long = 500
 
 /**
  * The screens' one door to the services: the sign-in's status, the current owner's store and
@@ -179,6 +186,22 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
     /** Per machine, the quick composer's text and the choices made on its chips. */
     val composer: StateFlow<Map<String, ComposerDraft>> = _composer.asStateFlow()
 
+    /** The machines whose stored composer text was read for this owner; a text typed since is never overwritten. */
+    private val composerRead = ConcurrentHashMap.newKeySet<String>()
+
+    /** One write of the composer's text at a time, each writing what the composer holds then. */
+    private val composerWrites = Mutex()
+
+    private val _refreshing = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The machines a pull is reading again: from the pull until its reads have answered or failed. */
+    val refreshing: StateFlow<Set<String>> = _refreshing.asStateFlow()
+
+    private val _lastReachable = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    /** Per machine, when this phone last had it on the line: what "last seen" says of one that stopped answering. */
+    val lastReachable: StateFlow<Map<String, Long>> = _lastReachable.asStateFlow()
+
     private val urls = Channel<String>(Channel.BUFFERED)
 
     /** The VIEW intents the activity received while running, in order. */
@@ -204,6 +227,9 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
                 _addingAddress.value = false
                 _prefs.value = emptyMap()
                 _composer.value = emptyMap()
+                composerRead.clear()
+                _refreshing.value = emptySet()
+                _lastReachable.value = emptyMap()
                 shells.keys.retainAll { it === owner }
                 noFilesRoute.clear()
                 _addresses.value = emptyList()
@@ -222,6 +248,17 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
         viewModelScope.launch {
             combine(services.owner, store.map { s -> s.machines.map { it.id } }.distinctUntilChanged()) { o, ids -> o to ids }
                 .collect { (o, ids) -> refreshPaired(o, ids) }
+        }
+        viewModelScope.launch {
+            // A machine is stamped while it answers and once more as it stops: the stamp left is when it was last heard.
+            var answering = emptySet<String>()
+            store.map { it.reachability }.distinctUntilChanged().collect { reachability ->
+                val now = reachability.filterValues { it == Reachability.Reachable }.keys
+                val at = services.clock.now()
+                val heard = now + answering
+                if (heard.isNotEmpty()) _lastReachable.update { it + heard.associateWith { at } }
+                answering = now
+            }
         }
     }
 
@@ -433,6 +470,67 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
         loadShell(machineId)
     }
 
+    /**
+     * One pull: [reads] on the current owner, [machineId] in [refreshing] from now until they
+     * have all answered or failed, and never for less than [MIN_REFRESH_MS]. A pull made while
+     * one is out joins it.
+     */
+    private fun pull(machineId: String, reads: suspend (OwnerSession) -> Unit) {
+        val owner = services.owner.value ?: return
+        if (machineId in _refreshing.value) return
+        _refreshing.update { it + machineId }
+        viewModelScope.launch {
+            try {
+                coroutineScope {
+                    launch { delay(MIN_REFRESH_MS) }
+                    launch {
+                        ensureMachine(owner, machineId)
+                        reads(owner)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notice.value = messageOf(e)
+            } finally {
+                _refreshing.update { it - machineId }
+            }
+        }
+    }
+
+    /** Home's pull: the sessions, the requests and the whole shell, read again together. */
+    fun pullMachine(machineId: String) = pull(machineId) { owner ->
+        coroutineScope {
+            launch { owner.store.loadSessions(machineId) }
+            launch { owner.store.loadRequests(machineId) }
+            launch { shellOf(owner).refreshAndWait(machineId) }
+        }
+    }
+
+    /** The session list's pull: the sessions, the requests their rows speak of, and the groups. */
+    fun pullSessions(machineId: String) = pull(machineId) { owner ->
+        coroutineScope {
+            launch { owner.store.loadSessions(machineId) }
+            launch { owner.store.loadRequests(machineId) }
+            launch { shellOf(owner).refreshOverviewAndWait(machineId) }
+        }
+    }
+
+    /** The limits page's pull: the accounts and their usage. */
+    fun pullLimits(machineId: String) = pull(machineId) { owner -> shellOf(owner).refreshLimitsAndWait(machineId) }
+
+    /**
+     * Retry on a machine that does not answer: its connection is let go and made again now,
+     * rather than at the push channel's next backoff, and everything it shows is read again.
+     * Called from Home and the session list, where no chat is open on that connection.
+     */
+    fun retryMachine(machineId: String) {
+        services.owner.value?.store?.disconnect(machineId)
+        openMachine(machineId)
+        loadWorkspaces(machineId)
+        refreshMachine(machineId)
+    }
+
     // ── the shell ──
 
     /** Every read of the machine's shell again (Home's and Settings' first look, a pull, a resume). */
@@ -453,8 +551,18 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
         shellOf(owner).refreshLimits(machineId)
     }
 
-    /** Reads what the phone remembers of [machineId]'s shell, once per owner. */
+    /**
+     * Reads what the phone remembers of [machineId]'s shell, once per owner: its preferences,
+     * and the text left in its quick composer, which goes back in the field unless the person
+     * has typed there since.
+     */
     fun loadPrefs(machineId: String) = withOwner { owner ->
+        if (composerRead.add(machineId)) {
+            val text = owner.kv.get(shellComposerKey(machineId)).orEmpty()
+            if (text.isNotEmpty() && services.owner.value === owner) {
+                updateComposer(machineId) { if (it.text.isEmpty()) it.copy(text = text) else it }
+            }
+        }
         if (_prefs.value.containsKey(machineId)) return@withOwner
         val stored = decodeShellPrefs(owner.kv.get(shellPrefsKey(machineId)))
         if (services.owner.value === owner) _prefs.update { if (it.containsKey(machineId)) it else it + (machineId to stored) }
@@ -480,7 +588,25 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
     private fun updateComposer(machineId: String, change: (ComposerDraft) -> ComposerDraft) =
         _composer.update { it + (machineId to change(it[machineId] ?: ComposerDraft())) }
 
-    fun setComposerText(machineId: String, text: String) = updateComposer(machineId) { it.copy(text = text) }
+    /** The composer's text, kept on the phone as a chat's draft is: it survives the process, and an empty one is removed. */
+    fun setComposerText(machineId: String, text: String) {
+        // What is typed from now on stands: a stored text read later never replaces it.
+        composerRead.add(machineId)
+        updateComposer(machineId) { it.copy(text = text) }
+        keepComposerText(machineId)
+    }
+
+    /** Writes what the composer of [machineId] holds when its turn comes, so the last write is the last text. */
+    private fun keepComposerText(machineId: String) {
+        val owner = services.owner.value ?: return
+        viewModelScope.launch {
+            composerWrites.withLock {
+                if (services.owner.value !== owner) return@withLock
+                val text = _composer.value[machineId]?.text.orEmpty()
+                if (text.isEmpty()) owner.kv.remove(shellComposerKey(machineId)) else owner.kv.set(shellComposerKey(machineId), text)
+            }
+        }
+    }
 
     fun pickComposerWorkspace(machineId: String, workspaceId: String) = updateComposer(machineId) { it.copy(workspaceId = workspaceId) }
 
@@ -504,6 +630,7 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
         startSession(machineId, workspace, profile) { info ->
             updatePrefs(machineId) { it.copy(lastWorkspace = workspace.id, lastProfile = profile.id) }
             _composer.update { it + (machineId to ComposerDraft()) }
+            keepComposerText(machineId)
             onStarted(info, text)
         }
     }

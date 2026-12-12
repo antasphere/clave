@@ -130,11 +130,13 @@ class MultiAddressFlowTest {
         waitForText("Stand-in Mac")
         assertTrue("the Mac's address was asked with the hub token", mac.requests.any { it.path == "/machines" && it.authorization == "Bearer $HUB_TOKEN" })
 
-        // 2. The Mac goes out of reach; the server's address is added from the form.
+        // 2. The Mac goes out of reach; the server's address is added from the sheet "Add an address" opens.
         mac.close()
-        rule.onNodeWithContentDescription("Machine address").performScrollTo().performTextInput(server.url)
-        rule.onNodeWithContentDescription("Address name").performScrollTo().performTextInput("Server")
-        rule.onNodeWithText("Add address").performScrollTo().performClick()
+        rule.onNodeWithText("Add an address").performScrollTo().performClick()
+        waitForText("Add address")
+        rule.onNodeWithContentDescription("Machine address").performTextInput(server.url)
+        rule.onNodeWithContentDescription("Address name").performTextInput("Server")
+        rule.onNodeWithText("Add address").performClick()
 
         // 3. Both machines are listed together; the Mac's address says its own failure on its row.
         waitForText("Stand-in server")
@@ -154,7 +156,7 @@ class MultiAddressFlowTest {
         rule.onNodeWithText("Stand-in server").performScrollTo().performClick()
         waitForText("All sessions")
         rule.onNodeWithText("All sessions").performClick()
-        waitForText("echo · Scratch · scratch")
+        waitForText("echo · Scratch", substring = true)
         rule.onNodeWithText("Echo chat").performClick()
         waitForText("Hello from the test")
         waitForDescription("Message")

@@ -115,9 +115,9 @@ class ScreensTest {
         rule.onNodeWithText("Signed in with Antasphere").assertIsDisplayed()
         rule.onNodeWithText("Sign out").assertIsDisplayed()
         rule.onNodeWithText("Addresses").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Machine address").assertIsDisplayed()
-        rule.onNodeWithText("https://your-mac.example", useUnmergedTree = true).assertIsDisplayed()
-        rule.onNodeWithText("Add address").assertIsDisplayed()
+        // The form is a row away, in its own sheet: it no longer stands above the machines.
+        rule.onNodeWithText("Add an address").assertIsDisplayed()
+        rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Machine address"))).assertCountEquals(0)
         rule.onNodeWithText("Reachable", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("Main", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("Online", useUnmergedTree = true).assertIsDisplayed()
@@ -154,9 +154,13 @@ class ScreensTest {
         rule.onNodeWithText("Showing its last list. The address could not be reached.", useUnmergedTree = true).assertIsDisplayed()
         // The error is said on its own row only, never as the screen's error.
         rule.onAllNodesWithText("The address could not be reached.", substring = true, useUnmergedTree = true).assertCountEquals(1)
-        rule.onNodeWithText("Add address").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Add an address").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("macOS · Clave 1.2.3 · online\nTeam relay", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         rule.onNodeWithContentDescription("More about Studio").performScrollTo().performClick()
+        rule.onNodeWithText("Forget this machine").performClick()
+        // Forgetting asks first, naming what follows; nothing is forgotten until the answer.
+        rule.onNodeWithText("Forget Studio?").assertIsDisplayed()
+        rule.runOnIdle { assertTrue(forgotten.isEmpty()) }
         rule.onNodeWithText("Forget this machine").performClick()
         rule.runOnIdle { assertEquals(listOf(studio), forgotten) }
     }
@@ -222,6 +226,7 @@ class ScreensTest {
     @Test
     fun sessionsSayTheirStatesAndOnlyChatsOpen() {
         val opened = mutableListOf<Session>()
+        val macOnly = mutableListOf<String>()
         val chats = listOf(
             SessionRow(session("s1", "Fix the parser"), SessionStatus.Working),
             SessionRow(session("s2", "Review"), SessionStatus.Waiting),
@@ -241,19 +246,28 @@ class ScreensTest {
                         reachability = Reachability.Reachable,
                     ),
                     onOpen = { opened += it }, onPickWorkspace = {}, onToggleGroup = { _, _ -> }, onRefresh = {}, onBack = {},
+                    onMacOnly = { macOnly += it.id },
                 )
             }
         }
         rule.onNodeWithText("Fix the parser").assertIsDisplayed()
-        listOf("Working", "Waiting for you", "Idle", "Finished", "Error").forEach {
+        listOf("Waiting for you", "Idle", "Finished", "Error").forEach {
             rule.onNodeWithText(it, useUnmergedTree = true).assertIsDisplayed()
         }
-        rule.onNodeWithText("Terminal · clave · read-only on the phone", useUnmergedTree = true).assertIsDisplayed()
+        // "Working" is said twice: by the session's row and by the filter above the list.
+        rule.onAllNodesWithText("Working", useUnmergedTree = true).assertCountEquals(2)
+        // A terminal says where it is used; its tap opens nothing and is handed to the caller, who says so.
+        rule.onNodeWithText("Terminal · On the Mac only", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("Dev server", useUnmergedTree = true).performClick()
-        rule.runOnIdle { assertTrue(opened.isEmpty()) }
+        rule.runOnIdle {
+            assertTrue(opened.isEmpty())
+            assertEquals(listOf("s5"), macOnly)
+        }
         rule.onNodeWithText("Fix the parser").performClick()
         rule.runOnIdle { assertEquals(listOf(chats[0].session), opened) }
-        rule.onAllNodesWithText("claude · clave", useUnmergedTree = true).assertCountEquals(4)
+        // The list is filtered to "clave": no row repeats it, and the machine is not said while it answers.
+        rule.onAllNodesWithText("claude", useUnmergedTree = true).assertCountEquals(4)
+        rule.onAllNodesWithText("Reachable", useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test
@@ -289,7 +303,7 @@ class ScreensTest {
         rule.runOnIdle { assertEquals(listOf("g1" to true), toggled) }
         rule.onAllNodesWithText("Fix the parser").assertCountEquals(0)
         rule.onNodeWithText("Loose").assertIsDisplayed()
-        rule.onNodeWithText("All").performClick()
+        rule.onNodeWithText("All workspaces").performClick()
         rule.onNodeWithText("notes").performClick()
         rule.runOnIdle { assertEquals(listOf(null, "w2"), picked) }
     }
@@ -320,21 +334,26 @@ class ScreensTest {
         // Send waits for words.
         rule.onNodeWithContentDescription("Send").performClick()
         rule.runOnIdle { assertTrue(sent.isEmpty()) }
-        rule.onNodeWithTag(QUICK_COMPOSER_FIELD).performTextInput("Fix the flaky test")
-        rule.onNodeWithContentDescription("Send").performClick()
-        rule.runOnIdle { assertEquals(listOf("Fix the flaky test"), sent) }
-        rule.onNodeWithText("2 requests waiting").performClick()
+        // What needs the person comes first: each session with what it waits for, a tap from its chat.
+        rule.onNodeWithText("Needs you", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Run ./gradlew test", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Review the release").performClick()
+        rule.onNodeWithText("1 more request waiting").performClick()
         rule.onNodeWithContentDescription("Personal: Exhausted · resets in 12 min").assertIsDisplayed()
         rule.onNodeWithContentDescription("Work: 58% left · resets in 2 h 10").performClick()
-        rule.onNodeWithText("Fix the parser").performClick()
+        rule.onNodeWithText("Fix the parser").performScrollTo().performClick()
         rule.onNodeWithText("All sessions").performClick()
         rule.onNodeWithContentDescription("Settings").performClick()
         rule.onNodeWithContentDescription("Switch machine").performClick()
         rule.onNodeWithText("Build box").performClick()
         rule.runOnIdle {
-            assertEquals(listOf("s1"), opened)
+            assertEquals(listOf("s2", "s1"), opened)
             assertEquals(listOf("requests", "limits", "all", "settings", "switch:build"), went)
         }
+        // The composer is docked at the bottom: typed in last, since the keyboard then covers the lists.
+        rule.onNodeWithTag(QUICK_COMPOSER_FIELD).performTextInput("Fix the flaky test")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.runOnIdle { assertEquals(listOf("Fix the flaky test"), sent) }
     }
 
     @Test
@@ -371,6 +390,10 @@ class ScreensTest {
         rule.runOnIdle { assertEquals(listOf<String?>("w2"), workspaces) }
         rule.onNodeWithText("1.42.0").assertExists()
         rule.onNodeWithText("Sign out").performScrollTo().performClick()
+        // Signing out asks first; the sheet's own "Sign out" is the answer.
+        rule.onNodeWithText("Sign out?").assertIsDisplayed()
+        rule.runOnIdle { assertTrue(!signedOut) }
+        rule.onAllNodesWithText("Sign out")[1].performClick()
         rule.runOnIdle { assertTrue(signedOut) }
     }
 
@@ -379,7 +402,8 @@ class ScreensTest {
         rule.setContent {
             ClaveTheme(Appearance.Dark) { AccountsScreen(Samples.accounts(), onRefresh = {}, onBack = {}) }
         }
-        rule.onNodeWithContentDescription("5-hour: 42% used · resets in 2 h 10").assertIsDisplayed()
+        // One wording for a limit, Home's: what is left.
+        rule.onNodeWithContentDescription("5-hour: 58% left · resets in 2 h 10").assertIsDisplayed()
         rule.onNodeWithText("Exhausted").assertIsDisplayed()
         rule.onNodeWithText("Fable: weekly cap reached, other models still run").assertIsDisplayed()
         rule.onNodeWithText("updated 4 min ago").assertIsDisplayed()

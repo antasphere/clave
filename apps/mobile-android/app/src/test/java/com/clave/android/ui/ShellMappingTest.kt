@@ -2,6 +2,7 @@ package com.clave.android.ui
 
 import com.clave.core.auth.AuthPhase
 import com.clave.core.auth.AuthStatus
+import com.clave.core.contract.AgentQuestion
 import com.clave.core.contract.AgentState
 import com.clave.core.contract.ClaudeAccountView
 import com.clave.core.contract.CodexAccountView
@@ -9,6 +10,9 @@ import com.clave.core.contract.LaunchProfilePreferencesView
 import com.clave.core.contract.LaunchProfileView
 import com.clave.core.contract.LauncherFamily
 import com.clave.core.contract.MachinePlatform
+import com.clave.core.contract.PendingRequest
+import com.clave.core.contract.RequestKind
+import com.clave.core.contract.RequestSnapshot
 import com.clave.core.contract.ServerInfoView
 import com.clave.core.contract.Session
 import com.clave.core.contract.SidebarGroupView
@@ -21,11 +25,14 @@ import com.clave.core.contract.UsageWindow
 import com.clave.core.contract.WorkspaceView
 import com.clave.core.devices.Machine
 import com.clave.core.state.MachineShell
+import com.clave.core.state.RequestsState
 import com.clave.core.state.ShellPrefs
 import com.clave.core.state.ShellRead
 import com.clave.core.state.StoreState
+import com.clave.core.state.conversationKey
 import com.clave.ui.screens.AccountStatus
 import com.clave.ui.screens.BarInk
+import com.clave.ui.theme.SessionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -146,6 +153,107 @@ class ShellMappingTest {
         assertEquals("clave", recent.single { it.session.id == "s1" }.workspaceName)
         assertNull(recent.single { it.session.id == "s3" }.workspaceName)
         assertNull(homeState(StoreState(), null, "m", emptySet(), ComposerDraft(), ShellPrefs(), null, null, now).recent)
+    }
+
+    private fun request(id: String, sessionId: String, kind: RequestKind = RequestKind.Permission, description: String = "Run ./gradlew test", createdAt: Long = 1) =
+        PendingRequest(id = id, sessionId = sessionId, kind = kind, description = description, createdAt = createdAt)
+
+    private fun waitingStore(pending: List<PendingRequest>): StoreState {
+        // Twelve sessions; the oldest, s1, is blocked, and s2 has a request pending while it still says idle.
+        val sessions = (1..12).map { n -> session("s$n", "w1", n.toLong()).let { if (n == 1) it.copy(state = AgentState.Blocked) else it } }
+        return store().copy(
+            sessions = mapOf("m" to sessions),
+            requests = mapOf("m" to RequestsState(RequestSnapshot(1, pending), unavailable = false, error = null, loading = false)),
+            fatal = mapOf(conversationKey("m", "s3") to "The agent crashed."),
+        )
+    }
+
+    @Test
+    fun homeListsEverySessionThatNeedsThePersonWithWhatItWaitsFor() {
+        val s = waitingStore(listOf(request("r1", "s2"), request("r2", "s2", createdAt = 2), request("r9", "gone")))
+        val home = homeState(s, shell(), "m", setOf("m"), ComposerDraft(), ShellPrefs(), null, null, now)
+        // s3 was heard of last (the shell's activity), then by creation; none of them is among the eight most recent.
+        assertEquals(listOf("s3", "s2", "s1"), home.needsYou.map { it.session.id })
+        assertEquals("The agent crashed.", home.needsYou[0].line)
+        assertEquals(SessionStatus.Error, home.needsYou[0].status)
+        assertEquals("Run ./gradlew test · and 1 more", home.needsYou[1].line)
+        assertNull(home.needsYou[2].line)
+        assertEquals(SessionStatus.Waiting, home.needsYou[2].status)
+        // The request of a session the list does not hold keeps a line of its own.
+        assertEquals(1, home.pendingRequests)
+        // What is listed above is not listed again below.
+        assertTrue(home.recent!!.none { it.session.id in setOf("s1", "s2", "s3") })
+        assertEquals(8, home.recent!!.size)
+        assertEquals(12L, home.recent!!.first().at)
+    }
+
+    @Test
+    fun beforeTheSessionsAreInEveryPendingRequestIsStillSaid() {
+        val s = waitingStore(listOf(request("r1", "s2"), request("r2", "s5"))).copy(sessions = emptyMap())
+        val home = homeState(s, shell(), "m", setOf("m"), ComposerDraft(), ShellPrefs(), null, null, now)
+        assertTrue(home.needsYou.isEmpty())
+        assertEquals(2, home.pendingRequests)
+    }
+
+    @Test
+    fun aWaitingLineIsTheRequestsOwnWords() {
+        assertNull(waitingLine(emptyList()))
+        assertEquals("Run ./gradlew test", waitingLine(listOf(request("r1", "s"))))
+        val question = PendingRequest(
+            id = "r2", sessionId = "s", kind = RequestKind.Clarification, description = "Claude asks", createdAt = 1,
+            questions = listOf(AgentQuestion(id = "q", question = "Which branch should the fix land on?", header = "Branch", options = emptyList())),
+        )
+        assertEquals("Which branch should the fix land on?", waitingLine(listOf(question)))
+        assertEquals("Asks for a secret: The registry key", waitingLine(listOf(request("r3", "s", RequestKind.Secret, "The registry key"))))
+        assertEquals("Waiting for your answer", waitingLine(listOf(request("r4", "s", description = " "))))
+    }
+
+    @Test
+    fun theSessionRowsCarryTheirLastActivityAndWhatTheyWaitFor() {
+        val s = waitingStore(listOf(request("r1", "s2")))
+        val rows = sessionsState(s, shell(), "m", null, ShellPrefs(), now).sections!!.flatMap { it.rows }
+        assertEquals("Run ./gradlew test", rows.single { it.session.id == "s2" }.waitingFor)
+        assertNull(rows.single { it.session.id == "s1" }.waitingFor)
+        assertEquals(now, rows.single { it.session.id == "s3" }.at)
+        assertEquals(5L, rows.single { it.session.id == "s5" }.at)
+    }
+
+    @Test
+    fun aMachineThatStoppedAnsweringSaysWhenThisPhoneLastHeardIt() {
+        val seen = store().copy(machines = listOf(machine("m", "Studio").copy(lastSeen = 5)))
+        // The phone's own last contact stands before what the address says.
+        assertEquals(9L, homeState(seen, shell(), "m", setOf("m"), ComposerDraft(), ShellPrefs(), null, null, now, lastReachable = 9).lastSeen)
+        assertEquals(5L, homeState(seen, shell(), "m", setOf("m"), ComposerDraft(), ShellPrefs(), null, null, now).lastSeen)
+        assertEquals(9L, sessionsState(seen, shell(), "m", null, lastReachable = 9).lastSeen)
+        assertTrue(homeState(seen, shell(), "m", setOf("m"), ComposerDraft(), ShellPrefs(), null, null, now, refreshing = true).refreshing)
+    }
+
+    @Test
+    fun theComposerTakesTheFocusOnlyOnAPlainColdLaunchWithNothingWaiting() {
+        assertTrue(focusComposerOnLaunch(coldLaunch = true, loaded = true, needsYou = 0, pendingRequests = 0))
+        // A return, a machine switch, a launch from a notification: never.
+        assertFalse(focusComposerOnLaunch(coldLaunch = false, loaded = true, needsYou = 0, pendingRequests = 0))
+        // Not known yet, or something waits: the person came to see that first.
+        assertFalse(focusComposerOnLaunch(coldLaunch = true, loaded = false, needsYou = 0, pendingRequests = 0))
+        assertFalse(focusComposerOnLaunch(coldLaunch = true, loaded = true, needsYou = 1, pendingRequests = 0))
+        assertFalse(focusComposerOnLaunch(coldLaunch = true, loaded = true, needsYou = 0, pendingRequests = 1))
+    }
+
+    @Test
+    fun aStartedTerminalSaysWhatStartedAndWhereItRuns() {
+        assertEquals("Started Claude in a terminal on Studio. It runs there, in Clave on the Mac.", startedNotice("Claude in a terminal", "Studio"))
+        assertEquals("Started Shell on the machine. It runs there, in Clave on the Mac.", startedNotice("Shell", null))
+    }
+
+    @Test
+    fun aColdLaunchLandsOnHomeOnlyWithoutALinkOrANotification() {
+        val routes = listOf(Routes.MACHINES, Routes.home("dev:1"))
+        assertEquals("dev:1", coldLaunchHome(routes, "dev:1", launchUrl = null, notified = false))
+        assertNull(coldLaunchHome(routes, "dev:1", launchUrl = "clave-android://workspaces/dev%3A1", notified = false))
+        assertNull(coldLaunchHome(routes, "dev:1", launchUrl = null, notified = true))
+        // The launch opened a chat over Home, or there is no machine to open on.
+        assertNull(coldLaunchHome(routes + Routes.chat("dev:1", "s1"), "dev:1", launchUrl = null, notified = false))
+        assertNull(coldLaunchHome(listOf(Routes.MACHINES), null, launchUrl = null, notified = false))
     }
 
     @Test

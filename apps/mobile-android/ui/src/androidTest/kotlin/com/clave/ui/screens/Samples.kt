@@ -81,8 +81,8 @@ object Samples {
                 "blue",
                 collapsed = false,
                 rows = listOf(
-                    SessionRow(session("s1", "Fix the parser"), SessionStatus.Working),
-                    SessionRow(session("s2", "Review the release"), SessionStatus.Waiting),
+                    SessionRow(session("s1", "Fix the parser"), SessionStatus.Working, at = now - 20_000),
+                    SessionRow(session("s2", "Review the release"), SessionStatus.Waiting, at = now - 4 * 60_000, waitingFor = "Run ./gradlew test"),
                 ),
             ),
             SessionSectionView("g2", "Release", "green", collapsed = false, rows = listOf(SessionRow(session("s4", "Release 411"), SessionStatus.Finished))),
@@ -101,6 +101,7 @@ object Samples {
         ),
         error = null,
         reachability = Reachability.Reachable,
+        now = now,
     )
 
     val profiles = listOf(
@@ -234,16 +235,21 @@ object Samples {
         currentMachineId = "studio",
         reachability = Reachability.Reachable,
         composer = composer(),
-        pendingRequests = 2,
+        pendingRequests = 1,
+        needsYou = listOf(
+            NeedsYouRow(session("s2", "Review the release"), SessionStatus.Waiting, line = "Run ./gradlew test", workspaceName = "clave", at = now - 4 * 60_000),
+            NeedsYouRow(session("s5", "Migrate the store"), SessionStatus.Error, line = "The agent stopped: the store is locked.", workspaceName = "clave", at = now - 3 * 3_600_000),
+        ),
         limits = listOf(
             LimitChip("claude", "Work", usedPercentage = 42.0, resetsAt = now + 2 * 3_600_000 + 600_000, exhausted = false),
             LimitChip("claude", "Personal", usedPercentage = 97.0, resetsAt = now + 720_000, exhausted = true),
             LimitChip("codex", "ChatGPT", usedPercentage = null, resetsAt = null, exhausted = false, note = "No usage read yet"),
         ),
         recent = listOf(
-            RecentRow(session("s1", "Fix the parser"), SessionStatus.Working, "clave", "Parser"),
-            RecentRow(session("s2", "Review the release"), SessionStatus.Waiting, "clave", null),
-            RecentRow(session("s3", "Notes"), SessionStatus.Idle, "notes", null),
+            RecentRow(session("s1", "Fix the parser"), SessionStatus.Working, "clave", "Parser", at = now - 20_000),
+            RecentRow(session("s4", "Release 411"), SessionStatus.Finished, "clave", "Release", at = now - 50 * 60_000),
+            RecentRow(session("s3", "Notes"), SessionStatus.Idle, "notes", null, at = now - 26 * 3_600_000),
+            RecentRow(session("s6", "Dev server", Transport.Pty), SessionStatus.Idle, "clave", null, at = now - 2 * 86_400_000L),
         ),
         now = now,
     )

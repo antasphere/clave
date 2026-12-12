@@ -125,6 +125,9 @@ class FakeMachineServer(
         heldStatus = null
     }
 
+    /** Nothing waits for the person from now on: the stand-in's one request is settled, as if answered elsewhere. */
+    fun settleRequest() = synchronized(lock) { resolved = true }
+
     /** How many push sockets are subscribed to the echo session right now. */
     val subscribers: Int get() = subscribed.size
 

@@ -27,21 +27,26 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.clave.core.contract.Session
 import com.clave.core.contract.Transport
 import com.clave.ui.chat.ProviderMark
+import com.clave.ui.components.Badge
 import com.clave.ui.components.ClaveIconButton
 import com.clave.ui.components.EmptyState
 import com.clave.ui.components.ListRow
 import com.clave.ui.components.Notice
+import com.clave.ui.components.NoticeAction
 import com.clave.ui.components.NoticeKind
 import com.clave.ui.components.PaneHeader
+import com.clave.ui.components.Rule
 import com.clave.ui.components.ScreenScaffold
 import com.clave.ui.components.SectionLabel
 import com.clave.ui.components.StatusDot
@@ -72,15 +77,40 @@ data class LimitChip(
     val note: String? = null,
 )
 
-/** A recent session, where it is: its workspace and the desktop group holding it. */
+/** A recent session, where it is: its workspace and the desktop group holding it; [at] is its last activity. */
 @Immutable
-data class RecentRow(val session: Session, val status: SessionStatus, val workspaceName: String?, val groupName: String?)
+data class RecentRow(
+    val session: Session,
+    val status: SessionStatus,
+    val workspaceName: String?,
+    val groupName: String?,
+    val at: Long? = null,
+)
 
 /**
- * The landing screen of a paired phone: the machine and whether it answers, the quick
- * composer, the requests waiting, the limits of the machine's accounts, and the sessions
- * most recently active. [limits] is null while the first read is out; [limitsNote] replaces the
- * strip when the Mac does not offer the limits yet. [recent] is null until the sessions are in.
+ * A session the person is needed in: it waits for an answer or stopped on an error. [line]
+ * is what it waits for in one line (the pending request's own words, the error's) when the
+ * phone knows; [at] is its last activity.
+ */
+@Immutable
+data class NeedsYouRow(
+    val session: Session,
+    val status: SessionStatus,
+    val line: String? = null,
+    val workspaceName: String? = null,
+    val at: Long? = null,
+)
+
+/**
+ * The landing screen of a paired phone, in the order a person reads it: what needs them
+ * ([needsYou], every such session of the machine, not only the recent ones), the limits of
+ * the machine's accounts, the sessions most recently active, and the quick composer docked
+ * at the bottom, under the thumb. [pendingRequests] counts the requests no session under
+ * "Needs you" accounts for: they keep a line of their own, so nothing pending goes unsaid.
+ * [limits] is null while the first read is out; [limitsNote] replaces the strip when the Mac
+ * does not offer the limits yet. [recent] is null until the sessions are in. [refreshing]
+ * says a pull's reads are still out; [lastSeen] is when the phone last heard a machine that
+ * does not answer now.
  */
 @Immutable
 data class HomeScreenState(
@@ -95,18 +125,37 @@ data class HomeScreenState(
     val recent: List<RecentRow>?,
     val recentError: String? = null,
     val now: Long,
-    /** Focus the composer as the screen opens: the first visit of a launch, not a return. */
+    /** Focus the composer as the screen opens: a cold launch that lands here with nothing waiting, never a return. */
     val autoFocus: Boolean = false,
+    val needsYou: List<NeedsYouRow> = emptyList(),
+    val refreshing: Boolean = false,
+    val lastSeen: Long? = null,
 )
 
 /** "3 requests waiting", "1 request waiting". */
 internal fun requestsWaiting(n: Int): String = if (n == 1) "1 request waiting" else "$n requests waiting"
 
-/** Where a recent session is, under its title: "clave · Auth", "clave", "claude". */
-internal fun recentSubtitle(row: RecentRow): String {
+/** The line of the requests no listed session accounts for: "2 more requests waiting" under a list, else [requestsWaiting]. */
+internal fun otherRequestsWaiting(n: Int, listed: Boolean): String = when {
+    !listed -> requestsWaiting(n)
+    n == 1 -> "1 more request waiting"
+    else -> "$n more requests waiting"
+}
+
+/**
+ * Where a recent session is and when it was last active, under its title: "clave · Auth ·
+ * 5 min ago", "claude · just now". A terminal says first that it stays on the Mac.
+ */
+internal fun recentSubtitle(row: RecentRow, now: Long): String {
     val s = row.session
     val place = listOfNotNull(row.workspaceName, row.groupName).joinToString(" · ").ifEmpty { s.provider }
-    return if (s.transport == Transport.Events) place else "Terminal · $place"
+    return listOfNotNull(MAC_ONLY.takeIf { s.transport != Transport.Events }, place, timeAgo(row.at, now)).joinToString(" · ")
+}
+
+/** What a session under "Needs you" says under its title: what it waits for, else its state in words. */
+internal fun needsYouLine(row: NeedsYouRow): String = row.line?.takeIf { it.isNotBlank() } ?: when (row.status) {
+    SessionStatus.Error -> "Stopped on an error"
+    else -> SessionStatus.Waiting.label
 }
 
 /** The words of one limit chip: "58% left · resets in 2 h 10", or "Exhausted · resets in 12 min". */
@@ -116,6 +165,10 @@ internal fun limitLine(chip: LimitChip, now: Long): String {
     return listOfNotNull(head, resetsIn(chip.resetsAt, now)).joinToString(" · ")
 }
 
+/**
+ * Home. [onRetry] connects again to a machine that does not answer; [onMacOnly] is the tap on
+ * a terminal session's row, which the phone cannot open.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -133,6 +186,8 @@ fun HomeScreen(
     onSwitchMachine: (String) -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    onRetry: () -> Unit = onRefresh,
+    onMacOnly: (Session) -> Unit = {},
 ) {
     val c = Clave.colors
     val t = c.theme
@@ -151,8 +206,20 @@ fun HomeScreen(
                 },
             )
         },
+        bottom = {
+            QuickComposer(
+                state = state.composer,
+                onTextChange = onTextChange,
+                onSend = onSend,
+                onPickWorkspace = onPickWorkspace,
+                onPickProfile = onPickProfile,
+                onMoreOptions = onMoreOptions,
+                modifier = Modifier.padding(horizontal = Metrics.gutter).padding(top = Metrics.space(1), bottom = Metrics.space(2)),
+                autoFocus = state.autoFocus,
+            )
+        },
     ) { padding ->
-        PullToRefreshBox(isRefreshing = false, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+        PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
             Column(
                 Modifier
                     .fillMaxSize()
@@ -161,41 +228,33 @@ fun HomeScreen(
                     .padding(vertical = Metrics.space(3)),
                 verticalArrangement = Arrangement.spacedBy(Metrics.space(2)),
             ) {
-                QuickComposer(
-                    state = state.composer,
-                    onTextChange = onTextChange,
-                    onSend = onSend,
-                    onPickWorkspace = onPickWorkspace,
-                    onPickProfile = onPickProfile,
-                    onMoreOptions = onMoreOptions,
-                    modifier = Modifier.padding(horizontal = Metrics.gutter),
-                    autoFocus = state.autoFocus,
-                )
-                if (state.pendingRequests > 0) {
-                    RequestsBanner(state.pendingRequests, onRequests, Modifier.padding(horizontal = Metrics.gutter))
-                }
+                MachineNotice(state.reachability, state.machineName, state.lastSeen, state.now, onRetry)
+                NeedsYouSection(state, onOpenSession, onMacOnly, onRequests)
                 LimitsStrip(state, onLimits)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel("Recent", Modifier.weight(1f))
-                    BasicText(
-                        "All sessions",
-                        modifier = Modifier
-                            .clickable(role = Role.Button, onClick = onAllSessions)
-                            .padding(horizontal = Metrics.gutter, vertical = Metrics.space(2)),
-                        style = ClaveTypography.type(Metrics.textXs).copy(color = t.accent),
-                    )
+                    SectionLink("All sessions", onAllSessions)
                 }
                 val recent = state.recent
+                // A machine that does not answer has said so above, with Retry: its lists' own errors would only repeat it.
+                val answering = state.reachability == Reachability.Reachable || state.reachability == Reachability.Connecting
                 when {
-                    state.recentError != null && recent.isNullOrEmpty() -> Notice(
-                        state.recentError,
-                        kind = NoticeKind.Destructive,
-                        modifier = Modifier.padding(horizontal = Metrics.gutter),
-                    )
-                    recent == null -> Loading()
-                    recent.isEmpty() -> EmptyState(ClaveIcon.ChatBubbleLeftRight, "No session yet", text = "Type above to start one.")
+                    state.recentError != null && recent.isNullOrEmpty() -> if (answering) {
+                        Notice(
+                            state.recentError,
+                            kind = NoticeKind.Destructive,
+                            action = NoticeAction("Retry", onRefresh),
+                            modifier = Modifier.padding(horizontal = Metrics.gutter),
+                        )
+                    }
+                    recent == null -> if (answering) Loading()
+                    recent.isEmpty() -> if (state.needsYou.isEmpty()) {
+                        EmptyState(ClaveIcon.ChatBubbleLeftRight, "No session yet", text = "Type below to start one.")
+                    } else {
+                        Caption("Every session of ${state.machineName ?: "this machine"} is listed above.")
+                    }
                     else -> Column {
-                        recent.forEach { row -> RecentSessionRow(row, onOpenSession) }
+                        recent.forEach { row -> RecentSessionRow(row, state.now, onOpenSession, onMacOnly) }
                     }
                 }
             }
@@ -219,8 +278,102 @@ fun HomeScreen(
     }
 }
 
+/** A section's way to its own page, at the end of its label's row. */
 @Composable
-private fun RequestsBanner(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun SectionLink(label: String, onClick: () -> Unit) {
+    BasicText(
+        label,
+        modifier = Modifier
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = Metrics.gutter, vertical = Metrics.space(2)),
+        style = ClaveTypography.type(Metrics.textXs).copy(color = Clave.colors.theme.accent),
+    )
+}
+
+/** A quiet line of a section, in the gutter. */
+@Composable
+private fun Caption(text: String) {
+    BasicText(
+        text,
+        modifier = Modifier.padding(horizontal = Metrics.gutter),
+        style = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight).copy(color = Clave.colors.theme.textTertiary),
+    )
+}
+
+/**
+ * "Needs you": the sessions that wait for the person or stopped on an error, in one framed
+ * list, each a tap from its chat; then the requests no listed session accounts for, as a
+ * line of their own that opens the Requests page. Nothing is drawn when nothing waits.
+ */
+@Composable
+private fun NeedsYouSection(
+    state: HomeScreenState,
+    onOpen: (Session) -> Unit,
+    onMacOnly: (Session) -> Unit,
+    onRequests: () -> Unit,
+) {
+    val t = Clave.colors.theme
+    val rows = state.needsYou
+    if (rows.isEmpty() && state.pendingRequests <= 0) return
+    Column(verticalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
+        if (rows.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SectionLabel("Needs you")
+                Badge("${rows.size}")
+            }
+            val shape = RoundedCornerShape(Metrics.radiusXl)
+            Column(
+                Modifier
+                    .padding(horizontal = Metrics.gutter)
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(t.surface50)
+                    .border(Metrics.hairline, t.border, shape),
+            ) {
+                rows.forEachIndexed { index, row ->
+                    if (index > 0) Rule()
+                    NeedsYouSessionRow(row, state.now, onOpen, onMacOnly)
+                }
+            }
+        }
+        if (state.pendingRequests > 0) {
+            RequestsBanner(
+                otherRequestsWaiting(state.pendingRequests, listed = rows.isNotEmpty()),
+                onRequests,
+                Modifier.padding(horizontal = Metrics.gutter),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NeedsYouSessionRow(row: NeedsYouRow, now: Long, onOpen: (Session) -> Unit, onMacOnly: (Session) -> Unit) {
+    val c = Clave.colors
+    val s = row.session
+    val chat = s.transport == Transport.Events
+    val line = needsYouLine(row)
+    ListRow(
+        title = sessionTitle(s),
+        subtitle = if (chat) line else "$MAC_ONLY · $line",
+        // The gutter is the frame's own inset here.
+        modifier = Modifier.semantics { stateDescription = row.status.label },
+        leading = {
+            Box(Modifier.size(Metrics.controlIcon), contentAlignment = Alignment.Center) {
+                StatusDot(row.status.color(c.shared))
+            }
+        },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
+                timeAgo(row.at, now)?.let { StatusWord(it) }
+                if (chat) Icon(ClaveIcon.ChevronRight, contentDescription = null, tint = c.theme.textTertiary)
+            }
+        },
+        onClick = { if (chat) onOpen(s) else onMacOnly(s) },
+    )
+}
+
+@Composable
+private fun RequestsBanner(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = Clave.colors
     val t = c.theme
     Row(
@@ -235,7 +388,7 @@ private fun RequestsBanner(count: Int, onClick: () -> Unit, modifier: Modifier =
     ) {
         Icon(ClaveIcon.Bell, contentDescription = null, tint = c.shared.statusWaiting, size = Metrics.chatGlyph)
         BasicText(
-            requestsWaiting(count),
+            text,
             modifier = Modifier.weight(1f),
             style = ClaveTypography.type(Metrics.textControl, FontWeight.Medium).copy(color = t.textPrimary),
         )
@@ -245,26 +398,15 @@ private fun RequestsBanner(count: Int, onClick: () -> Unit, modifier: Modifier =
 
 @Composable
 private fun LimitsStrip(state: HomeScreenState, onLimits: () -> Unit) {
-    val t = Clave.colors.theme
     val note = state.limitsNote
     val limits = state.limits
     if (note == null && limits.isNullOrEmpty()) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         SectionLabel("Limits", Modifier.weight(1f))
-        BasicText(
-            "Accounts",
-            modifier = Modifier
-                .clickable(role = Role.Button, onClick = onLimits)
-                .padding(horizontal = Metrics.gutter, vertical = Metrics.space(2)),
-            style = ClaveTypography.type(Metrics.textXs).copy(color = t.accent),
-        )
+        SectionLink("Accounts", onLimits)
     }
     if (note != null) {
-        BasicText(
-            note,
-            modifier = Modifier.padding(horizontal = Metrics.gutter),
-            style = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight).copy(color = t.textTertiary),
-        )
+        Caption(note)
         return
     }
     Row(
@@ -278,6 +420,12 @@ private fun LimitsStrip(state: HomeScreenState, onLimits: () -> Unit) {
     }
 }
 
+/**
+ * One account's tightest cap. An account that is out says so in the primary ink, readable in
+ * every theme, with the red on its border and on the triangle beside the words: red words at
+ * this size fall under 4:1 on the light grounds. The line takes two lines when it must, so a
+ * large font never cuts the reset time.
+ */
 @Composable
 private fun LimitCard(chip: LimitChip, now: Long, onClick: () -> Unit) {
     val c = Clave.colors
@@ -299,39 +447,45 @@ private fun LimitCard(chip: LimitChip, now: Long, onClick: () -> Unit) {
             ProviderMark(chip.provider, size = Metrics.controlSmIcon)
             BasicText(
                 chip.label,
+                modifier = Modifier.weight(1f, fill = false),
                 style = ClaveTypography.type(Metrics.textXs, FontWeight.Medium).copy(color = t.textPrimary),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (chip.exhausted) {
+                Icon(ClaveIcon.ExclamationTriangle, contentDescription = null, tint = c.shared.destructive, size = Metrics.controlSmIcon)
+            }
         }
         BasicText(
             line,
-            style = ClaveTypography.type(Metrics.textXs).copy(color = if (chip.exhausted) c.shared.destructive else t.textSecondary),
-            maxLines = 1,
+            style = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight)
+                .copy(color = if (chip.exhausted) t.textPrimary else t.textSecondary),
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
+/**
+ * A recent session: the provider's mark, its title, where it is and when it was last active,
+ * then its state. A terminal is listed for what it is, dimmed, and says it stays on the Mac.
+ */
 @Composable
-private fun RecentSessionRow(row: RecentRow, onOpen: (Session) -> Unit) {
+private fun RecentSessionRow(row: RecentRow, now: Long, onOpen: (Session) -> Unit, onMacOnly: (Session) -> Unit) {
     val c = Clave.colors
     val s = row.session
     val chat = s.transport == Transport.Events
     ListRow(
         title = sessionTitle(s),
-        subtitle = recentSubtitle(row),
-        leading = {
-            Box(Modifier.size(Metrics.controlIcon), contentAlignment = Alignment.Center) {
-                StatusDot(row.status.color(c.shared), pulsing = row.status.pulses)
-            }
-        },
+        subtitle = recentSubtitle(row, now),
+        modifier = if (chat) Modifier else Modifier.alpha(Metrics.dimmedAlpha),
+        leading = { ProviderMark(s.provider, size = Metrics.controlIcon) },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
-                StatusWord(row.status)
+                SessionStateWord(row.status)
                 if (chat) Icon(ClaveIcon.ChevronRight, contentDescription = null, tint = c.theme.textTertiary)
             }
         },
-        onClick = if (chat) ({ onOpen(s) }) else null,
+        onClick = { if (chat) onOpen(s) else onMacOnly(s) },
     )
 }

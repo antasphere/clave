@@ -4,6 +4,8 @@ import com.clave.core.auth.AuthStatus
 import com.clave.core.chat.WorkspaceRoot
 import com.clave.core.chat.phoneSessionState
 import com.clave.core.contract.LaunchProfileView
+import com.clave.core.contract.PendingRequest
+import com.clave.core.contract.RequestKind
 import com.clave.core.contract.Session
 import com.clave.core.contract.UsageRead
 import com.clave.core.contract.UsageSeverity
@@ -19,6 +21,8 @@ import com.clave.core.state.conversationKey
 import com.clave.core.state.defaultChatProfile
 import com.clave.core.state.defaultWorkspace
 import com.clave.core.state.groupNameOf
+import com.clave.core.state.lastActiveOf
+import com.clave.core.state.needsYou
 import com.clave.core.state.recentSessions
 import com.clave.core.state.sessionSections
 import com.clave.core.state.valueOrNull
@@ -30,6 +34,7 @@ import com.clave.ui.screens.BarInk
 import com.clave.ui.screens.HomeScreenState
 import com.clave.ui.screens.LimitChip
 import com.clave.ui.screens.MachineChoice
+import com.clave.ui.screens.NeedsYouRow
 import com.clave.ui.screens.ProfileChoice
 import com.clave.ui.screens.ProviderAccounts
 import com.clave.ui.screens.QuickComposerState
@@ -41,6 +46,7 @@ import com.clave.ui.screens.SettingsScreenState
 import com.clave.ui.screens.UsageBar
 import com.clave.ui.screens.WorkspaceChoice
 import com.clave.ui.screens.toStatus
+import com.clave.ui.theme.SessionStatus
 
 /*
  * From the store, the shell's reads and the phone's preferences to the shell's screens (Home,
@@ -110,6 +116,46 @@ private fun workspaceNameOf(store: StoreState, machineId: String, s: Session): S
     return store.workspaces[machineId]?.firstOrNull { it.id == stamp }?.name
 }
 
+/**
+ * What a session waits for, in one line, from the requests pending for it (oldest first):
+ * a permission's own description ("Run ./gradlew test"), a question's own words, what a
+ * secret is for; then how many more wait behind it. Null without a request.
+ */
+fun waitingLine(requests: List<PendingRequest>): String? {
+    val first = requests.firstOrNull() ?: return null
+    val words = when (first.kind) {
+        RequestKind.Permission -> first.description
+        RequestKind.Clarification -> first.questions?.firstOrNull()?.question?.takeIf { it.isNotBlank() } ?: first.description
+        RequestKind.Secret -> "Asks for a secret: ${first.description}"
+    }.trim().ifEmpty { "Waiting for your answer" }
+    val more = requests.size - 1
+    return if (more > 0) "$words · and $more more" else words
+}
+
+/** Whether a session's own state says the person is needed: it waits, or it stopped on an error. */
+private fun needsPerson(status: SessionStatus): Boolean = status == SessionStatus.Waiting || status == SessionStatus.Error
+
+/**
+ * Whether Home's composer takes the focus, the keyboard up, as the screen opens: only on a
+ * cold launch that landed on this Home ([coldLaunch]: no link, no notification, no restored
+ * stack), once its lists are in ([loaded]) and say nothing waits for the person. A return
+ * from another screen, a machine switch and a launch from a notification never do.
+ */
+fun focusComposerOnLaunch(coldLaunch: Boolean, loaded: Boolean, needsYou: Int, pendingRequests: Int): Boolean =
+    coldLaunch && loaded && needsYou == 0 && pendingRequests == 0
+
+/**
+ * The machine whose Home a plain cold launch landed on, or null: the launch's [routes] end on
+ * the Home of the [lastMachine] the phone remembered, and neither a link ([launchUrl]) nor a
+ * notification waiting to be opened ([notified]) brought the person here.
+ */
+fun coldLaunchHome(routes: List<String>, lastMachine: String?, launchUrl: String?, notified: Boolean): String? =
+    lastMachine?.takeIf { launchUrl == null && !notified && routes.lastOrNull() == Routes.home(it) }
+
+/** What the phone says once a terminal profile has started: nothing opens here, so it names what started and where it runs. */
+fun startedNotice(profileName: String, machineName: String?): String =
+    "Started $profileName on ${machineName ?: "the machine"}. It runs there, in Clave on the Mac."
+
 /** The Home strip: each account with a credential, its tightest shared cap; none while the reads are out. */
 private fun limitChips(shell: MachineShell): List<LimitChip>? {
     val claude = shell.claudeAccounts.valueOrNull()
@@ -142,9 +188,12 @@ private fun limitsUnsupported(shell: MachineShell): Boolean =
     shell.claudeAccounts is ShellRead.Unsupported && shell.codexAccounts is ShellRead.Unsupported
 
 /**
- * Home: the machine and the paired ones it can switch to, the quick composer, the requests
- * waiting, the limits strip (hidden behind a line on an older Mac), and the recent sessions
- * across workspaces.
+ * Home: the machine and the paired ones it can switch to, the sessions the person is needed
+ * in (all of them, with what each waits for), the requests none of them accounts for, the
+ * limits strip (hidden behind a line on an older Mac), the sessions most recently active
+ * among the others, and the quick composer. [refreshing] says a pull's reads are out;
+ * [lastReachable] is when this phone last had the machine on the line, which stands before
+ * what its address says of it.
  */
 fun homeState(
     store: StoreState,
@@ -157,35 +206,61 @@ fun homeState(
     refusal: String?,
     now: Long,
     autoFocus: Boolean = false,
+    refreshing: Boolean = false,
+    lastReachable: Long? = null,
 ): HomeScreenState {
     val s = shell ?: MachineShell()
     val unsupported = limitsUnsupported(s)
     val sessions = store.sessions[machineId]
+    val machine = store.machines.firstOrNull { it.id == machineId }
+    val pending = pendingOf(store, machineId)
+    val needs = sessions?.let { list -> needsYou(list, pending, s.activity) { needsPerson(statusOf(store, machineId, it)) } }
+    val needing = needs?.sessions.orEmpty().mapTo(HashSet()) { it.session.id }
     return HomeScreenState(
-        machineName = store.machines.firstOrNull { it.id == machineId }?.name,
+        machineName = machine?.name,
         machines = store.machines.filter { it.id in paired || it.id == machineId }.map { MachineChoice(it.id, it.name) },
         currentMachineId = machineId,
         reachability = reachabilityOf(store, machineId),
         composer = composerState(store, machineId, draft, prefs, starting, refusal),
-        pendingRequests = pendingOf(store, machineId).size,
+        // Before the sessions are in, every pending request is still unaccounted for.
+        pendingRequests = needs?.unlisted?.size ?: pending.size,
         limits = if (unsupported) null else limitChips(s),
         limitsNote = if (unsupported) UPDATE_FOR_LIMITS else null,
         recent = sessions?.let { list ->
             val overview = s.overview.valueOrNull()
-            recentSessions(list, s.activity).map { session ->
-                RecentRow(session, statusOf(store, machineId, session), workspaceNameOf(store, machineId, session), groupNameOf(overview, session.id))
+            // A session listed under "Needs you" is not listed a second time.
+            recentSessions(list.filter { it.id !in needing }, s.activity).map { session ->
+                RecentRow(
+                    session,
+                    statusOf(store, machineId, session),
+                    workspaceNameOf(store, machineId, session),
+                    groupNameOf(overview, session.id),
+                    lastActiveOf(session, s.activity),
+                )
             }
         },
         recentError = store.sessionsError[machineId],
         now = now,
         autoFocus = autoFocus,
+        needsYou = needs?.sessions.orEmpty().map { n ->
+            NeedsYouRow(
+                session = n.session,
+                status = statusOf(store, machineId, n.session),
+                line = waitingLine(n.requests) ?: store.fatal[conversationKey(machineId, n.session.id)],
+                workspaceName = workspaceNameOf(store, machineId, n.session),
+                at = n.lastActive,
+            )
+        },
+        refreshing = refreshing,
+        lastSeen = lastReachable ?: machine?.lastSeen,
     )
 }
 
 /**
  * The session list of one workspace or of all ([workspaceId] null), sectioned by the
  * desktop's groups (core/state `sessionSections`), each fold the phone's own choice when it
- * made one, else the desktop's.
+ * made one, else the desktop's. Each row carries its last activity and, when requests are
+ * pending for it, what it waits for.
  */
 fun sessionsState(
     store: StoreState,
@@ -193,9 +268,15 @@ fun sessionsState(
     machineId: String,
     workspaceId: String?,
     prefs: ShellPrefs = ShellPrefs(),
+    now: Long = 0,
+    refreshing: Boolean = false,
+    lastReachable: Long? = null,
 ): SessionsScreenState {
     val workspaces = store.workspaces[machineId].orEmpty()
     val overviewRead = shell?.overview ?: ShellRead.Loading
+    val activity = shell?.activity.orEmpty()
+    val asked = pendingOf(store, machineId).groupBy { it.sessionId }
+    val machine = store.machines.firstOrNull { it.id == machineId }
     val sections = store.sessions[machineId]?.let { sessions ->
         sessionSections(
             overviewRead.valueOrNull(),
@@ -209,12 +290,20 @@ fun sessionsState(
                 name = section.name,
                 color = section.color,
                 collapsed = section.groupId?.let { prefs.folds[it] } ?: section.collapsedOnDesktop,
-                rows = section.sessions.map { s -> SessionRow(s, statusOf(store, machineId, s), workspaceNameOf(store, machineId, s)) },
+                rows = section.sessions.map { s ->
+                    SessionRow(
+                        session = s,
+                        status = statusOf(store, machineId, s),
+                        workspaceName = workspaceNameOf(store, machineId, s),
+                        at = lastActiveOf(s, activity),
+                        waitingFor = waitingLine(asked[s.id].orEmpty().sortedBy { it.createdAt }),
+                    )
+                },
             )
         }
     }
     return SessionsScreenState(
-        machineName = store.machines.firstOrNull { it.id == machineId }?.name,
+        machineName = machine?.name,
         workspaces = workspaces.map { WorkspaceChoice(it.id, it.name) },
         workspaceId = workspaceId?.takeIf { id -> workspaces.isEmpty() || workspaces.any { it.id == id } },
         sections = sections,
@@ -225,6 +314,9 @@ fun sessionsState(
             is ShellRead.Failed -> "The groups could not be read: ${overviewRead.message}"
             else -> null
         },
+        now = now,
+        refreshing = refreshing,
+        lastSeen = lastReachable ?: machine?.lastSeen,
     )
 }
 

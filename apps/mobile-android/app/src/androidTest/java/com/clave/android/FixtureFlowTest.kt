@@ -201,8 +201,11 @@ class FixtureFlowTest {
         //    the fixture's machine listed through it.
         rule.waitUntil(STEP_MS) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         if (!shown(fixture.relay)) {
-            rule.onNodeWithContentDescription("Machine address").performScrollTo().performTextReplacement(fixture.relay)
-            rule.onNodeWithText("Add address").performScrollTo().performClick()
+            // The address is added from the sheet "Add an address" opens.
+            rule.onNodeWithText("Add an address").performScrollTo().performClick()
+            waitForText("Add address")
+            rule.onNodeWithContentDescription("Machine address").performTextReplacement(fixture.relay)
+            rule.onNodeWithText("Add address").performClick()
         }
         waitForText(fixture.machine, timeoutMs = CROSSING_MS)
 
@@ -285,15 +288,15 @@ class FixtureFlowTest {
     }
 
     /**
-     * The pairing screen until "Paired with", the notification permission allowed when it is
-     * asked, then "Continue"; a machine already paired opens on its Home instead.
+     * The pairing screen until the machine's Home: the notification permission allowed when it
+     * is asked, and nothing else to press, since an approved pairing goes on by itself; a
+     * machine already paired opens on its Home at once.
      */
     private fun pairUnlessPaired() {
         val start = System.currentTimeMillis()
         while (System.currentTimeMillis() - start < CROSSING_MS) {
             if (pressForeign(PERMISSION_BUTTONS)) continue
             if (appInFront()) {
-                if (shown("Paired with ", substring = true)) break
                 if (shown("All sessions") && !shown("Pair with ", substring = true)) return
                 if (shown("refused this phone", substring = true) || shown("The request expired", substring = true)) {
                     throw AssertionError("the pairing with ${fixture.machine} ended unapproved (is the runner on --approve?)")
@@ -301,13 +304,7 @@ class FixtureFlowTest {
             }
             Thread.sleep(500)
         }
-        waitForText("Paired with ", substring = true, timeoutMs = 1_000)
-        // The permission is asked as the pairing lands: give it a moment, then open.
-        val settle = System.currentTimeMillis()
-        while (System.currentTimeMillis() - settle < 3_000) {
-            if (!pressForeign(PERMISSION_BUTTONS)) Thread.sleep(300)
-        }
-        rule.onNodeWithText("Continue").performClick()
+        throw AssertionError("the pairing with ${fixture.machine} did not open its Home")
     }
 
     /** Runs [body]; a failure is rethrown with what UiAutomator reads on screen. */

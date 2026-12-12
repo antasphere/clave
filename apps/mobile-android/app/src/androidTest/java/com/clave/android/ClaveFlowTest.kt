@@ -130,16 +130,17 @@ class ClaveFlowTest {
         assertTrue("adding the machine tries the token on GET /launch-profiles; the stand-in saw ${server.requests}", tried.isNotEmpty())
         assertEquals("Bearer $TOKEN", tried.first().authorization)
 
-        // 3. The machine's Home: the request waiting, the echo chat among the recent, in its desktop group.
+        // 3. The machine's Home: the echo chat under "Needs you" with what it waits for, and the limits.
         rule.onNodeWithText(machineName).performClick()
-        waitForText("1 request waiting")
-        waitForText("Scratch · Tests")
+        waitForText("Needs you")
+        waitForText("Echo chat")
+        waitForText("Run ./gradlew test")
         waitForText("Work")
 
-        // 4. All sessions, grouped as on the desktop: the echo chat under Tests, by provider, workspace and folder, idle.
+        // 4. All sessions, grouped as on the desktop: the echo chat under Tests, with what it waits for, its provider and its workspace, idle.
         rule.onNodeWithText("All sessions").performClick()
         waitForDescription("Tests, 1")
-        waitForText("echo · Scratch · scratch")
+        waitForText("Run ./gradlew test\necho · Scratch", substring = true)
         waitForText("Idle")
         rule.onNodeWithText("Echo chat").performClick()
 
@@ -193,7 +194,7 @@ class ClaveFlowTest {
         tapBack()
         waitForText("Echo chat")
         tapBack()
-        waitForText("echo · Scratch · scratch")
+        waitForText("echo · Scratch", substring = true)
         tapBack()
         rule.waitUntil(WAIT_MS) { rule.onAllNodesWithContentDescription("Back").fetchSemanticsNodes().isEmpty() }
         waitForText("All sessions")
@@ -203,6 +204,9 @@ class ClaveFlowTest {
         waitForText("Sign in with Antasphere")
         rule.onNodeWithContentDescription("More about $machineName").performScrollTo().performClick()
         waitForText("Forget this machine")
+        rule.onNodeWithText("Forget this machine").performClick()
+        // Forgetting asks first; the sheet's own button is the answer.
+        waitForText("Forget $machineName?")
         rule.onNodeWithText("Forget this machine").performClick()
         rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText(machineName).fetchSemanticsNodes().isEmpty() }
 
@@ -266,6 +270,9 @@ class ClaveFlowTest {
         rule.onNodeWithContentDescription("More about $machineName").performScrollTo().performClick()
         waitForText("Forget this machine")
         rule.onNodeWithText("Forget this machine").performClick()
+        // Forgetting asks first; the sheet's own button is the answer.
+        waitForText("Forget $machineName?")
+        rule.onNodeWithText("Forget this machine").performClick()
         rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText(machineName).fetchSemanticsNodes().isEmpty() }
         assertTrue("the stand-in saw no request it does not serve: ${server.unknownPaths}", server.unknownPaths.isEmpty())
     }
@@ -292,6 +299,9 @@ class ClaveFlowTest {
         waitForText("Sign in with Antasphere")
         rule.onNodeWithContentDescription("More about $machineName").performScrollTo().performClick()
         waitForText("Forget this machine")
+        rule.onNodeWithText("Forget this machine").performClick()
+        // Forgetting asks first; the sheet's own button is the answer.
+        waitForText("Forget $machineName?")
         rule.onNodeWithText("Forget this machine").performClick()
         rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText(machineName).fetchSemanticsNodes().isEmpty() }
     }
@@ -321,7 +331,7 @@ class ClaveFlowTest {
         rule.onAllNodesWithContentDescription("Workspace: Scratch").assertCountEquals(0)
 
         tapBack()
-        waitForText("echo · Scratch · scratch")
+        waitForText("echo · Scratch", substring = true)
         tapBack()
         waitForDescription("Workspace: Scratch")
         forgetFromHome()

@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +52,7 @@ import com.clave.core.chat.PickedKind
 import com.clave.core.chat.emptyConversation
 import com.clave.core.chat.transcriptOf
 import com.clave.core.notifications.DeepLink
+import com.clave.core.notifications.PENDING_NOTIFICATION_KEY
 import com.clave.core.notifications.parseDeepLink
 import com.clave.core.state.LAST_MACHINE_KEY
 import com.clave.core.state.conversationKey
@@ -67,6 +70,7 @@ import com.clave.ui.screens.isChatProfile
 import com.clave.ui.theme.Clave
 import com.clave.ui.theme.ClaveTheme
 import com.clave.ui.theme.Metrics
+import com.clave.ui.theme.shadow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -129,14 +133,19 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
         // change, a restore after the process died) finds the back stack the nav controller
         // saved, and laying them again would put Home over the open chat.
         var launched by rememberSaveable { mutableStateOf(false) }
+        // The machine whose Home a plain cold launch landed on, until that Home has settled its focus.
+        var launchHome by remember { mutableStateOf<String?>(null) }
         // Nothing moves while the launch lays its stack: the screens slide once it is on screen.
         val motion = remember { Motion(animate = { started }) }
 
         LaunchedEffect(Unit) {
             val first = withTimeoutOrNull(RESTORE_WAIT_MS) { services.restoredOwner() } ?: services.owner.value
             if (first != null && !launched) {
-                val initial = first.inbox.initialState(first.kv.get(LAST_MACHINE_KEY), launchUrl)
-                for (route in routesFor(initial).drop(1)) {
+                val last = first.kv.get(LAST_MACHINE_KEY)
+                val notified = first.kv.get(PENDING_NOTIFICATION_KEY) != null
+                val routes = routesFor(first.inbox.initialState(last, launchUrl))
+                launchHome = coldLaunchHome(routes, last, launchUrl, notified)
+                for (route in routes.drop(1)) {
                     // A machine's Home is the root of its stack: back from it leaves the app, not to Machines.
                     nav.navigate(route) { if (route.startsWith("home/")) popUpTo(Routes.MACHINES) { inclusive = true } }
                 }
@@ -191,7 +200,10 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
                     Routes.HOME,
                     arguments = listOf(machineArg),
                     deepLinks = listOf(navDeepLink { uriPattern = Routes.LINK_WORKSPACES }),
-                ) { entry -> HomeRoute(nav, viewModel, entry.arg(Routes.MACHINE_ID)) }
+                ) { entry ->
+                    val machineId = entry.arg(Routes.MACHINE_ID)
+                    HomeRoute(nav, viewModel, machineId, coldLaunch = launchHome == machineId, onLaunchSettled = { launchHome = null })
+                }
                 composable(
                     Routes.SESSIONS,
                     arguments = listOf(machineArg, optional(Routes.WORKSPACE_ID)),
@@ -247,13 +259,18 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
                     delay(NOTICE_MS)
                     viewModel.dismissNotice(text)
                 }
+                // Under the pane header, floating over the content: the bottom of a screen is its composer's.
+                val shape = RoundedCornerShape(Metrics.radiusLg)
                 Notice(
                     text,
                     action = NoticeAction("Dismiss") { viewModel.dismissNotice(text) },
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .align(Alignment.TopCenter)
                         .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(Metrics.gutter),
+                        .padding(horizontal = Metrics.gutter)
+                        .padding(top = Metrics.paneHeaderHeight + Metrics.space(2))
+                        .shadow(Clave.shadows.overlay, shape)
+                        .border(Metrics.hairline, Clave.colors.theme.border, shape),
                 )
             }
         }
@@ -310,7 +327,7 @@ private fun MachinesRoute(nav: NavHostController, viewModel: ClaveViewModel) {
     }
     val card = Development.machinesCard
     MachinesScreen(
-        state = machinesState(store, auth, paired, addresses, signingOut, now, addressError, adding),
+        state = machinesState(store, auth, paired, addresses, signingOut, now, addressError, adding).copy(development = BuildConfig.DEVELOPMENT),
         onSignIn = viewModel::signIn,
         onSignOut = viewModel::signOut,
         onAddAddress = viewModel::addAddress,
@@ -349,7 +366,8 @@ private fun PairingRoute(nav: NavHostController, viewModel: ClaveViewModel, mach
         machineName = machine?.name ?: "this machine",
         state = pairing,
         now = now,
-        onCancel = viewModel::cancelPairing,
+        // Cancel is a way out: the pairing stops (leaving the screen does it) and the person is back on Machines.
+        onCancel = { nav.popBackStack() },
         onRetry = { viewModel.pair(store.machines.firstOrNull { it.id == machineId }) },
         onDone = { openRoot(nav, Routes.home(machineId)) },
         onBack = { nav.popBackStack() },
@@ -376,6 +394,8 @@ private fun LaunchRoute(nav: NavHostController, viewModel: ClaveViewModel, machi
                     if (isChatProfile(profile)) {
                         nav.navigate(Routes.chat(machineId, info.id, info.folderName)) { popUpTo(Routes.LAUNCH) { inclusive = true } }
                     } else {
+                        // A terminal opens nothing on the phone: say that it started, and where.
+                        viewModel.showNotice(startedNotice(profile.name, store.machines.firstOrNull { it.id == machineId }?.name))
                         nav.popBackStack()
                     }
                 }

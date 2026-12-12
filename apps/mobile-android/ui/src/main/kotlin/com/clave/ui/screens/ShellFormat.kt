@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 
 /*
  * The words the shell's screens put on times and percentages, as pure functions so the tests
- * fix the clock: "resets in 2 h 10", "updated 3 min ago", "42% used".
+ * fix the clock: "resets in 2 h 10", "updated 3 min ago", "58% left".
  */
 
 private const val MINUTE = 60_000L
@@ -57,8 +57,28 @@ fun updatedAgo(fetchedAt: Long?, now: Long, time: (Long) -> String = ::shortTime
     }
 }
 
-/** A cap's use as its bar says it, rounded the desktop's way: "42% used". */
-fun percentUsed(used: Double): String = "${used.coerceIn(0.0, 100.0).roundToInt()}% used"
+/** The phone's own short date, for something older than a week. */
+private fun shortDay(at: Long): String = DateFormat.getDateInstance(DateFormat.SHORT).format(Date(at))
 
-/** What is left of a cap, for the compact strip: "58% left". */
+/**
+ * How long ago a session was last active, for its row: "just now", "5 min ago", "2 h ago",
+ * "3 d ago", then its date; null without a time. [date] writes a day a week old or more.
+ */
+fun timeAgo(at: Long?, now: Long, date: (Long) -> String = ::shortDay): String? {
+    if (at == null || at <= 0) return null
+    val minutes = (now - at) / MINUTE
+    return when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "$minutes min ago"
+        minutes < 24 * 60 -> "${minutes / 60} h ago"
+        minutes < 7 * 24 * 60 -> "${minutes / (24 * 60)} d ago"
+        else -> date(at)
+    }
+}
+
+/** When the phone last heard a machine that does not answer now: "Last seen 5 min ago."; null when it never did. */
+fun lastSeenLine(lastSeen: Long?, now: Long, date: (Long) -> String = ::shortDay): String? =
+    timeAgo(lastSeen, now, date)?.let { "Last seen $it." }
+
+/** What is left of a cap, the one way the phone says a limit, on Home's strip and on each bar: "58% left". */
 fun percentLeft(used: Double): String = "${(100 - used).coerceIn(0.0, 100.0).roundToInt()}% left"

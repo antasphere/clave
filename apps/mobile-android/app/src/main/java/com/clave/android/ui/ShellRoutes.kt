@@ -4,11 +4,14 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -18,23 +21,38 @@ import com.clave.android.Development
 import com.clave.core.state.ShellPrefs
 import com.clave.ui.screens.AccountsScreen
 import com.clave.ui.screens.HomeScreen
+import com.clave.ui.screens.MAC_ONLY_NOTICE
 import com.clave.ui.screens.QuickComposerActions
 import com.clave.ui.screens.SessionsScreen
 import com.clave.ui.screens.SettingsScreen
 import com.clave.ui.screens.basename
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The chat a new session opens on, the composer's text sent in it once. */
 private fun openNewChat(nav: NavHostController, machineId: String, sessionId: String, folderName: String, text: String) {
     nav.navigate(Routes.chat(machineId, sessionId, folderName, message = text)) { launchSingleTop = true }
 }
 
+/** How long a cold launch waits for Home's lists before it gives up raising the keyboard: late, it would land under a finger. */
+private const val FOCUS_WAIT_MS: Long = 2_000
+
 /**
  * The machine's landing screen: connects, remembers it as the one a cold launch opens on,
  * and reads what Home shows (workspaces, sessions, requests, profiles, the shell's reads).
  * Send starts a chat and opens it with the text, which the chat sends once (ChatRoute).
+ * [coldLaunch] says this Home is where a plain cold launch landed: its composer takes the
+ * focus once the lists are in and nothing waits for the person, and [onLaunchSettled] says
+ * the question is closed, whichever way, so no later visit of Home asks it again.
  */
 @Composable
-internal fun HomeRoute(nav: NavHostController, viewModel: ClaveViewModel, machineId: String) {
+internal fun HomeRoute(
+    nav: NavHostController,
+    viewModel: ClaveViewModel,
+    machineId: String,
+    coldLaunch: Boolean = false,
+    onLaunchSettled: () -> Unit = {},
+) {
     val store by viewModel.store.collectAsStateWithLifecycle()
     val owner by viewModel.owner.collectAsStateWithLifecycle()
     val shell by viewModel.shell.collectAsStateWithLifecycle()
@@ -43,6 +61,8 @@ internal fun HomeRoute(nav: NavHostController, viewModel: ClaveViewModel, machin
     val paired by viewModel.paired.collectAsStateWithLifecycle()
     val starting by viewModel.starting.collectAsStateWithLifecycle()
     val refusals by viewModel.refusals.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val lastReachable by viewModel.lastReachable.collectAsStateWithLifecycle()
     val now = rememberNow(30_000)
     val source = launchSourceOf(store, machineId)
     LaunchedEffect(machineId, owner) {
@@ -56,11 +76,26 @@ internal fun HomeRoute(nav: NavHostController, viewModel: ClaveViewModel, machin
     LaunchedEffect(source, owner) { viewModel.loadProfiles(source) }
     val draft = drafts[machineId] ?: ComposerDraft()
     val pick = composerPick(store, machineId, draft, prefs[machineId] ?: ShellPrefs())
+    var autoFocus by rememberSaveable { mutableStateOf(false) }
+    val state = homeState(
+        store, shell[machineId], machineId, paired, draft, prefs[machineId] ?: ShellPrefs(),
+        starting[machineId], refusals[machineId], now, autoFocus = autoFocus,
+        refreshing = machineId in refreshing, lastReachable = lastReachable[machineId],
+    )
+    if (coldLaunch) {
+        // The sessions and the requests have both answered: what waits for the person is known.
+        val loaded = store.sessions[machineId] != null && store.requests[machineId]?.let { !it.loading } == true
+        val settled by rememberUpdatedState(Triple(loaded, state.needsYou.size, state.pendingRequests))
+        LaunchedEffect(machineId) {
+            val known = withTimeoutOrNull(FOCUS_WAIT_MS) { snapshotFlow { settled }.first { it.first } }
+            autoFocus = known != null && focusComposerOnLaunch(coldLaunch = true, loaded = true, needsYou = known.second, pendingRequests = known.third)
+            onLaunchSettled()
+        }
+        // Left before the lists were in: coming back is a return, which never raises the keyboard.
+        DisposableEffect(machineId) { onDispose { onLaunchSettled() } }
+    }
     HomeScreen(
-        state = homeState(
-            store, shell[machineId], machineId, paired, draft, prefs[machineId] ?: ShellPrefs(),
-            starting[machineId], refusals[machineId], now, autoFocus = true,
-        ),
+        state = state,
         onTextChange = { viewModel.setComposerText(machineId, it) },
         onSend = {
             viewModel.quickStart(machineId) { info, text -> openNewChat(nav, machineId, info.id, info.folderName, text) }
@@ -74,11 +109,17 @@ internal fun HomeRoute(nav: NavHostController, viewModel: ClaveViewModel, machin
         onLimits = { nav.navigate(Routes.accounts(machineId)) },
         onSettings = { nav.navigate(Routes.settings(machineId)) },
         onSwitchMachine = { openRoot(nav, Routes.home(it)) },
-        onRefresh = { viewModel.refreshMachine(machineId) },
+        onRefresh = { viewModel.pullMachine(machineId) },
+        onRetry = { viewModel.retryMachine(machineId) },
+        onMacOnly = { viewModel.showNotice(MAC_ONLY_NOTICE) },
     )
 }
 
-/** The session list, grouped as on the desktop, with the quick composer a tap away. */
+/**
+ * The session list, grouped as on the desktop, with the quick composer a tap away. The
+ * "New chat" sheet is this route's to open and close: it closes once its send has created
+ * the session, so a return from the new chat finds the list, not the sheet.
+ */
 @Composable
 internal fun SessionsRoute(nav: NavHostController, viewModel: ClaveViewModel, machineId: String, workspaceId: String?) {
     val store by viewModel.store.collectAsStateWithLifecycle()
@@ -88,11 +129,16 @@ internal fun SessionsRoute(nav: NavHostController, viewModel: ClaveViewModel, ma
     val drafts by viewModel.composer.collectAsStateWithLifecycle()
     val starting by viewModel.starting.collectAsStateWithLifecycle()
     val refusals by viewModel.refusals.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val lastReachable by viewModel.lastReachable.collectAsStateWithLifecycle()
+    val now = rememberNow(30_000)
     var selected by rememberSaveable { mutableStateOf(workspaceId) }
+    var composing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(machineId, owner) {
         viewModel.loadPrefs(machineId)
         if (viewModel.store.value.workspaces[machineId] == null) viewModel.loadWorkspaces(machineId)
         viewModel.loadSessions(machineId)
+        viewModel.loadRequests(machineId)
         viewModel.refreshGroups(machineId)
     }
     // The list's workspace is where its "New chat" starts.
@@ -101,23 +147,32 @@ internal fun SessionsRoute(nav: NavHostController, viewModel: ClaveViewModel, ma
     val draft = drafts[machineId] ?: ComposerDraft()
     val pick = composerPick(store, machineId, draft, machinePrefs)
     SessionsScreen(
-        state = sessionsState(store, shell[machineId], machineId, selected, machinePrefs),
+        state = sessionsState(
+            store, shell[machineId], machineId, selected, machinePrefs, now,
+            refreshing = machineId in refreshing, lastReachable = lastReachable[machineId],
+        ),
         onOpen = { s -> nav.navigate(Routes.chat(machineId, s.id, s.title.ifEmpty { basename(s.cwd) })) },
         onPickWorkspace = { selected = it },
         onToggleGroup = { group, folded -> viewModel.setGroupFolded(machineId, group, folded) },
-        onRefresh = {
-            viewModel.loadSessions(machineId)
-            viewModel.refreshGroups(machineId)
-        },
+        onRefresh = { viewModel.pullSessions(machineId) },
         onBack = { nav.popBackStack() },
         composer = composerState(store, machineId, draft, machinePrefs, starting[machineId], refusals[machineId]),
         composerActions = QuickComposerActions(
             onTextChange = { viewModel.setComposerText(machineId, it) },
-            onSend = { viewModel.quickStart(machineId) { info, text -> openNewChat(nav, machineId, info.id, info.folderName, text) } },
+            onSend = {
+                viewModel.quickStart(machineId) { info, text ->
+                    composing = false
+                    openNewChat(nav, machineId, info.id, info.folderName, text)
+                }
+            },
             onPickWorkspace = { viewModel.pickComposerWorkspace(machineId, it) },
             onPickProfile = { viewModel.pickComposerProfile(machineId, it) },
             onMoreOptions = { pick.workspace?.let { nav.navigate(Routes.launch(machineId, it.id)) } },
         ),
+        composing = composing,
+        onComposing = { composing = it },
+        onRetry = { viewModel.retryMachine(machineId) },
+        onMacOnly = { viewModel.showNotice(MAC_ONLY_NOTICE) },
     )
 }
 
@@ -173,11 +228,12 @@ internal fun AccountsRoute(nav: NavHostController, viewModel: ClaveViewModel, ma
     val store by viewModel.store.collectAsStateWithLifecycle()
     val owner by viewModel.owner.collectAsStateWithLifecycle()
     val shell by viewModel.shell.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val now = rememberNow(30_000)
     LaunchedEffect(machineId, owner) { viewModel.refreshLimits(machineId) }
     AccountsScreen(
-        state = accountsState(store, shell[machineId], machineId, now),
-        onRefresh = { viewModel.refreshLimits(machineId) },
+        state = accountsState(store, shell[machineId], machineId, now).copy(refreshing = machineId in refreshing),
+        onRefresh = { viewModel.pullLimits(machineId) },
         onBack = { nav.popBackStack() },
     )
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -101,7 +103,8 @@ data class MachineRow(
  * Everything the machines screen draws; [now] dates the "seen 5 min ago" lines. [error] is
  * the store's own (a developer server that failed); each address says its own failure on
  * its row. [addressError] is the sentence of an address the phone would not keep, and
- * [adding] says one is being added.
+ * [adding] says one is being added. [development] says this is a development build, whose
+ * signed-out screen may also name its developer connection.
  */
 @Immutable
 data class MachinesScreenState(
@@ -113,7 +116,28 @@ data class MachinesScreenState(
     val addresses: List<AddressRow> = emptyList(),
     val addressError: String? = null,
     val adding: Boolean = false,
+    val development: Boolean = false,
 )
+
+/** What forgetting a machine does, said before it is done: a paired one must be approved on the Mac again. */
+internal fun forgetConsequence(machine: Machine): String = if (machine.id.startsWith("dev:")) {
+    "Its address and its token leave this phone. To use ${machine.name} again, add it again from the developer connection."
+} else {
+    "This phone will no longer open ${machine.name} or get its notifications. To use it again, pair again and approve this phone on the Mac."
+}
+
+/** What removing an address does, said before it is done. */
+const val REMOVE_ADDRESS_CONSEQUENCE: String =
+    "The machines it lists leave this phone's list. Machines paired through it stay paired; forget one from its own row."
+
+/** What signing out does, said before it is done. */
+const val SIGN_OUT_CONSEQUENCE: String =
+    "This phone leaves every machine and stops getting their notifications. Its pairings are kept for the next time you sign in to this account."
+
+/** What the signed-out screen says under "No machine yet"; a development build also names its own way in. */
+internal fun signedOutHint(development: Boolean): String =
+    if (development) "Sign in to see your own machines. This development build can also add a server below." else "Sign in to see your own machines."
+
 
 /**
  * The first screen: the account, the addresses the phone asks for machines, then the Macs
@@ -121,8 +145,11 @@ data class MachinesScreenState(
  * pairing; the actions a long list of rows cannot hold (making one the main machine,
  * forgetting it) sit behind the row's "More" button. Forgetting is offered for a paired
  * machine and for a `dev:` one, when the build passes [onForget]. An address is renamed or
- * removed from its own sheet; [onAddAddress] gets the address, the name as typed and what
- * to do once it is kept (the form clears). The [developer] slot is the debug build's own card.
+ * removed from its own sheet, and added from the sheet "Add an address" opens;
+ * [onAddAddress] gets the address, the name as typed and what to do once it is kept (the
+ * sheet closes). Forgetting a machine, removing an address and signing out each ask first, in
+ * a sheet that names what follows; their callbacks are called on the confirmation only. The
+ * [developer] slot is the debug build's own card.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,6 +171,10 @@ fun MachinesScreen(
 ) {
     var actionsFor by remember { mutableStateOf<MachineRow?>(null) }
     var addressFor by remember { mutableStateOf<MachineAddress?>(null) }
+    var forgetting by remember { mutableStateOf<Machine?>(null) }
+    var removing by remember { mutableStateOf<MachineAddress?>(null) }
+    var signingOut by rememberSaveable { mutableStateOf(false) }
+    var addingAddress by rememberSaveable { mutableStateOf(false) }
     ScreenScaffold(
         modifier = modifier,
         header = {
@@ -163,14 +194,14 @@ fun MachinesScreen(
                     .padding(vertical = Metrics.space(4)),
                 verticalArrangement = Arrangement.spacedBy(Metrics.space(6)),
             ) {
-                AccountSection(state.account, onSignIn, onSignOut)
+                AccountSection(state.account, onSignIn, onSignOut = { signingOut = true })
                 if (state.account.signedIn) {
                     AddressesSection(
                         rows = state.addresses,
-                        error = state.addressError,
-                        adding = state.adding,
+                        // While the sheet is open, the sentence of a refused address is said in it, beside the field.
+                        error = state.addressError.takeIf { !addingAddress },
                         enabled = !state.account.signingOut,
-                        onAdd = onAddAddress,
+                        onAdd = { addingAddress = true },
                         onMore = { addressFor = it },
                     )
                 }
@@ -203,7 +234,7 @@ fun MachinesScreen(
                         else -> EmptyState(
                             ClaveIcon.ComputerDesktop,
                             "No machine yet",
-                            text = "Sign in to see your own machines; in a development build, add a server below.",
+                            text = signedOutHint(state.development),
                         )
                     }
                 }
@@ -217,8 +248,18 @@ fun MachinesScreen(
         MachineActionsSheet(
             row = chosen,
             onMakeMain = { onMakeMain(chosen.machine) },
-            onForget = onForget?.takeIf { forgettable }?.let { forget -> { forget(chosen.machine) } },
+            onForget = onForget?.takeIf { forgettable }?.let { { forgetting = chosen.machine } },
             onDismiss = { actionsFor = null },
+        )
+    }
+    val forgotten = forgetting
+    if (forgotten != null && onForget != null) {
+        ConfirmSheet(
+            title = "Forget ${forgotten.name}?",
+            consequence = forgetConsequence(forgotten),
+            confirm = "Forget this machine",
+            onConfirm = { onForget(forgotten) },
+            onDismiss = { forgetting = null },
         )
     }
     val address = addressFor
@@ -226,8 +267,35 @@ fun MachinesScreen(
         AddressActionsSheet(
             address = address,
             onRename = { onRenameAddress(address, it) },
-            onRemove = { onRemoveAddress(address) },
+            onRemove = { removing = address },
             onDismiss = { addressFor = null },
+        )
+    }
+    val removed = removing
+    if (removed != null) {
+        ConfirmSheet(
+            title = "Remove ${removed.label}?",
+            consequence = REMOVE_ADDRESS_CONSEQUENCE,
+            confirm = "Remove this address",
+            onConfirm = { onRemoveAddress(removed) },
+            onDismiss = { removing = null },
+        )
+    }
+    if (signingOut) {
+        ConfirmSheet(
+            title = "Sign out?",
+            consequence = SIGN_OUT_CONSEQUENCE,
+            confirm = "Sign out",
+            onConfirm = onSignOut,
+            onDismiss = { signingOut = false },
+        )
+    }
+    if (addingAddress) {
+        AddAddressSheet(
+            error = state.addressError,
+            adding = state.adding,
+            onAdd = { url, name -> onAddAddress(url, name) { addingAddress = false } },
+            onDismiss = { addingAddress = false },
         )
     }
 }
@@ -357,35 +425,76 @@ private fun MachineActionsSheet(row: MachineRow, onMakeMain: () -> Unit, onForge
 
 /**
  * The addresses the phone asks for machines, each with what it listed or why it could not
- * be read, then the form that adds one. The form keeps what is typed until the address is
- * kept; a refused one stays in the field with the core's sentence under it.
+ * be read, then the row that opens the sheet adding one. [error] is the sentence of an
+ * address change the phone could not make, said here while no sheet is saying it.
  */
 @Composable
 private fun AddressesSection(
     rows: List<AddressRow>,
     error: String?,
-    adding: Boolean,
     enabled: Boolean,
-    onAdd: (url: String, name: String, onAdded: () -> Unit) -> Unit,
+    onAdd: () -> Unit,
     onMore: (MachineAddress) -> Unit,
+) {
+    val t = Clave.colors.theme
+    Column {
+        SectionLabel("Addresses")
+        rows.forEach { row -> AddressListRow(row, onMore = { onMore(row.address) }) }
+        if (error != null) {
+            Notice(error, kind = NoticeKind.Destructive, modifier = Modifier.padding(horizontal = Metrics.gutter, vertical = Metrics.space(2)))
+        }
+        ListRow(
+            title = "Add an address",
+            subtitle = "A Mac's, a Clave server's or a relay's".takeIf { rows.isEmpty() },
+            modifier = if (enabled) Modifier else Modifier.alpha(Metrics.disabledAlpha),
+            leading = { Icon(ClaveIcon.Plus, contentDescription = null, tint = t.textTertiary) },
+            onClick = if (enabled) onAdd else null,
+        )
+    }
+}
+
+/**
+ * The sheet that adds an address: the address and an optional name, above the keyboard. It
+ * keeps what is typed until the address is kept (the caller then closes it); a refused one
+ * stays in the field with the core's sentence under it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddAddressSheet(
+    error: String?,
+    adding: Boolean,
+    onAdd: (url: String, name: String) -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val t = Clave.colors.theme
     var url by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
-    Column {
-        SectionLabel("Addresses")
-        rows.forEach { row -> AddressListRow(row, onMore = { onMore(row.address) }) }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = t.surfaceRaised) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter, vertical = Metrics.space(2)),
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = Metrics.gutter)
+                .padding(bottom = Metrics.space(4)),
             verticalArrangement = Arrangement.spacedBy(Metrics.space(2)),
         ) {
+            BasicText(
+                "Add an address",
+                modifier = Modifier.semantics { heading() },
+                style = ClaveTypography.type(Metrics.textBase, FontWeight.Medium).copy(color = t.textPrimary),
+            )
+            BasicText(
+                "The address of a Mac, a Clave server or a relay. The phone asks it for its machines.",
+                style = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight).copy(color = t.textTertiary),
+            )
             BasicText("Address", style = ClaveTypography.type(Metrics.textXs).copy(color = t.textSecondary))
             ClaveTextField(
                 value = url,
                 onValueChange = { url = it },
                 placeholder = "https://your-mac.example",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                enabled = enabled && !adding,
+                enabled = !adding,
                 // Named by what it holds, not by its sample address, whatever is typed.
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Machine address" },
             )
@@ -393,23 +502,22 @@ private fun AddressesSection(
             ClaveTextField(
                 value = name,
                 onValueChange = { name = it },
-                enabled = enabled && !adding,
+                enabled = !adding,
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Address name" },
             )
             if (error != null) {
                 Notice(error, kind = NoticeKind.Destructive)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = Metrics.space(1)),
+                horizontalArrangement = Arrangement.spacedBy(Metrics.space(2), Alignment.End),
+            ) {
+                ClaveButton("Cancel", onClick = onDismiss, kind = ButtonKind.Secondary)
                 ClaveButton(
                     label = if (adding) "Adding…" else "Add address",
-                    onClick = {
-                        onAdd(url, name) {
-                            url = ""
-                            name = ""
-                        }
-                    },
-                    kind = ButtonKind.Secondary,
-                    enabled = enabled && !adding && url.isNotBlank(),
+                    onClick = { onAdd(url, name) },
+                    kind = ButtonKind.Primary,
+                    enabled = !adding && url.isNotBlank(),
                     busy = adding,
                 )
             }
@@ -419,8 +527,10 @@ private fun AddressesSection(
 
 /**
  * An address's row: its name (or host) and its url, "More" for its sheet, and under it on
- * this row only how many machines it listed, or its failure in the destructive color, said
- * after "Showing its last list." when its machines come from its last answer.
+ * this row only how many machines it listed, or its failure, said after "Showing its last
+ * list." when its machines come from its last answer. The failure is in the primary ink,
+ * readable in every theme, with the red on the triangle before it: red words at this size
+ * fall under 4:1 on the light grounds.
  */
 @Composable
 private fun AddressListRow(row: AddressRow, onMore: () -> Unit) {
@@ -449,12 +559,19 @@ private fun AddressListRow(row: AddressRow, onMore: () -> Unit) {
             row.machineCount == 1 -> "1 machine"
             else -> "${row.machineCount} machines"
         }
-        BasicText(
-            line,
-            modifier = Modifier.padding(horizontal = Metrics.gutter).padding(bottom = Metrics.space(2)),
-            style = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight)
-                .copy(color = if (error != null) c.shared.destructive else c.theme.textTertiary),
-        )
+        Row(
+            Modifier.padding(horizontal = Metrics.gutter).padding(bottom = Metrics.space(2)),
+            horizontalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
+        ) {
+            if (error != null) {
+                Icon(ClaveIcon.ExclamationTriangle, contentDescription = null, tint = c.shared.destructive, size = Metrics.controlSmIcon)
+            }
+            BasicText(
+                line,
+                style = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight)
+                    .copy(color = if (error != null) c.theme.textPrimary else c.theme.textTertiary),
+            )
+        }
     }
 }
 

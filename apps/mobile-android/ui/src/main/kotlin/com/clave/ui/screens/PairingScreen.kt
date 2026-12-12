@@ -9,11 +9,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import com.clave.core.devices.PairingState
 import com.clave.ui.components.ButtonKind
 import com.clave.ui.components.ClaveButton
@@ -24,6 +28,7 @@ import com.clave.ui.components.ScreenScaffold
 import com.clave.ui.theme.Clave
 import com.clave.ui.theme.ClaveTypography
 import com.clave.ui.theme.Metrics
+import kotlinx.coroutines.delay
 
 /** What is left of a pairing's window, as "m:ss", never below zero. */
 internal fun expiresIn(expiresAt: Long, now: Long): String {
@@ -31,11 +36,17 @@ internal fun expiresIn(expiresAt: Long, now: Long): String {
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
+/** How long "Paired with …" stays on screen before the machine opens by itself. */
+const val PAIRED_PAUSE_MS: Long = 900
+
 /**
  * The pairing, one state at a time in words: asking, waiting for the owner to approve on
- * the Mac (with the time left), approved, refused, lapsed, cancelled, or failed in the
- * enrollment's own sentence. Nothing is retried on its own: a settled state that is not an
- * approval offers "Try again", and the wait can be cancelled.
+ * the Mac (a spinner beside the time left: the phone is asking, the person need not), then
+ * approved, refused, lapsed, cancelled, or failed in the enrollment's own sentence. An
+ * approval goes on by itself: "Paired with …" is read for a moment, then [onDone]. Nothing
+ * else is retried on its own: a settled state that is not an approval offers "Try again".
+ * [onCancel] is the person's Cancel while it waits; the caller stops the pairing and leaves
+ * the screen.
  */
 @Composable
 fun PairingScreen(
@@ -51,6 +62,14 @@ fun PairingScreen(
     val t = Clave.colors.theme
     val body = ClaveTypography.type(Metrics.textSm, lineHeight = Metrics.proseLineHeight).copy(color = t.textPrimary)
     val caption = ClaveTypography.type(Metrics.textXs, lineHeight = Metrics.proseLineHeight).copy(color = t.textTertiary)
+    val approved = state is PairingState.Approved
+    val done by rememberUpdatedState(onDone)
+    LaunchedEffect(approved) {
+        if (approved) {
+            delay(PAIRED_PAUSE_MS)
+            done()
+        }
+    }
     ScreenScaffold(
         modifier = modifier,
         header = { PaneHeader(title = "Pair with $machineName", onBack = onBack) },
@@ -65,22 +84,17 @@ fun PairingScreen(
             verticalArrangement = Arrangement.spacedBy(Metrics.space(3)),
         ) {
             when (state) {
-                null, PairingState.Requesting -> {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
-                        SmallSpinner()
-                        BasicText("Asking $machineName to pair…", style = body)
-                    }
-                }
+                null, PairingState.Requesting -> Working("Asking $machineName to pair…", body)
                 is PairingState.Waiting -> {
                     BasicText(
                         "Waiting for your approval. On $machineName, open Settings → Mobile and approve this phone.",
                         style = body,
                     )
-                    BasicText("Expires in ${expiresIn(state.expiresAt, now)}", style = caption)
+                    Working("Expires in ${expiresIn(state.expiresAt, now)}", caption)
                 }
                 is PairingState.Approved -> {
                     BasicText("Paired with ${state.record.serverName}.", style = body)
-                    ClaveButton("Continue", onClick = onDone, kind = ButtonKind.Primary)
+                    Working("Opening ${state.record.serverName}…", caption)
                 }
                 PairingState.Refused -> BasicText("$machineName refused this phone.", style = body)
                 PairingState.Expired -> BasicText("The request expired before it was approved.", style = body)
@@ -98,5 +112,14 @@ fun PairingScreen(
                 is PairingState.Approved -> Unit
             }
         }
+    }
+}
+
+/** A line the phone is at work on: the small spinner, then the words. */
+@Composable
+private fun Working(text: String, style: TextStyle) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
+        SmallSpinner()
+        BasicText(text, style = style)
     }
 }

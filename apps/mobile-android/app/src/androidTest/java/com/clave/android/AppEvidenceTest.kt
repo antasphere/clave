@@ -198,6 +198,9 @@ class AppEvidenceTest {
         rule.onNodeWithContentDescription("More about $machineName").performScrollTo().performClick()
         waitForText("Forget this machine")
         rule.onNodeWithText("Forget this machine").performClick()
+        // Forgetting asks first; the sheet's own button is the answer.
+        waitForText("Forget $machineName?")
+        rule.onNodeWithText("Forget this machine").performClick()
         rule.waitUntil(EVIDENCE_WAIT_MS) { rule.onAllNodesWithText(machineName).fetchSemanticsNodes().isEmpty() }
     }
 
@@ -259,15 +262,16 @@ class AppEvidenceTest {
     }
 
     /**
-     * The shell against the stand-in: Home (the composer, the request waiting, the limits, the
-     * recent chat), the session list grouped as on the desktop, Settings and Accounts & limits,
+     * The shell against the stand-in: Home (the chat that needs the person, the limits, the
+     * composer docked under them), the session list grouped as on the desktop, Settings and Accounts & limits,
      * each photographed with the keyboard put away.
      */
     @Test
     fun theShellScreens() {
         addMachine()
         rule.onNodeWithText(machineName).performClick()
-        waitForText("1 request waiting")
+        waitForText("Needs you")
+        waitForText("Run ./gradlew test")
         waitForText("Echo chat")
         waitForText("Work")
         rule.runOnUiThread {

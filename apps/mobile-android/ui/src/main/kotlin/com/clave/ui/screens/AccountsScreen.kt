@@ -36,7 +36,9 @@ import com.clave.ui.components.PaneHeader
 import com.clave.ui.components.ScreenScaffold
 import com.clave.ui.components.SectionLabel
 import com.clave.ui.theme.Clave
+import com.clave.ui.theme.ClaveIcon
 import com.clave.ui.theme.ClaveTypography
+import com.clave.ui.theme.Icon
 import com.clave.ui.theme.Metrics
 
 /** How a cap's bar is inked: the theme's accent, the warning, or the destructive red. */
@@ -80,8 +82,14 @@ data class ProviderAccounts(
     val error: String? = null,
 )
 
+/** [refreshing] says a pull's reads are still out. */
 @Immutable
-data class AccountsScreenState(val machineName: String?, val providers: List<ProviderAccounts>, val now: Long)
+data class AccountsScreenState(
+    val machineName: String?,
+    val providers: List<ProviderAccounts>,
+    val now: Long,
+    val refreshing: Boolean = false,
+)
 
 /** The colour of a bar: the accent while it has room, the warning, the red when it is out. */
 @Composable
@@ -96,8 +104,10 @@ private fun inkOf(ink: BarInk): Color {
 
 /**
  * Accounts & limits: per provider, each agent account of the Mac with its caps as labelled
- * bars, when each comes back, and an "Exhausted" badge by the desktop's rule. Live: the
- * usage events read the snapshot again; a pull reads everything again.
+ * bars, when each comes back, and an "Exhausted" badge by the desktop's rule. A cap is said
+ * by what is left of it, the words Home's strip and the desktop's own account rows use
+ * ("58% left"); its bar fills with what is used. Live: the usage events read the snapshot
+ * again; a pull reads everything again.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,7 +117,7 @@ fun AccountsScreen(state: AccountsScreenState, onRefresh: () -> Unit, onBack: ()
         modifier = modifier,
         header = { PaneHeader(title = "Accounts & limits", subtitle = state.machineName, onBack = onBack) },
     ) { padding ->
-        PullToRefreshBox(isRefreshing = false, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+        PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
             Column(
                 Modifier
                     .fillMaxSize()
@@ -161,12 +171,19 @@ private fun AccountBlock(a: AccountCard, now: Long) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
             Column(Modifier.weight(1f)) {
                 BasicText(a.label, style = ClaveTypography.type(Metrics.textSm, FontWeight.Medium).copy(color = t.textPrimary))
-                BasicText(
-                    a.status.label,
-                    style = ClaveTypography.type(Metrics.textXs).copy(
-                        color = if (a.status == AccountStatus.SignedIn) t.textTertiary else c.shared.destructive,
-                    ),
-                )
+                // An account that cannot start sessions says so in the primary ink, the red on the
+                // triangle before the words: red words at this size fall under 4:1 on the light grounds.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(1))) {
+                    if (a.status != AccountStatus.SignedIn) {
+                        Icon(ClaveIcon.ExclamationTriangle, contentDescription = null, tint = c.shared.destructive, size = Metrics.controlSmIcon)
+                    }
+                    BasicText(
+                        a.status.label,
+                        style = ClaveTypography.type(Metrics.textXs).copy(
+                            color = if (a.status == AccountStatus.SignedIn) t.textTertiary else t.textPrimary,
+                        ),
+                    )
+                }
             }
             if (a.exhausted) Badge("Exhausted")
         }
@@ -189,7 +206,7 @@ private fun Bar(bar: UsageBar, now: Long) {
     val t = Clave.colors.theme
     val ink = inkOf(bar.ink)
     val fraction = (bar.usedPercentage / 100.0).coerceIn(0.0, 1.0).toFloat()
-    val words = listOfNotNull(percentUsed(bar.usedPercentage), resetsIn(bar.resetsAt, now)).joinToString(" · ")
+    val words = listOfNotNull(percentLeft(bar.usedPercentage), resetsIn(bar.resetsAt, now)).joinToString(" · ")
     Column(
         Modifier.semantics(mergeDescendants = true) {
             contentDescription = "${bar.label}: $words"
@@ -197,9 +214,11 @@ private fun Bar(bar: UsageBar, now: Long) {
         },
         verticalArrangement = Arrangement.spacedBy(Metrics.space(1)),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // A gap of their own: at a large font the cap's name and its words meet in the middle of the row.
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
             BasicText(bar.label, modifier = Modifier.weight(1f), style = ClaveTypography.type(Metrics.textXs).copy(color = t.textSecondary))
-            BasicText(words, style = ClaveTypography.type(Metrics.textXs).copy(color = if (bar.ink == BarInk.Critical) ink else t.textTertiary))
+            // A cap that is out says so in the primary ink; the red is its bar's.
+            BasicText(words, style = ClaveTypography.type(Metrics.textXs).copy(color = if (bar.ink == BarInk.Critical) t.textPrimary else t.textTertiary))
         }
         Box(
             Modifier
