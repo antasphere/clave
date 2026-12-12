@@ -83,10 +83,10 @@ import { selectAdoptableRecords, type AdoptionScope } from '../shared/adoption-s
 import type { SessionRecord as WireSessionRecord } from '@clave/contract/sessions'
 import type { WorkAssignment, WorkChange, WorkChangeResult } from '@clave/contract/work-rules'
 import type { NestResult } from '@clave/contract/nest-rules'
-import {
-  LOCAL_SERVER_ID,
-  type ServerPairingChange,
-  type ServerPairings
+import type {
+  LOCAL_SERVER_ID as LocalServerId,
+  ServerPairingChange,
+  ServerPairings
 } from '@clave/contract/fleet'
 import {
   MIC_GET_ACCESS_CHANNEL,
@@ -340,6 +340,9 @@ const serverWithin = (ms: number): Promise<Backing | null> =>
  * that server, DIGEST_SERVER_WAIT_MS at most, and a server that never comes
  * is a rejection the card says as "the server did not answer".
  */
+/** This Mac's own server id (PRDCT-6246), typed against the contract's
+ *  constant: the preload imports nothing of the contract at window start. */
+const LOCAL_SERVER_ID: typeof LocalServerId = 'local'
 /** A call only the server answers (PRDCT-6246): waits for it, as the digests' do. */
 const viaServerOnly =
   <A extends unknown[], R>(call: (backing: Backing, ...args: A) => Promise<R>) =>
