@@ -25,7 +25,14 @@ import {
 } from '../workspace-files/files'
 import { describeElevated, sanitizeElevated } from '../workspace-files/trust'
 import { AddonFileRefused, AddonStore } from './store'
-import { filePageHash, matchSlug, realPathOf, repositoryRootOf, wrapPrompt } from './apply'
+import {
+  applyAddons,
+  filePageHash,
+  matchSlug,
+  realPathOf,
+  repositoryRootOf,
+  wrapPrompt
+} from './apply'
 
 const addon = (overrides: Record<string, unknown> = {}): string =>
   JSON.stringify({
@@ -455,5 +462,41 @@ describe('a page’s folder and the review (verifier M1)', () => {
     expect(group.pages?.map((p) => p.id)).toEqual(['kept', 'board'])
     const served = files.pages.all().map((p) => realPathOf(p.dir))
     expect(served.filter((dir) => dir.startsWith(outside))).toEqual([])
+  })
+})
+
+describe('a page build on Windows (verifier round 2, finding 3)', () => {
+  it('double-quotes each value, and refuses a build whose value cmd.exe cannot take', async () => {
+    files.addAddon(addon(), 'x')
+    const file = repo('acme', 'project: acme\n')
+    // The read as the parser gives it, before any add-on.
+    const plain: ClaveFileReadResult = {
+      type: 'single',
+      name: 'acme',
+      cwd: join(root, 'acme'),
+      color: null,
+      sessions: [],
+      terminals: []
+    }
+    const win = { filePath: file, addons: files.addons.all(), platform: 'win32' }
+    const key = 'tasks/acme/board'
+    applyAddons(plain, { ...win, registry: files.pages })
+    expect(files.pages.get(key)).toMatchObject({
+      build: `tasks page build "acme" --out "${files.pages.dirOf(key)}"`
+    })
+    expect(files.pages.get(key)?.refused).toBeUndefined()
+    // A data folder cmd.exe cannot quote: the build is kept as written, refused.
+    const odd = new WorkspaceFiles(fileWorkspaceFilesStorage(join(root, 'data%x')))
+    try {
+      odd.trustRoot(root)
+      odd.addAddon(addon(), 'x')
+      applyAddons(plain, { ...win, addons: odd.addons.all(), registry: odd.pages })
+      expect(odd.pages.get(key)).toMatchObject({
+        build: 'tasks page build {{slug}} --out {{page_dir}}',
+        refused: expect.stringMatching(/\{\{page_dir\}\} holds a percent sign/)
+      })
+    } finally {
+      odd.close()
+    }
   })
 })

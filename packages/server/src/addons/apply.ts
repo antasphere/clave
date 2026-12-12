@@ -73,6 +73,18 @@ export const filePageHash = (filePath: string, groupIndex: number): string =>
 /** A path an add-on gave, absolute against the record when it is relative. */
 const absolute = (value: string, base: string): string => path.resolve(base, value)
 
+/** A page's `build` as the registry keeps it: the command with each value
+ *  one quoted word of the platform's shell, or, when a value cannot be quoted
+ *  there, the command as written and why it is never run. */
+function buildOf(
+  build: string,
+  values: Readonly<Record<string, string>>,
+  platform: string | undefined
+): { build: string; refused?: string } {
+  const substituted = substituteShellTokens(build, values, platform)
+  return substituted.ok ? { build: substituted.command } : { build, refused: substituted.reason }
+}
+
 /** The real path of `target`: its longest existing part resolved through
  *  its links, the part not made yet kept as written. */
 export function realPathOf(target: string): string {
@@ -114,6 +126,8 @@ export interface ApplyContext {
   readonly addons: ReadonlyArray<StoredAddon>
   readonly registry: PageRegistry
   readonly log?: (message: string) => void
+  /** The platform whose shell runs the builds (tests); `process.platform` by default. */
+  readonly platform?: string
 }
 
 /** One group, the add-ons that matched its file applied. */
@@ -144,13 +158,13 @@ function applyToGroup(
     const definition: PageDefinition = {
       key,
       title: page.title,
-      ...(page.build !== undefined && {
-        // A shell command: each value one quoted word.
-        build: substituteShellTokens(page.build, {
-          [PAGE_DIR_TOKEN]: registry.dirOf(key),
-          project_path: group.cwd
-        })
-      }),
+      // A shell command: each value one quoted word.
+      ...(page.build !== undefined &&
+        buildOf(
+          page.build,
+          { [PAGE_DIR_TOKEN]: registry.dirOf(key), project_path: group.cwd },
+          context.platform
+        )),
       cwd: group.cwd,
       dir,
       watch: page.watch ?? []
@@ -188,11 +202,13 @@ function applyToGroup(
       const watch = (page.watch ?? []).map((w) => absolute(substituteTokens(w, tokens), repoRoot))
       // A shell command: each value one quoted word (a data folder under
       // "Application Support" stays one argument); the other fields keep raw values.
-      const build = page.build !== undefined ? substituteShellTokens(page.build, own) : undefined
+      const built =
+        page.build !== undefined ? buildOf(page.build, own, context.platform) : undefined
+      const build = built?.build
       registry.register({
         key,
         title: substituteTokens(page.title, tokens),
-        ...(build !== undefined && { build }),
+        ...built,
         cwd: repoRoot,
         dir: folder ?? pageDir,
         watch

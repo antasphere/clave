@@ -175,6 +175,15 @@ function finishBuild(s: Setup, at: number, code = 0): void {
 }
 
 describe('a build page', () => {
+  it('never runs a build the registry refused, and fails with the reason (verifier round 2, finding 3)', async () => {
+    const reason =
+      'The value of {{page_dir}} holds a percent sign, which the Windows shell cannot take quoted: the build is not run'
+    const s = setup({ build: 'make-board --out {{page_dir}}', refused: reason })
+    const first = await s.service.hold(s.key)
+    expect(s.children).toHaveLength(0)
+    expect(first.state).toMatchObject({ phase: 'failed', error: reason })
+  })
+
   it('builds at its first open, in its folder, with PAGE_DIR, then serves the folder through a lease', async () => {
     const s = setup()
     const first = await s.service.hold(s.key)

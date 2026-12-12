@@ -8,6 +8,7 @@ import {
   runsOnProblem,
   shellQuote,
   substituteShellTokens,
+  unquotableCharacter,
   substituteTokens,
   tokensIn
 } from './rules'
@@ -169,13 +170,60 @@ describe('the tokens', () => {
 
   it('puts each value into a shell command as one single-quoted word, a quote inside it closed and escaped', () => {
     expect(shellQuote('acme')).toBe("'acme'")
-    expect(shellQuote("it's $(x) `y`")).toBe("'it'\\''s $(x) `y`'")
+    expect(shellQuote("it's $(x) `y`", 'darwin')).toBe("'it'\\''s $(x) `y`'")
     expect(
-      substituteShellTokens('make {{slug}} --out {{page_dir}} {{x}}', {
-        slug: 'a b',
-        page_dir: "/d/o'k"
-      })
-    ).toBe("make 'a b' --out '/d/o'\\''k' {{x}}")
+      substituteShellTokens(
+        'make {{slug}} --out {{page_dir}} {{x}}',
+        { slug: 'a b', page_dir: "/d/o'k" },
+        'darwin'
+      )
+    ).toEqual({ ok: true, command: "make 'a b' --out '/d/o'\\''k' {{x}}" })
+  })
+})
+
+describe('the quoting of a build on each platform (verifier round 2, finding 3)', () => {
+  const winPath = 'C:\\Users\\A B\\AppData\\Roaming\\clave\\pages\\tasks\\acme\\board'
+
+  it('POSIX keeps the single-quote form, and never refuses a character', () => {
+    expect(shellQuote("a b'%!^", 'darwin')).toBe("'a b'\\''%!^'")
+    expect(shellQuote('x', 'linux')).toBe("'x'")
+    expect(unquotableCharacter('"%!^\n\r', 'darwin')).toBeNull()
+    expect(substituteShellTokens('make {{page_dir}}', { page_dir: '/a b/%x' }, 'darwin')).toEqual({
+      ok: true,
+      command: "make '/a b/%x'"
+    })
+  })
+
+  it('win32 wraps a value in double quotes: a Windows path with a space is one word', () => {
+    expect(shellQuote(winPath, 'win32')).toBe(`"${winPath}"`)
+    expect(
+      substituteShellTokens(
+        'tasks page build {{slug}} --out {{page_dir}}',
+        { slug: 'acme', page_dir: winPath },
+        'win32'
+      )
+    ).toEqual({ ok: true, command: `tasks page build "acme" --out "${winPath}"` })
+  })
+
+  it.each([
+    ['"', 'a double quote'],
+    ['%', 'a percent sign'],
+    ['!', 'an exclamation mark'],
+    ['^', 'a caret'],
+    ['\n', 'a line break'],
+    ['\r', 'a carriage return']
+  ])('win32 refuses a value holding %j, naming the token and the character', (character, named) => {
+    const value = `C:\\Users\\a${character}b`
+    expect(unquotableCharacter(value, 'win32')).toBe(named)
+    expect(() => shellQuote(value, 'win32')).toThrow(named)
+    const result = substituteShellTokens(
+      'make {{slug}} --out {{page_dir}}',
+      { slug: 'acme', page_dir: value },
+      'win32'
+    )
+    expect(result.ok).toBe(false)
+    expect(!result.ok && result.reason).toContain('{{page_dir}}')
+    expect(!result.ok && result.reason).toContain(named)
   })
 })
 

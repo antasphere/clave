@@ -260,6 +260,13 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
     }
     page.built = true
     page.again = false
+    if (definition.refused) {
+      page.phase = 'failed'
+      page.error = definition.refused
+      page.log = [definition.refused]
+      tell(page, false)
+      return
+    }
     page.phase = 'building'
     page.error = null
     try {

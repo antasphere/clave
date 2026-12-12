@@ -76,23 +76,72 @@ export function substituteTokens(value: string, values: Readonly<Record<string, 
   )
 }
 
-/** A value as ONE word of a POSIX shell: single-quoted, an embedded `'`
- *  written `'\''`. Nothing inside expands: no space splits it, no `$(…)` runs. */
-export function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`
+/** The platform a build's shell is chosen by: Node's `shell: true` is
+ *  `/bin/sh` everywhere but on win32, where it is cmd.exe. */
+const currentPlatform = (): string =>
+  typeof process !== 'undefined' && typeof process.platform === 'string'
+    ? process.platform
+    : 'linux'
+
+/** What cmd.exe still reads inside double quotes (`"` ends them, `%` and `!`
+ *  expand, `^` escapes), and the line breaks that end a command: a value
+ *  holding one cannot be put in as one word there. */
+const CMD_REFUSED: ReadonlyArray<readonly [string, string]> = [
+  ['"', 'a double quote'],
+  ['%', 'a percent sign'],
+  ['!', 'an exclamation mark'],
+  ['^', 'a caret'],
+  ['\n', 'a line break'],
+  ['\r', 'a carriage return']
+]
+
+/** The character of `value` the platform's shell cannot take quoted, named
+ *  for a person, or null when there is none (always null for POSIX). */
+export function unquotableCharacter(
+  value: string,
+  platform: string = currentPlatform()
+): string | null {
+  if (platform !== 'win32') return null
+  return CMD_REFUSED.find(([character]) => value.includes(character))?.[1] ?? null
 }
 
+/** A value as ONE word of the shell a build runs in. POSIX: single-quoted, an
+ *  embedded `'` written `'\''`, nothing inside expands. win32 (cmd.exe):
+ *  double-quoted; a value `unquotableCharacter` names throws, since no quoting
+ *  makes it safe there. */
+export function shellQuote(value: string, platform: string = currentPlatform()): string {
+  if (platform !== 'win32') return `'${value.replace(/'/g, "'\\''")}'`
+  const refused = unquotableCharacter(value, platform)
+  if (refused) throw new Error(`the value holds ${refused}, which cmd.exe cannot take quoted`)
+  return `"${value}"`
+}
+
+export type ShellSubstitution =
+  | { readonly ok: true; readonly command: string }
+  /** The build is never run: `reason` names the token and the character. */
+  | { readonly ok: false; readonly reason: string }
+
 /** `substituteTokens` for a string Clave runs through a shell (a page's
- *  `build`, PRDCT-6246): each value goes in as one quoted word, so a path with
- *  a space or a `$` stays the one argument the file wrote. An add-on writes
- *  `--out {{page_dir}}`, never quotes of its own. */
+ *  `build`, PRDCT-6246): each value goes in as one quoted word of the
+ *  platform's shell, so a path with a space or a `$` stays the one argument
+ *  the file wrote. An add-on writes `--out {{page_dir}}`, never quotes of its
+ *  own. On win32 a value cmd.exe cannot take quoted refuses the whole command. */
 export function substituteShellTokens(
   value: string,
-  values: Readonly<Record<string, string>>
-): string {
-  return value.replace(TOKEN, (whole, name: string) =>
-    Object.prototype.hasOwnProperty.call(values, name) ? shellQuote(values[name]!) : whole
-  )
+  values: Readonly<Record<string, string>>,
+  platform: string = currentPlatform()
+): ShellSubstitution {
+  let reason: string | null = null
+  const command = value.replace(TOKEN, (whole, name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(values, name)) return whole
+    const refused = unquotableCharacter(values[name]!, platform)
+    if (refused) {
+      reason ??= `The value of {{${name}}} holds ${refused}, which the Windows shell cannot take quoted: the build is not run`
+      return whole
+    }
+    return shellQuote(values[name]!, platform)
+  })
+  return reason === null ? { ok: true, command } : { ok: false, reason }
 }
 
 export type AddonParse =

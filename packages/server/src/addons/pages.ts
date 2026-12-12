@@ -22,6 +22,9 @@ export interface PageDefinition {
   readonly title: string
   /** The command, its tokens substituted (`{{page_dir}}` included). */
   readonly build?: string
+  /** Why the build is never run (a value the platform's shell cannot take
+   *  quoted): the page fails with this, and nothing is spawned. */
+  readonly refused?: string
   /** The build's folder: the record's for an add-on page, else the group's. */
   readonly cwd: string
   /** The folder served: the page's output folder for a build, else `folder`. */
