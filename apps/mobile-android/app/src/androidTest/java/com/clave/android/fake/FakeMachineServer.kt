@@ -234,6 +234,11 @@ class FakeMachineServer(
         tellWaiting(null)
     }
 
+    /** The waiting list as JSON, each message with the client id it was written under. Under [lock]. */
+    private fun waitingJson(): String = waiting.joinToString(",", "[", "]") { (id, text) ->
+        JSONObject().put("id", id).put("text", text).apply { waitingIds[id]?.let { put("clientMessageId", it) } }.toString()
+    }
+
     /** The waiting list as `waiting_messages` says it, with what just left it ([returned]). Under [lock]. */
     private fun tellWaiting(returned: Pair<String, List<Pair<String, String>>>?) {
         fun list(items: List<Pair<String, String>>) =
@@ -242,6 +247,24 @@ class FakeMachineServer(
             }
         val back = returned?.let { (why, items) -> ""","returned":{"why":"$why","messages":${list(items)}}""" }.orEmpty()
         live("""{"type":"waiting_messages","messages":${list(waiting)},"takes":"turn"$back}""")
+    }
+
+    /**
+     * The server restarted and forgot its queue: nothing waits any more, and what waited is a
+     * dispatched entry its ledger reads as `unknown` after a restart (writes.ts).
+     */
+    fun forgetQueue() = synchronized(lock) {
+        failed += waitingIds.values
+        waitingIds.clear()
+        waiting.clear()
+    }
+
+    /** As the Mac's own window withdraws a waiting message: a write the phone never made, its hand-back told to whoever listens. */
+    fun withdrawAsTheMac(id: String) = synchronized(lock) {
+        val taken = waiting.filter { it.first == id }
+        waiting -= taken.toSet()
+        for ((wid, _) in taken) waitingIds[wid]?.let { handedBack += it }
+        tellWaiting("withdrawn" to taken)
     }
 
     /** The agent takes every waiting message: each one a user message of its own, answered, the list emptied. */
@@ -281,6 +304,11 @@ class FakeMachineServer(
         synchronized(lock) {
             sessionState = "ended"
             listed = false
+            // What waited is handed back, stopped, as the session's end hands it back.
+            val taken = waiting.toList()
+            waiting.clear()
+            for ((wid, _) in taken) waitingIds[wid]?.let { handedBack += it }
+            if (taken.isNotEmpty()) tellWaiting("stopped" to taken)
             exit(0)
         }
         return MockResponse().setResponseCode(204)
@@ -580,6 +608,10 @@ class FakeMachineServer(
                         synchronized(lock) {
                             subscribes.incrementAndGet()
                             subscribed.addIfAbsent(webSocket)
+                            // What waits now, told before the acknowledgement as the server tells its current frames.
+                            webSocket.send(
+                                """{"_tag":"stream","sessionId":"$SESSION_ID","stream":{"kind":"event","event":{"type":"waiting_messages","messages":${waitingJson()},"takes":"turn"}}}""",
+                            )
                             webSocket.send("""{"_tag":"subscribed","sessionId":"$SESSION_ID","session":${session()}}""")
                         }
                     } else {

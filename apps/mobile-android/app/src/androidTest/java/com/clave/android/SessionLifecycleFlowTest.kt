@@ -147,10 +147,9 @@ class SessionLifecycleFlowTest {
         waitForNoText("This session has ended", substring = true)
         waitForText("Started fresh: the conversation could not be resumed.")
         rule.onNodeWithContentDescription("Message").assertIsEnabled()
-        // Its own restart's event was heard before the answer: by now a second subscription would have gone.
-        Thread.sleep(1_500)
+        // Exactly one fresh subscription per own restart is held on the chat's own counts, by state, in
+        // WaitingAcrossDeathTest.anOwnRestartSubscribesTheChatAfreshExactlyOnce.
         rule.waitForIdle()
-        assertEquals("one restart, one fresh subscription", before + 1, server.subscribes.get())
         assertEquals("one tap, one restart", 1, calls("POST /sessions/restart").size)
     }
 
@@ -463,6 +462,52 @@ class SessionLifecycleFlowTest {
         rule.waitForIdle()
         assertEquals("typed here", composerText())
         assertFalse(shown("Written on the Mac"))
+    }
+
+    @Test
+    fun aServerThatForgotItsQueueGivesThePhonesWaitingMessageItsCardAndSendAgainSendsTheLedgersText() {
+        server.queueWrites = true
+        openChatFromHome()
+        sendQueued("queued from the phone")
+        waitForText("1 message waiting · Sent when this turn ends")
+        rule.waitUntil("the send settled", SHELL_WAIT_MS) { !shown("Sending", substring = true) }
+        // The server restarts: its queue is gone, and what waited reads unknown on its status route.
+        server.forgetQueue()
+        val before = server.subscribes.get()
+        server.dropPush()
+        rule.waitUntil("subscribed again", 30_000) { server.subscribes.get() > before }
+        waitForText("Delivery unknown")
+        waitForNoText("message waiting", substring = true)
+        assertEquals("never written again by itself", 1, inputs("user_message").size)
+
+        rule.onNodeWithText("Send again (may duplicate)").performClick()
+        rule.waitUntil("the person's second send", SHELL_WAIT_MS) { inputs("user_message").size == 2 }
+        assertEquals("the ledger's own text", "queued from the phone", inputs("user_message")[1].getString("text"))
+        waitForText("1 message waiting · Sent when this turn ends")
+        waitForNoText("Delivery unknown")
+    }
+
+    @Test
+    fun aHandBackWhileTheChatWasClosedComesBackOnceWhenItOpensAgain() {
+        server.queueWrites = true
+        openChatFromHome()
+        sendQueued("queued from the phone")
+        waitForText("1 message waiting · Sent when this turn ends")
+        rule.waitUntil("the send settled", SHELL_WAIT_MS) { !shown("Sending", substring = true) }
+        Espresso.pressBack()
+        waitForNoText("Hello back.")
+        rule.waitUntil("unsubscribed", SHELL_WAIT_MS) { server.subscribers == 0 }
+        // The Mac withdraws it while no chat listens.
+        server.withdrawAsTheMac("q-1")
+        rule.onAllNodesWithText("Echo chat")[0].performClick()
+        waitForText("Hello back.")
+        rule.waitUntil("the words back in the field", SHELL_WAIT_MS) { composerText() == "queued from the phone" }
+        rule.waitUntil("and in the draft store", SHELL_WAIT_MS) { draft() == "queued from the phone" }
+        rule.waitUntil("the ledger settled", SHELL_WAIT_MS) { runBlocking { owner().services.delivery.sends.list() }.isEmpty() }
+        rule.waitForIdle()
+        assertEquals("once", "queued from the phone", composerText())
+        assertFalse(shown("Delivery unknown"))
+        assertEquals(1, inputs("user_message").size)
     }
 
     private companion object {
