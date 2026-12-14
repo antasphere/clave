@@ -1,5 +1,6 @@
 package com.clave.core.transport
 
+import com.clave.core.contract.AccountOverride
 import com.clave.core.contract.AgentState
 import com.clave.core.contract.FileDelivery
 import com.clave.core.contract.LaunchProfileView
@@ -71,7 +72,12 @@ class ClaveServerClientTest {
                 } else {
                     ok("""{"id":"s2","cwd":"/tmp/scratch","folderName":"scratch","alive":true,"claudeSessionId":null,"piSessionId":null}""")
                 }
-            "POST /sessions/restart" -> ok("""{"id":"s1","cwd":"/tmp/scratch","folderName":"scratch","alive":true,"claudeSessionId":"c1","piSessionId":null}""")
+            "POST /sessions/restart" ->
+                if (body.contains("running")) {
+                    ok("""{"_tag":"SessionStartFailed","message":"This session is running; there is nothing to resume."}""", 422)
+                } else {
+                    ok("""{"id":"s1","cwd":"/tmp/scratch","folderName":"scratch","alive":true,"claudeSessionId":"c1","piSessionId":null,"resumed":true}""")
+                }
             "POST /sessions/stop" -> MockResponse().setResponseCode(204)
             "POST /sessions/write" -> when (json(body).jsonObject["id"]!!.jsonPrimitive.content) {
                 "empty" -> MockResponse().setResponseCode(204)
@@ -176,7 +182,7 @@ class ClaveServerClientTest {
         val info = c.sessions.start(StartSessionInput(cwd = "/tmp/scratch"))
         assertEquals("s2", info.id)
         c.sessions.stop("s1")
-        assertEquals("c1", c.sessions.restart("s1").claudeSessionId)
+        assertEquals("c1", c.sessions.restart("s1").info.claudeSessionId)
         assertTrue(c.sessions.capabilities("s1").images)
         val status = c.sessions.writeStatus("s1", "m 1")
         assertEquals(WriteStatusKind.Accepted, status.status)
@@ -207,6 +213,31 @@ class ClaveServerClientTest {
         assertNull(seen[3].body)
         assertNull(seen[3].contentType)
         assertJson("""{"requestId":"r1","response":{"type":"permission","optionId":"allow"}}""", seen[6].body)
+    }
+
+    @Test
+    fun `a restart names its account, its request id and whether it is a resume, and reads what came back`() = runBlocking {
+        val c = client()
+        val answer = c.sessions.restart(
+            "s1",
+            AccountOverride(claudeProfileId = "acct-play", claudeProfileLabel = "Play"),
+            requestId = "r-1",
+            resendRejected = true,
+        )
+        assertTrue(answer.resumed)
+        assertEquals("s1", answer.info.id)
+        c.sessions.restart("s1", requestId = "r-2", onlyIfStopped = true)
+        assertJson(
+            """{"id":"s1","account":{"claudeProfileId":"acct-play","claudeProfileLabel":"Play"},"requestId":"r-1","resendRejected":true}""",
+            seen[0].body,
+        )
+        assertJson("""{"id":"s1","account":{},"requestId":"r-2","onlyIfStopped":true}""", seen[1].body)
+        // A Resume of a session still running is the server's declared refusal, in its words.
+        val refused = serverErrorOf { c.sessions.restart("running", onlyIfStopped = true) }
+        assertEquals(ServerError.Kind.Refused, refused.kind)
+        assertEquals("SessionStartFailed", refused.failure?.tag)
+        assertEquals("This session is running; there is nothing to resume.", refused.message)
+        assertEquals(3, seen.size)
     }
 
     @Test

@@ -158,12 +158,33 @@ object Encode {
             put("type", "stop_task")
             put("taskId", input.taskId)
         }
+        is WithdrawMessage -> buildJsonObject {
+            put("type", "withdraw_message")
+            put("id", input.id)
+        }
     }
 
     /** `POST /sessions/write`. */
     fun writeSession(id: String, input: SessionWriteInput): JsonObject = buildJsonObject {
         put("id", id)
         put("input", sessionWriteInput(input))
+    }
+
+    /** The account a restart names; an empty object keeps the session's own. */
+    fun accountOverride(account: AccountOverride): JsonObject = buildJsonObject {
+        opt("claudeProfileId", account.claudeProfileId)
+        opt("claudeProfileLabel", account.claudeProfileLabel)
+        opt("codexAccountId", account.codexAccountId)
+        opt("codexAccountLabel", account.codexAccountLabel)
+    }
+
+    /** `POST /sessions/restart`. `account` is required by the contract, so it is always written. */
+    fun restartSession(input: RestartSessionInput): JsonObject = buildJsonObject {
+        put("id", input.id)
+        put("account", accountOverride(input.account))
+        opt("requestId", input.requestId)
+        opt("resendRejected", input.resendRejected)
+        opt("onlyIfStopped", input.onlyIfStopped)
     }
 
     fun requestResponse(response: RequestResponse): JsonObject = when (response) {

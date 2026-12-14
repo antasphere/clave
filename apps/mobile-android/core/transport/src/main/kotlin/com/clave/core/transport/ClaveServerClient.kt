@@ -1,5 +1,6 @@
 package com.clave.core.transport
 
+import com.clave.core.contract.AccountOverride
 import com.clave.core.contract.ClaudeAccountView
 import com.clave.core.contract.CodexAccountView
 import com.clave.core.contract.Decode
@@ -16,6 +17,8 @@ import com.clave.core.contract.RequestResponse
 import com.clave.core.contract.RequestSnapshot
 import com.clave.core.contract.ResolveOutcome
 import com.clave.core.contract.ResolveRequestInput
+import com.clave.core.contract.RestartSessionInput
+import com.clave.core.contract.RestartedSession
 import com.clave.core.contract.ServerFailure
 import com.clave.core.contract.ServerInfoView
 import com.clave.core.contract.Session
@@ -103,6 +106,8 @@ public class ClaveServerClient(
         public suspend fun start(input: StartSessionInput): SessionInfo =
             command("/sessions/start", Encode.startSession(input)) { Decode.sessionInfo(it) }
 
+        /** Stops the session where it runs: its process ended, its record released. The
+         *  server answers nothing on success; a refusal is its own failure, in its words. */
         public suspend fun stop(id: String) {
             command("/sessions/stop", buildJsonObject { put("id", id) }) { }
         }
@@ -112,14 +117,23 @@ public class ClaveServerClient(
         public suspend fun write(id: String, input: SessionWriteInput): WriteAnswer =
             command("/sessions/write", Encode.writeSession(id, input)) { Decode.writeAnswer(it) }
 
-        public suspend fun restart(id: String): SessionInfo =
+        /**
+         * The same tab restarted under the same id (`RestartSession`): on [account] (empty keeps
+         * the session's own), as a Resume refused while the session runs ([onlyIfStopped]),
+         * sending again the message an old account's limit rejected ([resendRejected]), under
+         * the caller's [requestId] so it knows its own `session.restarted`.
+         */
+        public suspend fun restart(
+            id: String,
+            account: AccountOverride = AccountOverride(),
+            requestId: String? = null,
+            onlyIfStopped: Boolean? = null,
+            resendRejected: Boolean? = null,
+        ): RestartedSession =
             command(
                 "/sessions/restart",
-                buildJsonObject {
-                    put("id", id)
-                    put("account", JsonObject(emptyMap()))
-                },
-            ) { Decode.sessionInfo(it) }
+                Encode.restartSession(RestartSessionInput(id, account, requestId, resendRejected, onlyIfStopped)),
+            ) { Decode.restartedSession(it) }
 
         /** The models the session may switch to (`GetSessionModels`); empty when its provider offers none. */
         public suspend fun models(id: String): List<ModelOption> =

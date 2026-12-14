@@ -99,11 +99,16 @@ public class ShellStore(
             is ServerEvent.SessionStateChanged -> touch(m, e.id, event.envelope.at)
             is ServerEvent.SessionTitleChanged -> touch(m, e.id, event.envelope.at)
             is ServerEvent.SessionRenamed -> touch(m, e.id, event.envelope.at)
+            // The tab came back under its id: the list and the groups say it as it is now.
+            is ServerEvent.SessionRestarted -> scope.launch {
+                reloadSessions(m)
+                run(m, Kind.Overview)
+            }
             is ServerEvent.Unknown -> when (e.tag) {
                 "sidebar.layout_changed", "sidebar.layout_removed", "sidebar.overview_changed" -> fromEvent(m, Kind.Overview)
                 "usage.claude_read" -> fromEvent(m, Kind.ClaudeUsage)
                 "usage.codex_read" -> fromEvent(m, Kind.CodexUsage)
-                "session.registered", "session.restarted", "session.closed", "session.removed" -> scope.launch {
+                "session.registered", "session.closed", "session.removed" -> scope.launch {
                     reloadSessions(m)
                     run(m, Kind.Overview)
                 }

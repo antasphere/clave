@@ -164,6 +164,31 @@ data class BackgroundTask(
  *  answer to a prompt, or an interrupt. */
 sealed interface SessionWriteInput
 
+/** One message written while the agent works and not taken by it yet (PRDCT-4566): it waits in
+ *  the stack above the composer until the agent takes it, then it is a `user_message` of its own. */
+data class WaitingMessage(
+    val id: String,
+    val text: String,
+    val attachments: List<Attachment>? = null,
+    /** The id the writing client minted, when it minted one. */
+    val clientMessageId: String? = null,
+)
+
+/** When the waiting messages go: after the running turn, or at the agent's next step. */
+enum class WaitingTakes(val wire: String) {
+    Turn("turn"), Step("step");
+    companion object { fun of(wire: String): WaitingTakes? = entries.firstOrNull { it.wire == wire } }
+}
+
+/** Why waiting messages left the session unsent, for the composer that takes them back. */
+enum class ReturnedWhy(val wire: String) {
+    Withdrawn("withdrawn"), Stopped("stopped"), Ended("ended"), Refused("refused");
+    companion object { fun of(wire: String): ReturnedWhy? = entries.firstOrNull { it.wire == wire } }
+}
+
+/** The messages that just left the waiting list unsent, and why. */
+data class ReturnedMessages(val why: ReturnedWhy, val messages: List<WaitingMessage>)
+
 /** The events of a session's stream, one per `type`. */
 sealed interface SessionEvent {
     data class UserMessage(
@@ -234,6 +259,14 @@ sealed interface SessionEvent {
 
     data class ProviderEvent(val provider: String, val payload: JsonElement? = null) : SessionEvent
 
+    /** The messages the agent has not taken yet, whole each time the list changes; [returned]
+     *  the ones that just left it unsent, for the composer. Live state, never in a page of the past. */
+    data class WaitingMessages(
+        val messages: List<WaitingMessage>,
+        val takes: WaitingTakes,
+        val returned: ReturnedMessages? = null,
+    ) : SessionEvent
+
     /** A member this phone does not know yet (a newer server's), or a known one this phone
      *  could not read: carried by its type so a page and the live stream keep going, and so
      *  its position still counts. Nothing reads it. */
@@ -261,6 +294,9 @@ data class SetPermissionMode(val mode: String) : SessionWriteInput
 
 /** Stops one background task (a subagent, a background shell) by its id. */
 data class StopTask(val taskId: String) : SessionWriteInput
+
+/** Takes a waiting message back before the agent reads it, by its id in the waiting list. */
+data class WithdrawMessage(val id: String) : SessionWriteInput
 
 // ── what a provider offers (GET /sessions/models, /sessions/commands) ──
 
@@ -381,6 +417,40 @@ data class SessionInfo(
 
 data class SessionCapabilities(val images: Boolean)
 
+/** The account a session restarts on (`AccountOverride`): the Claude account or the Codex
+ *  account, by id and label. Every field absent keeps the account the session runs on. */
+data class AccountOverride(
+    val claudeProfileId: String? = null,
+    val claudeProfileLabel: String? = null,
+    val codexAccountId: String? = null,
+    val codexAccountLabel: String? = null,
+) {
+    val isEmpty: Boolean get() = claudeProfileId == null && claudeProfileLabel == null && codexAccountId == null && codexAccountLabel == null
+
+    /** The account's id, whichever provider it is of. */
+    val accountId: String? get() = claudeProfileId ?: codexAccountId
+
+    /** The account's label, whichever provider it is of. */
+    val label: String? get() = claudeProfileLabel ?: codexAccountLabel
+}
+
+/**
+ * `POST /sessions/restart` (`RestartSession`): the same tab restarted under the same id.
+ * [onlyIfStopped] makes it a Resume, refused while the session runs; [resendRejected] sends
+ * again the message the old account's limit rejected; [requestId] lets the caller know its own
+ * `session.restarted` among the others.
+ */
+data class RestartSessionInput(
+    val id: String,
+    val account: AccountOverride = AccountOverride(),
+    val requestId: String? = null,
+    val resendRejected: Boolean? = null,
+    val onlyIfStopped: Boolean? = null,
+)
+
+/** The answer of a restart: the session as it came back, and whether the conversation came along. */
+data class RestartedSession(val info: SessionInfo, val resumed: Boolean, val requestId: String? = null)
+
 // ── settings/workspaces.ts ──
 
 data class WorkspaceView(
@@ -471,8 +541,25 @@ sealed interface ServerEvent {
     data class SessionTitleChanged(val id: String, val title: String) : ServerEvent
     data class SessionRenamed(val id: String, val name: String) : ServerEvent
     data class WorkspacesStateChanged(val workspaces: List<WorkspaceView>, val revision: Long, val instance: String) : ServerEvent
+
+    /** The session's CLI reported its account's limit, and which cap it hit. */
+    data class SessionLimitReported(val id: String, val scope: LimitScope, val resetsAt: Long? = null) : ServerEvent
+
+    /** The account served a turn again after the session's limit report: the report is closed. */
+    data class SessionLimitCleared(val id: String) : ServerEvent
+
+    /** The tab was restarted under the same id, on [account] (all absent: the account it had). */
+    data class SessionRestarted(val id: String, val requestId: String?, val resumed: Boolean, val account: AccountOverride) : ServerEvent
     /** Every other member of the server's union: carried by its tag, read by nobody here. */
     data class Unknown(val tag: String) : ServerEvent
+}
+
+/** Which cap a session's limit report names: a shared cap, the credits, one model family's, or nothing more. */
+sealed interface LimitScope {
+    data object Shared : LimitScope
+    data object Credits : LimitScope
+    data object Unknown : LimitScope
+    data class Family(val family: String) : LimitScope
 }
 
 data class ServerEventEnvelope(val id: String, val seq: Long, val at: Long, val event: ServerEvent)

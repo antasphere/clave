@@ -333,10 +333,31 @@ object Decode {
                 provider = str(o["provider"], "$path.provider"),
                 payload = o["payload"],
             )
+            "waiting_messages" -> SessionEvent.WaitingMessages(
+                messages = arr(o["messages"], "$path.messages", ::waitingMessage),
+                takes = lit(o["takes"], "$path.takes", WaitingTakes.entries) { it.wire },
+                returned = opt(o["returned"], "$path.returned") { v, p ->
+                    val r = obj(v, p)
+                    ReturnedMessages(
+                        why = lit(r["why"], "$p.why", ReturnedWhy.entries) { it.wire },
+                        messages = arr(r["messages"], "$p.messages", ::waitingMessage),
+                    )
+                },
+            )
             // A closed union on the server, but a newer server grows it before this phone
             // learns the member: carried by its type, read by nobody, never a refusal.
             else -> SessionEvent.Unknown(type)
         }
+    }
+
+    private fun waitingMessage(value: JsonElement?, path: String): WaitingMessage {
+        val o = obj(value, path)
+        return WaitingMessage(
+            id = str(o["id"], "$path.id"),
+            text = str(o["text"], "$path.text"),
+            attachments = opt(o["attachments"], "$path.attachments") { v, p -> arr(v, p, ::attachment) },
+            clientMessageId = opt(o["clientMessageId"], "$path.clientMessageId", ::str),
+        )
     }
 
     fun sessionStream(value: JsonElement, path: String = "stream"): SessionStream = sessionStreamOf(value, path)
@@ -420,6 +441,37 @@ object Decode {
             piProvider = opt(o["piProvider"], "$path.piProvider", ::str),
             piThinking = opt(o["piThinking"], "$path.piThinking", ::str),
         )
+    }
+
+    /** `RestartedSession`: the session info's fields beside `resumed` and the caller's `requestId`. */
+    fun restartedSession(value: JsonElement, path: String = "restarted"): RestartedSession {
+        val o = obj(value, path)
+        return RestartedSession(
+            info = sessionInfo(o, path),
+            resumed = bool(o["resumed"], "$path.resumed"),
+            requestId = opt(o["requestId"], "$path.requestId", ::str),
+        )
+    }
+
+    private fun accountOverride(value: JsonElement?, path: String): AccountOverride {
+        val o = obj(value, path)
+        return AccountOverride(
+            claudeProfileId = opt(o["claudeProfileId"], "$path.claudeProfileId", ::str),
+            claudeProfileLabel = opt(o["claudeProfileLabel"], "$path.claudeProfileLabel", ::str),
+            codexAccountId = opt(o["codexAccountId"], "$path.codexAccountId", ::str),
+            codexAccountLabel = opt(o["codexAccountLabel"], "$path.codexAccountLabel", ::str),
+        )
+    }
+
+    /** A limit report's cap: one of three words, or the model family whose own cap it is. */
+    private fun limitScope(value: JsonElement?, path: String): LimitScope {
+        if (value is JsonObject) return LimitScope.Family(str(value["family"], "$path.family"))
+        return when ((value as? JsonPrimitive)?.takeIf { it !is JsonNull && it.isString }?.content) {
+            "shared" -> LimitScope.Shared
+            "credits" -> LimitScope.Credits
+            "unknown" -> LimitScope.Unknown
+            else -> fail(path, "shared, credits, unknown or a family")
+        }
     }
 
     fun sessionCapabilities(value: JsonElement, path: String = "capabilities"): SessionCapabilities {
@@ -644,8 +696,8 @@ object Decode {
 
     fun serverEvent(value: JsonElement, path: String = "event"): ServerEvent = serverEventOf(value, path)
 
-    /** The server's event union grows with every domain; the phone reads five and carries
-     *  the rest by tag so a newer server never breaks an older phone. */
+    /** The server's event union grows with every domain; the phone reads the few it acts on
+     *  and carries the rest by tag so a newer server never breaks an older phone. */
     private fun serverEventOf(value: JsonElement?, path: String): ServerEvent {
         val o = obj(value, path)
         return when (val tag = nonEmpty(o["_tag"], "$path._tag")) {
@@ -659,6 +711,18 @@ object Decode {
                 title = str(o["title"], "$path.title"),
             )
             "session.renamed" -> ServerEvent.SessionRenamed(id = str(o["id"], "$path.id"), name = str(o["name"], "$path.name"))
+            "session.limit_reported" -> ServerEvent.SessionLimitReported(
+                id = str(o["id"], "$path.id"),
+                scope = limitScope(o["scope"], "$path.scope"),
+                resetsAt = opt(o["resetsAt"], "$path.resetsAt", ::long),
+            )
+            "session.limit_cleared" -> ServerEvent.SessionLimitCleared(id = str(o["id"], "$path.id"))
+            "session.restarted" -> ServerEvent.SessionRestarted(
+                id = str(o["id"], "$path.id"),
+                requestId = opt(o["requestId"], "$path.requestId", ::str),
+                resumed = bool(o["resumed"], "$path.resumed"),
+                account = accountOverride(o["account"], "$path.account"),
+            )
             "workspaces.state_changed" -> ServerEvent.WorkspacesStateChanged(
                 workspaces = arr(o["workspaces"], "$path.workspaces", ::workspaceOf),
                 revision = long(o["revision"], "$path.revision"),
