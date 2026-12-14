@@ -40,6 +40,11 @@ import org.json.JSONObject
  * Resume refused while it runs, as the server refuses it) and publishes `session.restarted`;
  * [queue] puts messages in the waiting list, told live as the server tells it, and a
  * `withdraw_message` write takes one out and hands it back; [publish] sends any server event.
+ *
+ * Reading in depth (PRDCT-6332): [say] streams an answer of the agent (a link to a file, a
+ * status card); `GET /files/read` answers the text [serveFile] put under a path, read from the
+ * chat's working folder, or refuses as the server does: a path outside the folder it is read
+ * from, or [refuseFiles] set, is a 422 `FileOperationFailed`.
  */
 class FakeMachineServer(
     private val token: String,
@@ -311,6 +316,41 @@ class FakeMachineServer(
         return json(200, answer.toString())
     }
 
+    /** The texts `GET /files/read` answers, by the path relative to the chat's folder. */
+    private val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Puts [content] at [path], relative to the chat's working folder (`/tmp/scratch`). */
+    fun serveFile(path: String, content: String) {
+        files[path] = content
+    }
+
+    /** When set, every file read is refused with this sentence, as an out-of-bounds path is. */
+    @Volatile var refuseFiles: String? = null
+
+    /** The agent says [text], final, at the next position, to the subscribed sockets. */
+    fun say(text: String) = synchronized(lock) {
+        stream(JSONObject().put("type", "assistant_text").put("delta", text).put("final", true).toString())
+    }
+
+    /** `GET /files/read`: the file under the root, as the server bounds it; outside it, refused. */
+    private fun readFile(root: String?, path: String?): MockResponse {
+        fun refused(message: String) =
+            json(422, JSONObject().put("_tag", "FileOperationFailed").put("code", "invalid_path").put("message", message).toString())
+        refuseFiles?.let { return refused(it) }
+        val relative = when {
+            root == null || path == null -> return refused("Choose an absolute server directory.")
+            path.startsWith("$root/") -> path.removePrefix("$root/")
+            path.startsWith("/") || path.split('/').contains("..") -> return refused("File is outside the requested directory.")
+            else -> path
+        }
+        if (root != "/tmp/scratch") return refused("File is outside the requested directory.")
+        val content = files[relative] ?: return json(422, """{"_tag":"FileOperationFailed","code":"io","message":"The file operation failed."}""")
+        return json(
+            200,
+            JSONObject().put("content", content).put("truncated", false).put("size", content.length).put("binary", false).toString(),
+        )
+    }
+
     /** Closes every open push socket with 1012, as a server restarting does. */
     fun dropPush() {
         for (socket in openSockets) socket.close(1012, "service restart")
@@ -396,6 +436,7 @@ class FakeMachineServer(
             "GET /accounts/codex" -> json(200, codexAccounts)
             "GET /usage/claude/snapshot" -> json(200, CLAUDE_USAGE)
             "GET /usage/codex/snapshot" -> json(200, "{}")
+            "GET /files/read" -> readFile(url?.queryParameter("root"), url?.queryParameter("path"))
             "GET /server/info" -> json(200, """{"version":"0.0.0-stand-in","installRef":null,"upgrade":{"supported":false,"state":"idle"},"name":"stand-in"}""")
             "GET /requests/pending" -> json(200, synchronized(lock) { if (resolved) NO_REQUESTS else ONE_REQUEST })
             "POST /requests/resolve" -> {
@@ -612,6 +653,8 @@ class FakeMachineServer(
             "GET /usage/claude/snapshot",
             "GET /usage/codex/snapshot",
             "GET /server/info",
+            // A file a link names, read-only (PRDCT-6332).
+            "GET /files/read",
         )
 
         /** Two models the echo chat may switch to, the first with its efforts, as `GET /sessions/models` answers them. */
