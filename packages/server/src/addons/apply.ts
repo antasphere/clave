@@ -70,6 +70,17 @@ export const filePageHash = (filePath: string, groupIndex: number): string =>
     .digest('hex')
     .slice(0, 12)
 
+/**
+ * The middle of an add-on page's key: the slug, then a short hash of the
+ * record's folder (PRDCT-6345). One server can hold two checkouts of one
+ * record (a second clone, a worktree): keyed by the slug alone they were one
+ * page, registered in turn with each folder and built again at every turn.
+ * Two workspaces reading the SAME checkout still share the page. The slug is
+ * cut so the whole stays a key's part (63 characters).
+ */
+export const recordPagePart = (slug: string, repoRoot: string): string =>
+  `${slug.slice(0, 54)}-${createHash('sha256').update(path.resolve(repoRoot)).digest('hex').slice(0, 8)}`
+
 /** A path an add-on gave, absolute against the record when it is relative. */
 const absolute = (value: string, base: string): string => path.resolve(base, value)
 
@@ -186,7 +197,7 @@ function applyToGroup(
           )
         continue
       }
-      const key = `${addon.id}/${slug}/${page.id}`
+      const key = `${addon.id}/${recordPagePart(slug, repoRoot)}/${page.id}`
       const pageDir = registry.dirOf(key)
       const own = { ...tokens, [PAGE_DIR_TOKEN]: pageDir }
       const folder =
