@@ -4,7 +4,11 @@ import com.clave.core.chat.DeliveryController
 import com.clave.core.chat.DeliveryMark
 import com.clave.core.chat.UnknownSend
 import com.clave.core.chat.draftGivenBack
+import com.clave.core.chat.returnedFiles
+import com.clave.core.chat.returnedNotice
+import com.clave.core.chat.returnedText
 import com.clave.core.contract.Attachment
+import com.clave.core.contract.ReturnedMessages
 import com.clave.core.state.ARRIVED_NOTHING_DISCARDED
 import com.clave.core.state.ARRIVED_NOTHING_SENT
 import com.clave.core.state.BEING_COMPLETED
@@ -182,4 +186,30 @@ internal fun composerAfterDelivered(
     if (storedDraft.isNotEmpty() || draft != sentText(previous)) return null
     if (sentFiles(previous).any { it in storedFiles }) return null
     return "" to withoutSent(attachments, previous)
+}
+
+/**
+ * The composer once the session handed messages back unsent (taken back, the turn stopped, the
+ * session ended, the agent refused them): their words AHEAD of what the field holds, the way a
+ * send that did not land comes back, their files ahead of the chips (none twice), and the
+ * sentence saying why. A message this phone sent ([ownIds]: those its delivery ledger holds or
+ * this chat sent) is its send's to give back, so it is left out here, and so is another tab's,
+ * never the person's to edit. Null when nothing comes back to this field.
+ */
+internal fun composerAfterReturned(
+    returned: ReturnedMessages,
+    ownIds: Set<String>,
+    draft: String,
+    attachments: List<Attachment>,
+): ComposerAfter? {
+    val back = returned.messages.filter { it.clientMessageId == null || it.clientMessageId !in ownIds }
+    val text = returnedText(back)
+    val files = returnedFiles(back)
+    if (text.isEmpty() && files.isEmpty()) return null
+    return ComposerAfter(
+        draft = draftGivenBack(text, draft),
+        attachments = files.filter { f -> attachments.none { it.id == f.id } } + attachments,
+        error = returnedNotice(returned.why, back.size),
+        clearsStored = false,
+    )
 }

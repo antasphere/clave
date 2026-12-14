@@ -51,6 +51,11 @@ import com.clave.ui.screens.PendingTurnView
 import com.clave.ui.screens.RequestSessionView
 import com.clave.ui.screens.RequestsScreenState
 import com.clave.ui.screens.UnknownSendView
+import com.clave.ui.screens.AccountSwitchView
+import com.clave.ui.screens.SessionBusy
+import com.clave.ui.screens.SessionTarget
+import com.clave.ui.screens.canSwitchAccount
+import com.clave.ui.screens.turnUnderway
 import com.clave.ui.screens.basename
 import com.clave.ui.screens.isChatProfile
 import com.clave.ui.screens.toReachability
@@ -75,6 +80,11 @@ data class ChatSessionState(
     val error: String? = null,
     /** [error] is a failed send's: its text is back in the field and can go again. */
     val errorRetry: Boolean = false,
+    /** The last word of information said in [error] (messages handed back to the field): while
+     *  [error] is still it, the notice is not a failure's. */
+    val infoText: String? = null,
+    /** The waiting messages whose take-back is on its way, by id. */
+    val takingBack: Set<String> = emptySet(),
     /**
      * The message on its way, or accepted and not said by the conversation yet: the transcript
      * draws it until [echoed], dimmed over "Sending…" only while its write is out. A send that
@@ -324,6 +334,10 @@ fun chatState(
     now: Long,
     title: String? = null,
     transcript: Transcript? = null,
+    /** The act under way on the session (a close, a resume, a switch), from the view model. */
+    busy: SessionBusy? = null,
+    /** The accounts the session may move to, once the switch sheet asked for them. */
+    accounts: AccountSwitchView? = null,
 ): ChatScreenState {
     val key = conversationKey(machineId, sessionId)
     val conversationState = store.conversations[key] ?: ConversationState()
@@ -335,10 +349,14 @@ fun chatState(
     val serverState = if (cursor.loaded || session == null) conversation.state else session.state
     val waiting = pendingOf(store, machineId).filter { it.sessionId == sessionId }
     val mark = chat.deliveryMark?.takeIf { !chat.sending }
+    val shownTitle = session?.let { it.title.ifEmpty { basename(it.cwd) } } ?: title?.takeIf { it.isNotEmpty() } ?: "Chat"
+    val machineName = store.machines.firstOrNull { it.id == machineId }?.name
+    val provider = session?.provider ?: ""
+    val ended = conversationEnded(conversationState)
     return ChatScreenState(
-        title = session?.let { it.title.ifEmpty { basename(it.cwd) } } ?: title?.takeIf { it.isNotEmpty() } ?: "Chat",
-        machineName = store.machines.firstOrNull { it.id == machineId }?.name,
-        provider = session?.provider ?: "",
+        title = shownTitle,
+        machineName = machineName,
+        provider = provider,
         blocks = drawn.blocks,
         status = phoneSessionState(serverState, store.fatal[key]).toStatus(),
         reachability = reachabilityOf(store, machineId),
@@ -346,7 +364,7 @@ fun chatState(
         hasOlder = hasMore(cursor),
         loadingOlder = cursor.loading,
         error = conversationState.error,
-        ended = conversationEnded(conversationState),
+        ended = ended,
         exitCode = conversation.exitCode,
         working = conversation.state == AgentState.Working,
         composer = ChatComposerState(
@@ -376,9 +394,25 @@ fun chatState(
         },
         workingSince = workingSince(conversation, pending),
         // Retry sends the draft again: not while a choice on an unknown delivery is still owed.
-        notice = chat.error?.let { ComposerNoticeView(it, retry = chat.errorRetry && chat.unknownSend == null && !chat.sending) },
+        notice = chat.error?.let {
+            ComposerNoticeView(it, retry = chat.errorRetry && chat.unknownSend == null && !chat.sending, info = it == chat.infoText)
+        },
         forms = chat.forms,
         workspaceName = session?.workspaceId?.let { id -> store.workspaces[machineId]?.firstOrNull { it.id == id }?.name },
+        // The actions act on the session as the list holds it; before it is listed, on what the chat knows.
+        session = SessionTarget(
+            id = sessionId,
+            title = shownTitle,
+            machineName = machineName,
+            switchable = canSwitchAccount(provider),
+            working = turnUnderway(if (cursor.loaded || session == null) conversation.state else session.state),
+            busy = busy,
+        ),
+        accounts = accounts,
+        // A Resume brings back a chat this phone talks to; a terminal is the Mac's to resume.
+        canResume = ended && session?.transport == Transport.Events,
+        limit = if (ended) null else limitNotice(store.limits[machineId]?.get(sessionId), provider, now),
+        waiting = if (ended) null else waitingStack(conversation, chat.takingBack),
     )
 }
 

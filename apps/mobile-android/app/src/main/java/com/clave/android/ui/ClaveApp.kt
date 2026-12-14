@@ -54,6 +54,7 @@ import com.clave.core.notifications.DeepLink
 import com.clave.core.notifications.PENDING_NOTIFICATION_KEY
 import com.clave.core.notifications.parseDeepLink
 import com.clave.core.state.LAST_MACHINE_KEY
+import com.clave.core.state.RestartOutcome
 import com.clave.core.state.conversationKey
 import com.clave.ui.components.Notice
 import com.clave.ui.components.NoticeAction
@@ -503,6 +504,9 @@ private fun ChatRoute(
     val chatState by chatFlow.collectAsStateWithLifecycle()
     val controlsFlow = remember(chat) { chat?.controls ?: MutableStateFlow(ChatControlsState()) }
     val controls by controlsFlow.collectAsStateWithLifecycle()
+    val ops by viewModel.sessionOps.collectAsStateWithLifecycle()
+    val shells by viewModel.shell.collectAsStateWithLifecycle()
+    val entry = routeEntry()
     val now = rememberNow(30_000)
     // Back on screen: a subscription another screen's retry let go is taken again.
     LaunchedEffect(chat) { chat?.ensureSubscribed() }
@@ -545,8 +549,17 @@ private fun ChatRoute(
     val conversation = store.conversations[conversationKey(machineId, sessionId)]?.conversation ?: emptyConversation
     // Grouped once per change of the conversation, not on every keystroke in the composer.
     val transcript = remember(conversation.entries, conversation.first) { transcriptOf(conversation) }
-    val screen = chatState(store, machineId, sessionId, chatState, now, title, transcript)
-    val workspaceId = store.sessions[machineId]?.firstOrNull { it.id == sessionId }?.workspaceId
+    val listed = store.sessions[machineId]?.firstOrNull { it.id == sessionId }
+    val provider = listed?.provider.orEmpty()
+    val screen = chatState(
+        store, machineId, sessionId, chatState, now, title, transcript,
+        busy = ops[conversationKey(machineId, sessionId)],
+        accounts = accountSwitchState(shells[machineId], provider, currentAccountOf(store, machineId, sessionId), now),
+    )
+    val workspaceId = listed?.workspaceId
+    // A restart answered: the session runs again under its id, so the conversation is subscribed
+    // afresh; a Resume refused because it runs after all shows it as it runs, the same way.
+    val restarted: (RestartOutcome) -> Unit = { outcome -> if (outcome !is RestartOutcome.Failed) chat?.resubscribe() }
     ChatScreen(
         state = screen.copy(
             controls = chatControlsView(screen.provider, conversation, controls),
@@ -569,6 +582,17 @@ private fun ChatRoute(
             onDismissNotice = { chat?.dismissError() },
             onRetryConnection = { chat?.retryConnection() },
             onNewChat = workspaceId?.let { id -> { nav.navigate(Routes.launch(machineId, id)) } },
+            onCloseSession = {
+                viewModel.closeSession(machineId, sessionId) {
+                    // Back to where the chat was opened from, which lists it no more; a chat the
+                    // person has left meanwhile, or one opened over nothing, is not popped from under them.
+                    if (nav.currentBackStackEntry === entry && !nav.popBackStack()) openRoot(nav, Routes.home(machineId))
+                }
+            },
+            onResume = { viewModel.resumeSession(machineId, sessionId, restarted) },
+            onOpenAccounts = { viewModel.refreshLimits(machineId) },
+            onSwitchAccount = { account, fromLimit -> viewModel.switchAccount(machineId, sessionId, provider, account, fromLimit, restarted) },
+            onTakeBack = { chat?.takeBack(it) },
         ),
         onBack = { nav.popBackStack() },
         onRequests = { nav.navigate(Routes.requests(machineId)) },

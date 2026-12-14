@@ -18,11 +18,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.clave.android.BuildConfig
 import com.clave.android.Development
+import com.clave.core.state.MachineShell
 import com.clave.core.state.ShellPrefs
+import com.clave.core.state.StoreState
 import com.clave.ui.screens.AccountsScreen
 import com.clave.ui.screens.HomeScreen
 import com.clave.ui.screens.MAC_ONLY_NOTICE
 import com.clave.ui.screens.QuickComposerActions
+import com.clave.ui.screens.SessionActionsHost
 import com.clave.ui.screens.SessionsScreen
 import com.clave.ui.screens.SettingsScreen
 import com.clave.ui.screens.basename
@@ -112,6 +115,7 @@ internal fun HomeRoute(
         onRefresh = { viewModel.pullMachine(machineId) },
         onRetry = { viewModel.retryMachine(machineId) },
         onMacOnly = { viewModel.showNotice(MAC_ONLY_NOTICE) },
+        sessionActions = listActions(viewModel, store, shell[machineId], machineId, now),
     )
 }
 
@@ -173,6 +177,22 @@ internal fun SessionsRoute(nav: NavHostController, viewModel: ClaveViewModel, ma
         onComposing = { composing = it },
         onRetry = { viewModel.retryMachine(machineId) },
         onMacOnly = { viewModel.showNotice(MAC_ONLY_NOTICE) },
+        sessionActions = listActions(viewModel, store, shell[machineId], machineId, now),
+    )
+}
+
+/**
+ * What a long press on a session's row acts with, on [machineId]: close it, switch its account.
+ * The row says the act under way with a spinner; the lists change once the server says so.
+ */
+@Composable
+private fun listActions(viewModel: ClaveViewModel, store: StoreState, shell: MachineShell?, machineId: String, now: Long): SessionActionsHost {
+    val ops by viewModel.sessionOps.collectAsStateWithLifecycle()
+    return sessionActionsHost(
+        store, shell, machineId, ops, now,
+        onClose = { s -> viewModel.closeSession(machineId, s.id) },
+        onOpenAccounts = { viewModel.refreshLimits(machineId) },
+        onSwitch = { s, account -> viewModel.switchAccount(machineId, s.id, s.provider, account, fromLimit = false) },
     )
 }
 

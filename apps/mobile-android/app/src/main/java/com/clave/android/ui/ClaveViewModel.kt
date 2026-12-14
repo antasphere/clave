@@ -20,7 +20,12 @@ import com.clave.core.devices.MachineAddress
 import com.clave.core.devices.PairingState
 import com.clave.core.notifications.PushCleanupResult
 import com.clave.core.notifications.TokenRegistration
+import com.clave.core.contract.AccountOverride
 import com.clave.core.state.LAST_MACHINE_KEY
+import com.clave.core.state.RestartOutcome
+import com.clave.core.state.conversationKey
+import com.clave.ui.screens.AccountChoice
+import com.clave.ui.screens.SessionBusy
 import com.clave.core.state.MachineShell
 import com.clave.core.state.ShellPrefs
 import com.clave.core.state.ShellStore
@@ -154,6 +159,11 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
     /** Per machine, the server's sentence when it would not start a session. */
     val refusals: StateFlow<Map<String, String>> = _refusals.asStateFlow()
 
+    private val _sessionOps = MutableStateFlow<Map<String, SessionBusy>>(emptyMap())
+
+    /** By conversation key, the act under way on a session: a close, a resume, a switch of its account. One at a time. */
+    val sessionOps: StateFlow<Map<String, SessionBusy>> = _sessionOps.asStateFlow()
+
     private val _pairing = MutableStateFlow<PairingState?>(null)
 
     /** The pairing under way or settled; null before it began. */
@@ -223,6 +233,7 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
                 _requestNotices.value = emptyMap()
                 _starting.value = emptyMap()
                 _refusals.value = emptyMap()
+                _sessionOps.value = emptyMap()
                 _addressError.value = null
                 _addingAddress.value = false
                 _prefs.value = emptyMap()
@@ -735,6 +746,89 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
     fun resetPairing() {
         pairingStop()
         _pairing.value = null
+    }
+
+    // ── a session's life ──
+
+    /** Marks [op] under way on [key], unless an act already is: answers whether this one may go. */
+    private fun beginOp(key: String, op: SessionBusy): Boolean {
+        var began = false
+        _sessionOps.update {
+            if (key in it) {
+                it
+            } else {
+                began = true
+                it + (key to op)
+            }
+        }
+        return began
+    }
+
+    /**
+     * Closes a session on its machine, once the person confirmed: the agent stops there and its
+     * tab closes. [onClosed] once the server said so (the lists were read again by then); a
+     * refusal is the notice, in the server's sentence.
+     */
+    fun closeSession(machineId: String, sessionId: String, onClosed: () -> Unit = {}) {
+        val owner = services.owner.value ?: return
+        val key = conversationKey(machineId, sessionId)
+        if (!beginOp(key, SessionBusy.Closing)) return
+        viewModelScope.launch {
+            try {
+                val outcome = owner.store.stopSession(machineId, sessionId)
+                if (outcome.ok) onClosed() else showNotice(outcome.error ?: "The session could not be closed.")
+            } finally {
+                _sessionOps.update { it - key }
+            }
+        }
+    }
+
+    /**
+     * Resume on an ended session: a restart only if it is stopped, on the account it had. A
+     * refusal because it runs after all is no failure ([RestartOutcome.Running]); a session
+     * that came back without its conversation says so.
+     */
+    fun resumeSession(machineId: String, sessionId: String, onDone: (RestartOutcome) -> Unit = {}) =
+        restart(machineId, sessionId, SessionBusy.Resuming, AccountOverride(), onlyIfStopped = true, resendRejected = false, onDone)
+
+    /**
+     * Moves a session of [provider] to [account]; [fromLimit]: asked from the limit notice, so the
+     * message the old account refused is sent again on the new one.
+     */
+    fun switchAccount(
+        machineId: String,
+        sessionId: String,
+        provider: String,
+        account: AccountChoice,
+        fromLimit: Boolean,
+        onDone: (RestartOutcome) -> Unit = {},
+    ) = restart(machineId, sessionId, SessionBusy.Switching, accountOverrideOf(provider, account), onlyIfStopped = false, resendRejected = fromLimit, onDone)
+
+    private fun restart(
+        machineId: String,
+        sessionId: String,
+        op: SessionBusy,
+        account: AccountOverride,
+        onlyIfStopped: Boolean,
+        resendRejected: Boolean,
+        onDone: (RestartOutcome) -> Unit,
+    ) {
+        val owner = services.owner.value ?: return
+        val key = conversationKey(machineId, sessionId)
+        if (!beginOp(key, op)) return
+        viewModelScope.launch {
+            try {
+                val outcome = owner.store.restartSession(machineId, sessionId, account, onlyIfStopped, resendRejected)
+                when (outcome) {
+                    is RestartOutcome.Failed -> showNotice(outcome.message)
+                    is RestartOutcome.Restarted -> if (!outcome.resumed) showNotice(STARTED_FRESH)
+                    is RestartOutcome.Running -> Unit
+                }
+                onDone(outcome)
+            } finally {
+                _sessionOps.update { it - key }
+            }
+        }
     }
 
     // ── chat ──

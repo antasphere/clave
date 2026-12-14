@@ -23,6 +23,8 @@ import com.clave.core.chat.openRequests
 import com.clave.core.contract.Attachment
 import com.clave.core.contract.FormAnswer
 import com.clave.core.contract.PermissionResponse
+import com.clave.core.contract.ReturnedMessages
+import com.clave.core.contract.ServerEvent
 import com.clave.core.contract.SessionWriteInput
 import com.clave.core.contract.SetEffort
 import com.clave.core.contract.SetModel
@@ -136,6 +138,15 @@ class ChatSession(
     private var closeChat: (() -> Unit)? = null
     private var offMarks: (() -> Unit)? = null
     private var offSends: (() -> Unit)? = null
+    private var offReturned: (() -> Unit)? = null
+    private var restarts: Job? = null
+
+    /**
+     * The ids of the messages this chat sent, once their send ended. A message of these that the
+     * session hands back is given back by its send's own end (a refusal said by the ledger),
+     * never a second time by the hand-back.
+     */
+    private val sentHere: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private var draftWrite: Job? = null
     private val attaching = Mutex()
 
@@ -149,6 +160,19 @@ class ChatSession(
         offMarks = delivery.marks.subscribe { scope.launch { readDelivery() } }
         // A settled send's entry leaves the ledger after its mark's write: the card goes then.
         offSends = delivery.sends.subscribe { scope.launch { readDelivery() } }
+        // Messages the session hands back unsent come back to the field, ahead of what is typed.
+        offReturned = store.onReturned(machineId, sessionId) { returned -> scope.launch { giveBack(returned) } }
+        // The tab restarted under its id by someone else (the Mac moved it to another account): its
+        // process is a new one, so the conversation is subscribed again. Its own restarts this
+        // chat's caller resubscribes when they answer.
+        restarts = scope.launch {
+            store.events.collect { heard ->
+                val event = heard.envelope.event
+                if (heard.machineId == machineId && event is ServerEvent.SessionRestarted && event.id == sessionId && !store.isOwnRestart(event.requestId)) {
+                    resubscribe()
+                }
+            }
+        }
         scope.launch {
             val text = drafts.get(machineId, sessionId)
             val restored = owner.kv.get(attachmentKey)?.let(::decodeAttachments).orEmpty()
@@ -195,6 +219,56 @@ class ChatSession(
     }
 
     /**
+     * The session restarted under its id (a Resume, an account switch): its old subscription
+     * ended with its old process, so the conversation is subscribed afresh on the same
+     * connection, and the snapshot that follows is the restarted session's. Nothing is sent.
+     */
+    fun resubscribe() {
+        if (closed) return
+        scope.launch {
+            val previous = closeChat
+            closeChat = null
+            previous?.invoke()
+            subscribe()
+        }
+    }
+
+    /**
+     * "Take back" on a waiting message: one `withdraw_message` write by its id, at most one at a
+     * time per message. The session then hands it back, and [giveBack] puts it in the field.
+     */
+    fun takeBack(messageId: String) {
+        if (closed || messageId in _state.value.takingBack) return
+        _state.update { it.copy(takingBack = it.takingBack + messageId) }
+        scope.launch {
+            try {
+                val outcome = store.withdrawMessage(machineId, sessionId, messageId)
+                if (!outcome.ok) _state.update { it.copy(error = outcome.error, errorRetry = false) }
+            } finally {
+                _state.update { it.copy(takingBack = it.takingBack - messageId) }
+            }
+        }
+    }
+
+    /**
+     * Messages the session handed back unsent: their words go back in the field AHEAD of what is
+     * typed, their files back on the chips, the way a send that did not land gives its own back,
+     * and the stores hold what the field shows. A message this phone sent is its send's to give
+     * back (the ledger holds it until its refusal is settled, and its end puts it back), so it is
+     * left out here; so is another tab's, which is never the person's to edit.
+     */
+    private suspend fun giveBack(returned: ReturnedMessages) {
+        val own = delivery.sends.forSession(machineId, sessionId).mapTo(HashSet()) { it.clientMessageId } + synchronized(sentHere) { sentHere.toSet() }
+        var given = false
+        _state.update {
+            val after = composerAfterReturned(returned, own, it.draft, it.attachments) ?: return@update it
+            given = true
+            it.copy(draft = after.draft, attachments = after.attachments, error = after.error, errorRetry = false, infoText = after.error)
+        }
+        if (given) storeComposer()
+    }
+
+    /**
      * The chat is on screen again: a conversation another screen's retry (or a forgotten
      * machine) left without its subscription is subscribed again.
      */
@@ -213,6 +287,8 @@ class ChatSession(
         closed = true
         offMarks?.invoke()
         offSends?.invoke()
+        offReturned?.invoke()
+        restarts?.cancel()
         closeChat?.invoke()
         closeChat = null
         val text = _state.value.draft
@@ -443,7 +519,9 @@ class ChatSession(
             var retry = false
             var sentAs: String? = null
             try {
-                when (val outcome = store.resend(machineId, sessionId, unknown.clientMessageId, text, files)) {
+                val outcome = store.resend(machineId, sessionId, unknown.clientMessageId, text, files)
+                sentHere += outcome.clientMessageId
+                when (outcome) {
                     is SendOutcome.Sent -> {
                         delivered = true
                         // Answered with the first id: that message had arrived, none went now.
@@ -530,7 +608,10 @@ class ChatSession(
                 // The store clears the draft only when the stored one is the text sent.
                 draftWrite?.cancel()
                 drafts.set(machineId, sessionId, text)
-                when (val outcome = call(text, attachments)) {
+                val outcome = call(text, attachments)
+                // Its id is this chat's from now on: a hand-back of it is its send's to give back.
+                sentHere += outcome.clientMessageId
+                when (outcome) {
                     is SendOutcome.Sent -> {
                         // Its own write: what it sent leaves. "It had arrived": only what the first message carried.
                         val after = composerAfterSent(outcome.clientMessageId, unknownAtStart, text, attachments, text, attachments)
