@@ -174,6 +174,9 @@ suspend fun settleSend(
             endSend(send, SendEnd(SendEnd.Kind.Rejected, outcome.reason, now()), sends, marks, drafts, clearAttachments, giveBackAttachments)
         is SendOutcome.Unknown -> {
             if (outcome.completionRefused) sends.markCompletionRefused(send.clientMessageId)
+            // A send the machine held for its agent and can no longer account for (a server that
+            // restarted forgot its queue): in doubt again, so the card and its two choices are offered.
+            sends.markWaiting(send.clientMessageId, waiting = false)
             marks.set(send.machineId, send.sessionId, DeliveryMark(DeliveryMark.Kind.Unknown, send.clientMessageId, outcome.reason, now()))
         }
         is SendOutcome.Failed -> Unit
@@ -574,6 +577,66 @@ class DeliveryController(
         }
     }
 
+    /** Who hears that a waiting send ended handed back: its words are back in the draft store, and an open field takes them too. */
+    private val waitingGivenBack = java.util.concurrent.CopyOnWriteArraySet<(UnknownSend) -> Unit>()
+
+    /**
+     * Calls [listener] with every send the machine had held in its agent's waiting list once its
+     * end as not delivered has given its words back to the draft store, whichever road ended it
+     * (the hand-back heard live, the reconnection pass, a reconciliation, a start finishing what a
+     * process left): an open chat takes the same words into its field. Answers the unsubscribe.
+     */
+    fun onWaitingGivenBack(listener: (UnknownSend) -> Unit): () -> Unit {
+        waitingGivenBack.add(listener)
+        return { waitingGivenBack.remove(listener) }
+    }
+
+    /** The waiting sends being asked about now, so a second reconciliation leaves them alone. */
+    private val askingWaiting = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * The waiting sends of [sessionId] that the session's list no longer names ([named]: the ids it
+     * holds or just handed back, empty once its process has ended or was stopped): the agent took
+     * them, or they were handed back while the phone did not hear it, or the machine forgot them.
+     * Each is asked about once on the status route, never written again (an `absent` is unknown):
+     * taken settles as sent, refused ends as not delivered (its words given back once), and one the
+     * machine cannot account for is unknown, no longer waiting, so its card offers the two choices.
+     */
+    suspend fun reconcileWaiting(
+        machineId: String,
+        sessionId: String,
+        named: Set<String>,
+        status: suspend (UnknownSend) -> WriteStatus,
+    ) {
+        val candidates = sends.forSession(machineId, sessionId).filter {
+            it.waiting && !it.decided && it.clientMessageId !in named && !active.contains(it.clientMessageId)
+        }
+        for (candidate in candidates) {
+            if (!askingWaiting.add(candidate.clientMessageId)) continue
+            try {
+                passLock(machineId).withLock {
+                    val send = sends.forSession(machineId, sessionId).firstOrNull { it.clientMessageId == candidate.clientMessageId && it.waiting && !it.decided }
+                        ?: return@withLock
+                    val ports = object : SendPorts {
+                        override suspend fun write(clientMessageId: String): WriteAnswer = error("a waiting send is never written again")
+                        override suspend fun status(clientMessageId: String): WriteStatus = status(send)
+                        override suspend fun sleep(ms: Long) = this@DeliveryController.sleep(ms)
+                        override fun now(): Long = clock.now()
+                    }
+                    val outcome = reconcile(send.clientMessageId, ports, SendOptions(), mayRetry = false)
+                    noteSettled(send.clientMessageId, outcome)
+                    settleSend(send, outcome, sends, marks, drafts, clock::now, clearAttachments, giveBackAttachments)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Not asked this time: the next list, exit or pass asks again.
+            } finally {
+                askingWaiting.remove(candidate.clientMessageId)
+            }
+        }
+    }
+
     /** The records a refused send carried go back in the attachment draft, ahead of the files kept; one already there is not added twice. */
     private val giveBackAttachments: suspend (UnknownSend) -> Unit = { send ->
         val sent = send.attachments.orEmpty().map(AttachmentJson::encode)
@@ -583,6 +646,8 @@ class DeliveryController(
             val missing = sent.filterNot { it in kept }
             if (missing.isNotEmpty()) kv.set(key, JsonArray(missing + kept).toString())
         }
+        // Its words are in the draft store now: an open field takes them too (finishEnd's give-back runs this last).
+        if (send.waiting && send.end?.kind == SendEnd.Kind.Rejected) for (listener in waitingGivenBack) listener(send)
     }
 
     /** What [begin] left, the send's write not having left the phone. */

@@ -212,11 +212,14 @@ class UnknownSends(private val store: KeyValueStore) {
         ended
     }
 
-    /** Records that the machine holds this send in its agent's waiting list; false when it is decided or gone. */
-    suspend fun markWaiting(clientMessageId: String): Boolean = writing.withLock {
+    /**
+     * Records whether the machine holds this send in its agent's waiting list ([waiting] false: it
+     * no longer says so, and the send is in doubt again); false when it is decided or gone.
+     */
+    suspend fun markWaiting(clientMessageId: String, waiting: Boolean = true): Boolean = writing.withLock {
         val sends = list()
         val entry = sends.firstOrNull { it.clientMessageId == clientMessageId && !it.decided } ?: return@withLock false
-        if (!entry.waiting) write(sends.map { if (it.clientMessageId == clientMessageId) it.copy(waiting = true) else it })
+        if (entry.waiting != waiting) write(sends.map { if (it.clientMessageId == clientMessageId) it.copy(waiting = waiting) else it })
         true
     }
 

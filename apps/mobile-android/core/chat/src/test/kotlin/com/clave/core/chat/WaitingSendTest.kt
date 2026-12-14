@@ -161,4 +161,93 @@ class WaitingSendTest {
         assertEquals("Also the tests", again.drafts.get("m", "s"))
         assertTrue(again.delivery.sends.list().isEmpty())
     }
+
+    @Test
+    fun `a waiting send the machine can no longer account for is in doubt again, with its card`() = runTest {
+        val first = Env()
+        first.sendWaiting()
+        // The server restarted and forgot its queue: its status route answers unknown.
+        val again = Env(first.kv)
+        var writes = 0
+        again.delivery.reconnect(
+            "m", emptyList(),
+            write = { writes++; WriteAnswer(WriteAnswerStatus.Accepted) },
+            status = { WriteStatus(WriteStatusKind.Unknown, reason = "the server restarted") },
+            refreshRequests = {}, refreshHistory = { _, _ -> },
+        )
+        val entry = again.delivery.sends.list().single()
+        assertFalse("no longer waiting", entry.waiting)
+        assertEquals("its card", DeliveryMark.Kind.Unknown, again.delivery.marks.get("m", "s")!!.kind)
+        assertEquals("the person decides before the next message", send.clientMessageId, again.delivery.unsettled("m", "s")?.clientMessageId)
+        assertEquals(0, writes)
+        // Discard then drops it, as for any send of unknown outcome.
+        assertEquals(DeliveryController.DiscardResult.Discarded, again.delivery.discard("m", "s", send.clientMessageId))
+        assertTrue(again.delivery.sends.list().isEmpty())
+    }
+
+    private suspend fun Env.reconcileWith(status: WriteStatus, named: Set<String> = emptySet()): Int {
+        var asks = 0
+        delivery.reconcileWaiting("m", "s", named) { asks++; status }
+        return asks
+    }
+
+    @Test
+    fun `a waiting send the list no longer names is asked about once and given back once when refused`() = runTest {
+        val env = Env()
+        env.sendWaiting()
+        env.drafts.set("m", "s", "typed since")
+        val heard = mutableListOf<UnknownSend>()
+        env.delivery.onWaitingGivenBack { heard += it }
+        assertEquals(1, env.reconcileWith(WriteStatus(WriteStatusKind.Rejected, reason = "withdrawn before the agent read it")))
+        assertEquals("Also the tests\n\ntyped since", env.drafts.get("m", "s"))
+        assertEquals(listOf(send.clientMessageId), heard.map { it.clientMessageId })
+        assertTrue(env.delivery.sends.list().isEmpty())
+        assertEquals("nothing left to ask", 0, env.reconcileWith(WriteStatus(WriteStatusKind.Rejected)))
+        assertEquals("Also the tests\n\ntyped since", env.drafts.get("m", "s"))
+        assertEquals(1, heard.size)
+    }
+
+    @Test
+    fun `a waiting send the list still names is not asked about, and one taken meanwhile is the conversation's`() = runTest {
+        val env = Env()
+        env.sendWaiting()
+        assertEquals(0, env.reconcileWith(WriteStatus(WriteStatusKind.Accepted), named = setOf(send.clientMessageId)))
+        assertTrue(env.delivery.sends.list().single().waiting)
+        assertEquals(1, env.reconcileWith(WriteStatus(WriteStatusKind.Accepted)))
+        assertTrue(env.delivery.sends.list().isEmpty())
+        assertNull(env.delivery.marks.get("m", "s"))
+    }
+
+    @Test
+    fun `a waiting send nobody can account for after the list is unknown with its card, never written again`() = runTest {
+        val env = Env()
+        env.sendWaiting()
+        env.reconcileWith(WriteStatus(WriteStatusKind.Absent))
+        val entry = env.delivery.sends.list().single()
+        assertFalse(entry.waiting)
+        assertEquals(DeliveryMark.Kind.Unknown, env.delivery.marks.get("m", "s")!!.kind)
+    }
+
+    @Test
+    fun `the live hand-back ends only a send the ledger marks waiting`() = runTest {
+        val env = Env()
+        // Unknown, not waiting: the person's card answers for it, never the hand-back.
+        env.delivery.begin(send)
+        env.delivery.finish(send, SendOutcome.Unknown(send.clientMessageId, "lost"))
+        assertNull(env.delivery.settleWaiting("m", "s", send.clientMessageId, SendOutcome.Rejected(send.clientMessageId, "withdrawn")))
+        assertTrue(env.delivery.sends.list().single().end == null)
+        assertEquals("", env.drafts.get("m", "s"))
+    }
+
+    @Test
+    fun `the live hand-back leaves a waiting send whose own write is still out to that send`() = runTest {
+        val env = Env()
+        env.delivery.begin(send)
+        env.delivery.sends.markWaiting(send.clientMessageId)
+        assertNull(env.delivery.settleWaiting("m", "s", send.clientMessageId, SendOutcome.Rejected(send.clientMessageId, "withdrawn")))
+        assertTrue(env.delivery.sends.list().single().end == null)
+        // Its own end gives it back, once.
+        env.delivery.finish(send, SendOutcome.Rejected(send.clientMessageId, "withdrawn"))
+        assertEquals("Also the tests", env.drafts.get("m", "s"))
+    }
 }
