@@ -77,6 +77,11 @@ A file the server refuses is refused with the field and the reason
 (`pages[0].icon: is not one of …`, `match.file: must stay inside the repository`).
 The server keeps the file at `<server data>/addons/<id>.json` with its digest
 (sha256 of the text as added), the time it was added and the path it came from.
+It keeps it twice: as the server read it that day, and as it was written. Every
+start reads the written text again while it is still the one the digest names, so
+a field the server learnt in an upgrade is there without adding the file again. An
+add-on added before the written text was kept (3.1.0-beta.13 or older) stays as it
+was read: add its file once more after the upgrade.
 
 ## The match
 
@@ -188,7 +193,9 @@ group's folder; one pointing elsewhere is dropped with a line in the server's lo
 The server builds and serves every page, wherever the window is:
 
 - **Where.** Each page's output folder is
-  `<server data>/pages/<add-on id, or "file">/<slug, or a short hash of the .clave path and group>/<page id>/`,
+  `<server data>/pages/<add-on id, or "file">/<slug and a short hash of the record's folder, or a short hash of the .clave path and group>/<page id>/`
+  (the record's folder is in it so that two checkouts of one record on one server are two pages, each built from its own;
+  the folder as its path is written, so one checkout reached through a link is a second page of the same record),
   and that path, relative to `pages/`, is the page's `key`: a window names a page by
   its key alone and never hands the server a command. The definition is written
   beside it (`<key>.json`), and the build's log too (`<key>.log`, its last 200 lines).

@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -25,11 +26,13 @@ import {
 } from '../workspace-files/files'
 import { describeElevated, sanitizeElevated } from '../workspace-files/trust'
 import { AddonFileRefused, AddonStore } from './store'
+import { isPageKey } from './pages'
 import {
   applyAddons,
   filePageHash,
   matchSlug,
   realPathOf,
+  recordPagePart,
   repositoryRootOf,
   wrapPrompt
 } from './apply'
@@ -149,6 +152,85 @@ describe('the store', () => {
     expect(store.all()).toEqual([])
   })
 
+  it('keeps the file as written, and reads again what an older server dropped (PRDCT-6344)', () => {
+    const written = addon({
+      workspace: 'tasks.{{slug}}',
+      pages: [
+        {
+          id: 'board',
+          title: 'Board',
+          icon: 'bolt',
+          color: 'purple',
+          folder: 'board',
+          placement: 'toolbar'
+        }
+      ]
+    })
+    files.addAddon(written, '/a/tasks.json')
+    const path = join(dataDir, 'addons', 'tasks.json')
+    const document = JSON.parse(readFileSync(path, 'utf-8'))
+    expect(document.raw).toBe(written)
+    // The document as a server from before those two fields kept it: read without them, the same sha.
+    const { workspace: _w, ...older } = document.file
+    void _w
+    const dropped = {
+      ...document,
+      file: {
+        ...older,
+        pages: older.pages.map((page: Record<string, unknown>) =>
+          Object.fromEntries(Object.entries(page).filter(([field]) => field !== 'placement'))
+        )
+      }
+    }
+    writeFileSync(path, JSON.stringify(dropped, null, 2))
+    const upgraded = new AddonStore(fileWorkspaceFilesStorage(dataDir))
+    expect(upgraded.get('tasks')?.file.workspace).toBe('tasks.{{slug}}')
+    expect(upgraded.get('tasks')?.file.pages[0]?.placement).toBe('toolbar')
+    expect(upgraded.get('tasks')).not.toHaveProperty('raw')
+    expect(upgraded.summaries()[0]).toMatchObject({
+      sha256: document.sha256,
+      source: '/a/tasks.json'
+    })
+
+    // A document from before the written file was kept stays as it was read: nothing to read again.
+    const { raw: _r, ...before } = dropped
+    void _r
+    writeFileSync(path, JSON.stringify(before, null, 2))
+    const still = new AddonStore(fileWorkspaceFilesStorage(dataDir)).get('tasks')
+    expect(still?.file.workspace).toBeUndefined()
+    expect(still?.file.pages[0]).not.toHaveProperty('placement')
+
+    // A written text that is no longer the one added (another sha) is not trusted over the stored copy.
+    writeFileSync(
+      path,
+      JSON.stringify({ ...dropped, raw: addon({ workspace: 'other.{{slug}}' }) }, null, 2)
+    )
+    expect(
+      new AddonStore(fileWorkspaceFilesStorage(dataDir)).get('tasks')?.file.workspace
+    ).toBeUndefined()
+
+    // A written text this server refuses today (a rule added since) never loses the add-on: the read copy stands.
+    const refusedNow = addon({ workspace: 'tasks' })
+    const sha256Of = (text: string): string => createHash('sha256').update(text).digest('hex')
+    writeFileSync(
+      path,
+      JSON.stringify({ ...dropped, sha256: sha256Of(refusedNow), raw: refusedNow }, null, 2)
+    )
+    const kept = new AddonStore(fileWorkspaceFilesStorage(dataDir))
+    expect(kept.all().map((a) => a.id)).toEqual(['tasks'])
+    expect(kept.get('tasks')?.file.workspace).toBeUndefined()
+
+    // A written text that names another add-on is not this document's: the read copy stands.
+    const another = addon({ id: 'other', workspace: 'other.{{slug}}' })
+    writeFileSync(
+      path,
+      JSON.stringify({ ...dropped, sha256: sha256Of(another), raw: another }, null, 2)
+    )
+    const own = new AddonStore(fileWorkspaceFilesStorage(dataDir)).get('tasks')
+    expect(own?.file.id).toBe('tasks')
+    expect(own?.file.workspace).toBeUndefined()
+  })
+
   it('keeps the add-ons on disk, under addons/<id>.json, across instances', () => {
     files.addAddon(addon(), '/a/tasks.json')
     const stored = JSON.parse(readFileSync(join(dataDir, 'addons', 'tasks.json'), 'utf-8'))
@@ -207,7 +289,10 @@ describe('a read with the add-ons applied', () => {
     files.addAddon(addon(), 'x')
     const file = repo('acme', 'project: acme\n')
     const group = single(await files.read(file))
-    const pageDir = join(dataDir, 'pages', 'tasks', 'acme', 'board')
+    // The slug and a short hash of the record's folder (PRDCT-6345).
+    const part = recordPagePart('acme', join(root, 'acme'))
+    expect(part).toMatch(/^acme-[0-9a-f]{8}$/)
+    const pageDir = join(dataDir, 'pages', 'tasks', part, 'board')
     expect(group.pages).toEqual([
       {
         id: 'board',
@@ -216,7 +301,7 @@ describe('a read with the add-ons applied', () => {
         color: 'purple',
         build: `tasks page build 'acme' --out '${pageDir}'`,
         watch: [join(root, 'acme', 'knowledge', 'board')],
-        key: 'tasks/acme/board',
+        key: `tasks/${part}/board`,
         source: 'addon:tasks'
       },
       {
@@ -225,12 +310,12 @@ describe('a read with the add-ons applied', () => {
         icon: 'eye',
         color: 'teal',
         folder: join(root, 'acme', 'notes'),
-        key: 'tasks/acme/notes',
+        key: `tasks/${part}/notes`,
         source: 'addon:tasks'
       }
     ])
-    expect(files.pages.get('tasks/acme/board')).toEqual({
-      key: 'tasks/acme/board',
+    expect(files.pages.get(`tasks/${part}/board`)).toEqual({
+      key: `tasks/${part}/board`,
       title: 'Board',
       build: `tasks page build 'acme' --out '${pageDir}'`,
       cwd: join(root, 'acme'),
@@ -239,7 +324,7 @@ describe('a read with the add-ons applied', () => {
     })
     // Kept beside the folder: a server that restarts still knows it.
     const fresh = new WorkspaceFiles(fileWorkspaceFilesStorage(dataDir))
-    expect(fresh.pages.get('tasks/acme/board')?.dir).toBe(pageDir)
+    expect(fresh.pages.get(`tasks/${part}/board`)?.dir).toBe(pageDir)
     expect(fresh.pages.get('../etc/x')).toBeUndefined()
   })
 
@@ -278,6 +363,39 @@ describe('a read with the add-ons applied', () => {
       ['notes', undefined]
     ])
     expect(group.pages?.[1]).not.toHaveProperty('placement')
+  })
+
+  it('keeps two checkouts of one record apart: a page each, and reading one never moves the other (PRDCT-6345)', async () => {
+    files.addAddon(addon(), 'x')
+    const first = repo('acme', 'project: acme\n')
+    const second = repo('acme-again', 'project: acme\n')
+    const moved: string[] = []
+    files.pages.onChange((definition) => moved.push(definition.key))
+    const keyOf = async (file: string): Promise<string> =>
+      single(await files.read(file)).pages!.find((p) => p.id === 'board')!.key!
+    const one = await keyOf(first)
+    const two = await keyOf(second)
+    expect(one).toBe(`tasks/${recordPagePart('acme', join(root, 'acme'))}/board`)
+    expect(two).toBe(`tasks/${recordPagePart('acme', join(root, 'acme-again'))}/board`)
+    expect(two).not.toBe(one)
+    expect(files.pages.get(one)?.cwd).toBe(join(root, 'acme'))
+    expect(files.pages.get(two)?.cwd).toBe(join(root, 'acme-again'))
+    expect(files.pages.get(one)?.dir).not.toBe(files.pages.get(two)?.dir)
+    // Each workspace reads its file again when it is shown: no definition changes, so nothing is built again.
+    moved.length = 0
+    expect(await keyOf(first)).toBe(one)
+    expect(await keyOf(second)).toBe(two)
+    expect(await keyOf(first)).toBe(one)
+    expect(moved).toEqual([])
+    expect(files.pages.get(one)?.cwd).toBe(join(root, 'acme'))
+    // The same checkout read through two files of its own is one page.
+    expect(recordPagePart('acme', join(root, 'acme', '.'))).toBe(
+      recordPagePart('acme', join(root, 'acme'))
+    )
+    // The longest slug still makes a key.
+    const long = 'a'.repeat(63)
+    expect(recordPagePart(long, root)).toHaveLength(63)
+    expect(isPageKey(`tasks/${recordPagePart(long, root)}/board`)).toBe(true)
   })
 
   it('carries neither for a file that says neither', async () => {
@@ -540,7 +658,7 @@ describe('a page build on Windows (verifier round 2, finding 3)', () => {
       terminals: []
     }
     const win = { filePath: file, addons: files.addons.all(), platform: 'win32' }
-    const key = 'tasks/acme/board'
+    const key = `tasks/${recordPagePart('acme', repositoryRootOf(file))}/board`
     applyAddons(plain, { ...win, registry: files.pages })
     expect(files.pages.get(key)).toMatchObject({
       build: `tasks page build "acme" --out "${files.pages.dirOf(key)}"`
