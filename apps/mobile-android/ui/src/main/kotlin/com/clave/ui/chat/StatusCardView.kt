@@ -91,7 +91,7 @@ const val STATUS_CARD: String = "status-card"
 /** The card under an answer: [past] once the person has answered it; [marks] the words a search found in its fields. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StatusCardView(card: StatusCard, past: Boolean = false, modifier: Modifier = Modifier, marks: SearchMarks? = null) {
+fun StatusCardView(card: StatusCard, modifier: Modifier = Modifier, past: Boolean = false, marks: SearchMarks? = null) {
     val c = Clave.colors
     val t = c.theme
     val owed = statusNeedsYou(card)
