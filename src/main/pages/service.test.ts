@@ -446,7 +446,9 @@ describe('a build through the real shell', () => {
         files.trustRoot(base)
         files.addAddon(addonText, 'x')
         await files.read(file)
-        const key = 'tasks/acme/board'
+        // The slug and a short hash of the record's folder (PRDCT-6345).
+        const key = files.pages.all().find((p) => p.key.endsWith('/board'))!.key
+        expect(key).toMatch(/^tasks\/acme-[0-9a-f]{8}\/board$/)
         expect(files.pages.get(key)?.build).toBe(
           `printf '<p>%s</p>' 'acme' > '${files.pages.dirOf(key)}'/index.html`
         )
@@ -554,7 +556,7 @@ describe('a build that runs past its time (verifier minor)', () => {
         timeoutMs: 400
       })
       service.start()
-      await service.hold('tasks/acme/board')
+      await service.hold(files.pages.all().find((p) => p.key.endsWith('/board'))!.key)
       const until = Date.now() + 5_000
       while (!pid && Date.now() < until) {
         if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, 'utf-8').trim()) || 0

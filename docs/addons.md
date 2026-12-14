@@ -188,7 +188,8 @@ group's folder; one pointing elsewhere is dropped with a line in the server's lo
 The server builds and serves every page, wherever the window is:
 
 - **Where.** Each page's output folder is
-  `<server data>/pages/<add-on id, or "file">/<slug, or a short hash of the .clave path and group>/<page id>/`,
+  `<server data>/pages/<add-on id, or "file">/<slug and a short hash of the record's folder, or a short hash of the .clave path and group>/<page id>/`
+  (the record's folder is in it so that two checkouts of one record on one server are two pages, each built from its own),
   and that path, relative to `pages/`, is the page's `key`: a window names a page by
   its key alone and never hands the server a command. The definition is written
   beside it (`<key>.json`), and the build's log too (`<key>.log`, its last 200 lines).

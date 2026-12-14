@@ -5,8 +5,8 @@
  * names a page by its key alone; the command is never taken from a window.
  *
  * A key is the page's output folder relative to `<data dir>/pages/`:
- * `<add-on id or "file">/<slug or a short hash of the .clave path and the
- * group>/<page id>`. Each definition is also written beside its folder
+ * `<add-on id or "file">/<slug and a short hash of the record's folder, or
+ * a short hash of the .clave path and the group>/<page id>`. Each definition is also written beside its folder
  * (`<key>.json`), so a server that restarts serves a page a window still
  * holds before any file is read again; the build's log is `<key>.log`.
  * Imports nothing of Effect.
