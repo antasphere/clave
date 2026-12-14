@@ -86,6 +86,11 @@ describe('the layer of kept pages', () => {
         const node = wrappers().find((n) => n.attributes['data-kept-page'] === key)!
         return node.style.visibility === 'hidden'
       }
+      // Hidden from a screen reader too: `aria-hidden` on every page not on screen.
+      const unread = (key: string): boolean =>
+        wrappers().find((n) => n.attributes['data-kept-page'] === key)!.attributes[
+          'aria-hidden'
+        ] === 'true'
       const clickable = (key: string): boolean => {
         const node = wrappers().find((n) => n.attributes['data-kept-page'] === key)!
         return node.style.pointerEvents !== 'none'
@@ -100,6 +105,7 @@ describe('the layer of kept pages', () => {
       expect(keys()).toEqual([board.key, roadmap.key])
       expect([hidden(board.key), hidden(roadmap.key)]).toEqual([true, false])
       expect([clickable(board.key), clickable(roadmap.key)]).toEqual([false, true])
+      expect([unread(board.key), unread(roadmap.key)]).toEqual([true, false])
       expect(frameOf(roadmap.key)?.attributes['data-active']).toBe('true')
       expect(frameOf(board.key)?.attributes['data-active']).toBe('false')
       const frames = { board: frameOf(board.key), roadmap: frameOf(roadmap.key) }
@@ -113,6 +119,7 @@ describe('the layer of kept pages', () => {
       expect(keys()).toEqual([board.key, roadmap.key])
       expect([hidden(board.key), hidden(roadmap.key)]).toEqual([false, true])
       expect([clickable(board.key), clickable(roadmap.key)]).toEqual([true, false])
+      expect([unread(board.key), unread(roadmap.key)]).toEqual([false, true])
       expect(frameOf(board.key) === frames.board).toBe(true)
       expect(frameOf(roadmap.key) === frames.roadmap).toBe(true)
 
