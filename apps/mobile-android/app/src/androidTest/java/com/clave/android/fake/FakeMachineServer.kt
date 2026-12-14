@@ -316,12 +316,12 @@ class FakeMachineServer(
         return json(200, answer.toString())
     }
 
-    /** The texts `GET /files/read` answers, by the path relative to the chat's folder. */
+    /** The texts `GET /files/read` answers, by the file's whole path. */
     private val files = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    /** Puts [content] at [path], relative to the chat's working folder (`/tmp/scratch`). */
+    /** Puts [content] at [path]: a whole path, or one relative to the chat's working folder (`/tmp/scratch`). */
     fun serveFile(path: String, content: String) {
-        files[path] = content
+        files[if (path.startsWith("/")) path else "/tmp/scratch/$path"] = content
     }
 
     /** When set, every file read is refused with this sentence, as an out-of-bounds path is. */
@@ -337,14 +337,10 @@ class FakeMachineServer(
         fun refused(message: String) =
             json(422, JSONObject().put("_tag", "FileOperationFailed").put("code", "invalid_path").put("message", message).toString())
         refuseFiles?.let { return refused(it) }
-        val relative = when {
-            root == null || path == null -> return refused("Choose an absolute server directory.")
-            path.startsWith("$root/") -> path.removePrefix("$root/")
-            path.startsWith("/") || path.split('/').contains("..") -> return refused("File is outside the requested directory.")
-            else -> path
-        }
-        if (root != "/tmp/scratch") return refused("File is outside the requested directory.")
-        val content = files[relative] ?: return json(422, """{"_tag":"FileOperationFailed","code":"io","message":"The file operation failed."}""")
+        if (root == null || path == null || !root.startsWith("/")) return refused("Choose an absolute server directory.")
+        val whole = if (path.startsWith("/")) path else "${root.trimEnd('/')}/$path"
+        if (whole.split('/').contains("..") || !whole.startsWith("${root.trimEnd('/')}/")) return refused("File is outside the requested directory.")
+        val content = files[whole] ?: return json(422, """{"_tag":"FileOperationFailed","code":"io","message":"The file operation failed."}""")
         return json(
             200,
             JSONObject().put("content", content).put("truncated", false).put("size", content.length).put("binary", false).toString(),

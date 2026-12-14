@@ -218,3 +218,24 @@ private fun ScrollToLine(scroll: ScrollState, layout: TextLayoutResult?, line: I
         done = true
     }
 }
+
+/** The question before a file outside the session's working folder is read. */
+fun openFileTitle(machineName: String?): String = "Open this file from ${machineName ?: "the machine"}?"
+
+/**
+ * The question before a file outside the session's working folder is read: which machine, and
+ * the file's whole path, never cut and selectable, since the path is what the person decides on.
+ * Only Open reads it; Cancel, Back and a tap outside read nothing.
+ */
+@Composable
+fun OpenFileSheet(path: String, machineName: String?, onOpen: () -> Unit, onDismiss: () -> Unit) {
+    ConfirmSheet(
+        title = openFileTitle(machineName),
+        consequence = path,
+        confirm = "Open",
+        onConfirm = onOpen,
+        onDismiss = onDismiss,
+        confirmKind = ButtonKind.Primary,
+        selectable = true,
+    )
+}

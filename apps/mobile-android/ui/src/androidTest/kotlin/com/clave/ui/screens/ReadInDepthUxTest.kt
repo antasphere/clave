@@ -255,6 +255,35 @@ class ReadInDepthUxTest {
     }
 
     @Test
+    fun aFileOutsideTheWorkingFolderAsksFirstAndOnlyOpenReadsIt() {
+        val path = "/Users/ada/.config/some-tool/a-rather-long-folder-name/credentials-of-the-machine.json"
+        var asking by mutableStateOf(true)
+        var opens = 0
+        rule.setContent {
+            ClaveTheme(ThemeName.Dark) {
+                if (asking) OpenFileSheet(path, "Studio", onOpen = { opens++ }, onDismiss = { asking = false })
+            }
+        }
+        rule.onNodeWithText("Open this file from Studio?").assertIsDisplayed()
+        // The whole path, never cut: it is what the person decides on.
+        rule.onNodeWithText(path).assertIsDisplayed()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithText("Open this file from Studio?").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(0, opens) }
+
+        asking = true
+        rule.onNodeWithText("Open this file from Studio?").assertIsDisplayed()
+        Espresso.pressBack()
+        rule.onNodeWithText("Open this file from Studio?").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(0, opens) }
+
+        asking = true
+        rule.onNodeWithText("Open").performClick()
+        rule.onNodeWithText("Open this file from Studio?").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(1, opens) }
+    }
+
+    @Test
     fun theFileScreenShowsTextMarkdownAndItsSourceAndWhatItCannotShow() {
         var file by mutableStateOf(ReadSamples.file(ReadSamples.text("val a = 1\nval b = 2"), line = 2))
         var copies = 0

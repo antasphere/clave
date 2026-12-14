@@ -124,6 +124,20 @@ class ReadInDepthEvidenceTest {
         shot("read-$t-file-loading")
     }
 
+    private fun askScenes(theme: ThemeName) {
+        rule.setContent {
+            ClaveTheme(theme) {
+                FileScreen(ReadSamples.file(ReadSamples.text(ReadSamples.PLAN, markdown = true), name = "plan.md", path = "docs/plan.md"), onBack = {}, onCopyPath = {}, onLink = {})
+                OpenFileSheet("/Users/ada/.config/some-tool/a-rather-long-folder-name/credentials-of-the-machine.json", "Studio", onOpen = {}, onDismiss = {})
+            }
+        }
+        shot("read-${theme.id}-file-ask-outside")
+    }
+
+    @Test fun askInDark() = askScenes(ThemeName.Dark)
+
+    @Test fun askInLight() = askScenes(ThemeName.Light)
+
     @Test fun chatInDark() = chatScenes(ThemeName.Dark)
 
     @Test fun chatInLight() = chatScenes(ThemeName.Light)

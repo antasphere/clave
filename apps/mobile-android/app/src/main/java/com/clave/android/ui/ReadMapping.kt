@@ -72,7 +72,7 @@ fun fileContentOf(link: FileLink, read: Result<FileText>): FileContent = read.fo
 const val FILE_UNREADABLE: String = "The file could not be read from this machine."
 
 /** The full path of a file as the machine names it, for "Copy path". */
-fun absolutePath(link: FileLink): String = if (link.path.startsWith("/")) link.path else "${link.root.trimEnd('/')}/${link.path}"
+fun absolutePath(link: FileLink): String = link.absolute
 
 /** The folder a link inside [link] is read from: the file's own folder. */
 fun folderOf(link: FileLink): String = absolutePath(link).substringBeforeLast('/').ifEmpty { "/" }

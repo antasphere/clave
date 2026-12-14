@@ -93,17 +93,47 @@ class ReadInDepthFlowTest {
     }
 
     @Test
+    fun aFileOutsideTheChatsFolderIsReadOnlyOnceThePersonSaysOpen() {
+        server.serveFile("/etc/hosts", "127.0.0.1 localhost\n")
+        openChatFromHome()
+        server.say("The machine's names are in [the hosts file](/etc/hosts).")
+        openLink("the hosts file")
+
+        waitForText("Open this file from", substring = true)
+        waitForText("/etc/hosts")
+        rule.waitForIdle()
+        assertEquals("nothing read before the person decides", 0, reads().size)
+        rule.onNodeWithText("Cancel").performClick()
+        rule.waitUntil("the question gone", SHELL_WAIT_MS) { !shown("Open this file from", substring = true) }
+        rule.waitForIdle()
+        assertEquals("Cancel reads nothing", 0, reads().size)
+
+        openLink("the hosts file")
+        waitForText("Open this file from", substring = true)
+        rule.onNodeWithText("Open").performClick()
+        waitForText("127.0.0.1 localhost", substring = true)
+        rule.waitForIdle()
+        assertEquals("Open reads once", 1, reads().size)
+        val query = java.net.URLDecoder.decode(reads().single().query.orEmpty(), "UTF-8")
+        assertTrue("read from its own folder: $query", query.contains("root=/etc") && query.contains("path=/etc/hosts"))
+    }
+
+    @Test
     fun aRefusedReadSaysTheMachinesSentenceAndOffersThePath() {
         server.refuseFiles = "File is outside the requested directory."
         openChatFromHome()
         server.say("The key is in [the secrets](../secrets.txt).")
         openLink("the secrets")
 
+        // Above the chat's folder once resolved: asked first, with the whole path.
+        waitForText("/tmp/secrets.txt")
+        assertEquals(0, reads().size)
+        rule.onNodeWithText("Open").performClick()
         waitForText("File is outside the requested directory.")
         rule.onNodeWithText("Copy path").performClick()
         waitForText(PATH_COPIED)
         assertEquals(1, reads().size)
-        assertTrue(java.net.URLDecoder.decode(reads().single().query.orEmpty(), "UTF-8").contains("path=../secrets.txt"))
+        assertTrue(java.net.URLDecoder.decode(reads().single().query.orEmpty(), "UTF-8").contains("path=/tmp/secrets.txt"))
     }
 
     private companion object {

@@ -36,7 +36,7 @@ class LinksTest {
     @Test
     fun aFileIsReadFromTheFolderItWasNamedIn() {
         val target = (linkTarget("docs/plan.md#L3") as LinkTarget.File).target
-        assertEquals(FileLink("/Users/ada/code/clave", "docs/plan.md", "docs/plan.md", 3), resolveFile(target, "/Users/ada/code/clave"))
+        assertEquals(FileLink("/Users/ada/code/clave", "docs/plan.md", "docs/plan.md", 3, inside = true), resolveFile(target, "/Users/ada/code/clave"))
         // A link inside a file reads from that file's folder.
         val inside = FileLink("/Users/ada/code/clave", "docs/plan.md", "docs/plan.md")
         assertEquals("/Users/ada/code/clave/docs", folderOf(inside))

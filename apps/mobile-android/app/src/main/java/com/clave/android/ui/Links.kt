@@ -60,13 +60,21 @@ const val PATH_COPIED: String = "Path copied, to use on the Mac."
 const val NO_APP_FOR_LINK: String = "No app on this phone opens that link."
 
 /**
- * A tap on a link: a web page or a mail address opens in its app; a file of the machine opens on
- * the file screen through [openFile], read from [folder] when its path is relative (the session's
- * working folder, or the folder of the file a link was in); any other target, and a relative
- * path with no folder known, is copied and [notice] says so, rather than failing ten seconds on
- * a link nothing here can open.
+ * A tap on a link: a web page or a mail address opens in its app; a file of the machine goes to
+ * [openFile], read from [folder] when its path is relative (the session's working folder, or the
+ * folder of the file a link was in) and judged inside or outside the session's working folder
+ * [cwd] ([resolveFile]: outside asks first); any other target, and a relative path with no
+ * folder known, is copied and [notice] says so, rather than failing ten seconds on a link
+ * nothing here can open.
  */
-fun openLink(context: Context, url: String, notice: (String) -> Unit, folder: String? = null, openFile: ((FileLink) -> Unit)? = null) {
+fun openLink(
+    context: Context,
+    url: String,
+    notice: (String) -> Unit,
+    folder: String? = null,
+    openFile: ((FileLink) -> Unit)? = null,
+    cwd: String? = folder,
+) {
     when (val target = linkTarget(url)) {
         is LinkTarget.Open -> try {
             context.startActivity(viewIntent(target))
@@ -74,7 +82,7 @@ fun openLink(context: Context, url: String, notice: (String) -> Unit, folder: St
             notice(NO_APP_FOR_LINK)
         }
         is LinkTarget.File -> {
-            val file = resolveFile(target.target, folder)
+            val file = resolveFile(target.target, folder, cwd)
             if (file != null && openFile != null) openFile(file) else copyText(context, url.trim(), "Link", notice, LINK_COPIED)
         }
         is LinkTarget.Copy -> copyText(context, target.text, "Link", notice, LINK_COPIED)

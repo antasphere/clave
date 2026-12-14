@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -156,6 +157,10 @@ internal fun ConfirmSheet(
     confirm: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    /** The act's kind: destructive for what cannot be undone, primary for an act that only reads. */
+    confirmKind: ButtonKind = ButtonKind.Destructive,
+    /** The consequence can be selected and copied (a path the person decides on). */
+    selectable: Boolean = false,
 ) {
     val t = Clave.colors.theme
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = t.surfaceRaised) {
@@ -172,10 +177,13 @@ internal fun ConfirmSheet(
                 modifier = Modifier.semantics { heading() },
                 style = ClaveTypography.type(Metrics.textBase, FontWeight.Medium).copy(color = t.textPrimary),
             )
-            BasicText(
-                consequence,
-                style = ClaveTypography.type(Metrics.textSm, lineHeight = Metrics.proseLineHeight).copy(color = t.textSecondary),
-            )
+            val words = @Composable {
+                BasicText(
+                    consequence,
+                    style = ClaveTypography.type(Metrics.textSm, lineHeight = Metrics.proseLineHeight).copy(color = t.textSecondary),
+                )
+            }
+            if (selectable) SelectionContainer { words() } else words()
             Row(
                 Modifier.fillMaxWidth().padding(top = Metrics.space(1)),
                 horizontalArrangement = Arrangement.spacedBy(Metrics.space(2), Alignment.End),
@@ -188,7 +196,7 @@ internal fun ConfirmSheet(
                         onDismiss()
                         onConfirm()
                     },
-                    kind = ButtonKind.Destructive,
+                    kind = confirmKind,
                 )
             }
         }

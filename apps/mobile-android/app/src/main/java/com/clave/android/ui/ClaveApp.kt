@@ -586,6 +586,8 @@ private fun ChatRoute(
     // A restart answered: the session runs again under its id, so the conversation is subscribed
     // afresh; a Resume refused because it runs after all shows it as it runs, the same way.
     val restarted: (RestartOutcome) -> Unit = { outcome -> if (outcome !is RestartOutcome.Failed) chat?.resubscribe() }
+    val fileOpener = rememberFileOpener()
+    val openFile = openFileRoute(nav, machineId, sessionId)
     ChatScreen(
         state = screen.copy(
             controls = chatControlsView(screen.provider, conversation, controls),
@@ -642,9 +644,11 @@ private fun ChatRoute(
         onToggle = { chat?.toggle(it) },
         onResend = { chat?.resend() },
         onDiscard = { chat?.discard() },
-        // A file the agent names opens on the file screen, a relative path read from the session's working folder.
+        // A file the agent names opens on the file screen, a relative path read from the session's
+        // working folder; a file outside that folder asks first (FileOpener).
         onLink = { url ->
-            openLink(context, url, viewModel::showNotice, folder = listed?.cwd, openFile = openFileRoute(nav, machineId, sessionId))
+            openLink(context, url, viewModel::showNotice, folder = listed?.cwd, openFile = { fileOpener.tap(it, openFile) })
         },
     )
+    FileAskSheet(fileOpener, store.machines.firstOrNull { it.id == machineId }?.name, openFile)
 }
