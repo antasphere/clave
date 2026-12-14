@@ -223,6 +223,23 @@ class SessionLifecycleUxTest {
         rule.onNodeWithText("Continue on another account").assertDoesNotExist()
     }
 
+    @Test
+    fun aLimitSwitchThatAsksFirstStillSendsTheRefusedMessageAgain() {
+        show(
+            base().copy(
+                working = true,
+                status = SessionStatus.Working,
+                session = base().session!!.copy(working = true),
+                limit = LimitNoticeView("Work hit its limit", "Back in 2 h 05"),
+            ),
+        )
+        rule.onNodeWithText("Continue on another account").performClick()
+        rule.onNodeWithText("Play").performClick()
+        rule.onNodeWithText("Switch to Play?").assertIsDisplayed()
+        rule.onNodeWithText("Switch account").performClick()
+        rule.runOnIdle { assertEquals(listOf("acct-play" to true), switches) }
+    }
+
     private fun rows(n: Int) = (1..n).map { WaitingRowView("w$it", "Message $it", "Message $it\nwith its second line") }
 
     @Test

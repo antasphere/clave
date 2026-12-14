@@ -105,6 +105,28 @@ class FakeMachineServer(
     /** The messages waiting for the agent, as `waiting_messages` tells them; written under [lock]. */
     private val waiting = mutableListOf<Pair<String, String>>()
 
+    /**
+     * When true, a message the phone writes waits in the agent's list, as an OpenCode or a Pi agent
+     * at work holds it: the list told with its client id, the write answered `pending`, the status
+     * route `pending` until the agent takes it ([take]: `accepted`) or it is handed back (`rejected`).
+     */
+    @Volatile var queueWrites = false
+
+    /** Waiting message id → the client id it was written under; written under [lock]. */
+    private val waitingIds = mutableMapOf<String, String>()
+
+    /** The client ids handed back unsent: the status route says `rejected` for them; written under [lock]. */
+    private val handedBack = mutableSetOf<String>()
+
+    /** When set, `POST /sessions/stop` answers 422 with this sentence, as a stop the host refused. */
+    @Volatile var refuseStop: String? = null
+
+    /** When set, `POST /sessions/stop` and `POST /sessions/restart` wait on it before answering. */
+    @Volatile var holdLifecycle: CountDownLatch? = null
+
+    /** The Codex accounts `GET /accounts/codex` lists, as JSON. */
+    @Volatile var codexAccounts = "[]"
+
     /** How many times a socket subscribed to the chat: a resubscription is one more. */
     val subscribes = java.util.concurrent.atomic.AtomicInteger()
 
@@ -210,9 +232,27 @@ class FakeMachineServer(
     /** The waiting list as `waiting_messages` says it, with what just left it ([returned]). Under [lock]. */
     private fun tellWaiting(returned: Pair<String, List<Pair<String, String>>>?) {
         fun list(items: List<Pair<String, String>>) =
-            items.joinToString(",", "[", "]") { (id, text) -> JSONObject().put("id", id).put("text", text).toString() }
+            items.joinToString(",", "[", "]") { (id, text) ->
+                JSONObject().put("id", id).put("text", text).apply { waitingIds[id]?.let { put("clientMessageId", it) } }.toString()
+            }
         val back = returned?.let { (why, items) -> ""","returned":{"why":"$why","messages":${list(items)}}""" }.orEmpty()
         live("""{"type":"waiting_messages","messages":${list(waiting)},"takes":"turn"$back}""")
+    }
+
+    /** The agent takes every waiting message: each one a user message of its own, answered, the list emptied. */
+    fun take() = synchronized(lock) {
+        val taken = waiting.toList()
+        waiting.clear()
+        tellWaiting(null)
+        for ((id, text) in taken) {
+            val message = JSONObject().put("type", "user_message").put("text", text)
+            waitingIds.remove(id)?.let { cid ->
+                message.put("clientMessageId", cid)
+                written += cid
+            }
+            stream(message.toString())
+            stream("""{"type":"assistant_text","delta":"pong","final":true}""")
+        }
     }
 
     /** Sends one event to the subscribed sockets without a position, as live state goes. Under [lock]. */
@@ -230,6 +270,8 @@ class FakeMachineServer(
 
     /** `POST /sessions/stop`: the process ends, its exit heard, and the chat leaves the list. */
     private fun stop(body: String): MockResponse {
+        holdLifecycle?.await(20, TimeUnit.SECONDS)
+        refuseStop?.let { return json(422, JSONObject().put("_tag", "SessionStopFailed").put("id", SESSION_ID).put("message", it).toString()) }
         if (JSONObject(body).optString("id") != SESSION_ID) return unknownSession()
         synchronized(lock) {
             sessionState = "ended"
@@ -244,6 +286,7 @@ class FakeMachineServer(
      * `session.restarted` say; a Resume of a chat still running refused as the server refuses it.
      */
     private fun restart(body: String): MockResponse {
+        holdLifecycle?.await(20, TimeUnit.SECONDS)
         val payload = JSONObject(body)
         if (payload.optString("id") != SESSION_ID || !listed) return unknownSession()
         if (payload.optBoolean("onlyIfStopped") && sessionState != "ended") {
@@ -350,7 +393,7 @@ class FakeMachineServer(
             )
             "GET /sidebar/overview" -> json(200, OVERVIEW)
             "GET /accounts/claude" -> json(200, CLAUDE_ACCOUNTS)
-            "GET /accounts/codex" -> json(200, "[]")
+            "GET /accounts/codex" -> json(200, codexAccounts)
             "GET /usage/claude/snapshot" -> json(200, CLAUDE_USAGE)
             "GET /usage/codex/snapshot" -> json(200, "{}")
             "GET /server/info" -> json(200, """{"version":"0.0.0-stand-in","installRef":null,"upgrade":{"supported":false,"state":"idle"},"name":"stand-in"}""")
@@ -365,7 +408,11 @@ class FakeMachineServer(
 
     /** What the status route answers for [asked]: accepted once written, unknown once a failed write's, else absent. */
     private fun statusOf(asked: String?): MockResponse = synchronized(lock) {
-        if (asked in written) {
+        if (asked in handedBack) {
+            json(200, """{"status":"rejected","reason":"withdrawn before the agent read it"}""")
+        } else if (asked in waitingIds.values) {
+            json(200, """{"status":"pending"}""")
+        } else if (asked in written) {
             json(200, """{"status":"accepted","at":$AT}""")
         } else if (asked in rejected) {
             json(200, JSONObject().put("status", "rejected").put("reason", DECLARED_REASON).toString())
@@ -413,6 +460,7 @@ class FakeMachineServer(
             synchronized(lock) {
                 val taken = waiting.filter { it.first == input.optString("id") }
                 waiting -= taken.toSet()
+                for ((id, _) in taken) waitingIds[id]?.let { handedBack += it }
                 tellWaiting("withdrawn" to taken)
             }
             return json(200, """{"status":"accepted","at":$AT}""")
@@ -424,6 +472,16 @@ class FakeMachineServer(
                 stream("""{"type":"state_change","state":"idle"}""")
             }
             return json(200, """{"status":"accepted","at":$AT}""")
+        }
+        if (queueWrites && input?.optString("type") == "user_message") {
+            synchronized(lock) {
+                val id = "q-${waiting.size + waitingIds.size + 1}"
+                waiting += id to input.optString("text")
+                waitingIds[id] = input.optString("clientMessageId")
+                // The list told before the answer, as the server tells it.
+                tellWaiting(null)
+            }
+            return json(200, """{"status":"pending"}""")
         }
         if (input?.optString("type") == "user_message") {
             synchronized(lock) {
