@@ -12,7 +12,7 @@
  *   `.clave` group's `pages`.
  */
 import type { AddonFile, AddonPage } from './model'
-import { RUNS_EVERYWHERE, workspacePlacementKey } from '../server-name'
+import { RUNS_EVERYWHERE, WORKSPACE_PLACEMENT_PREFIX, workspacePlacementKey } from '../server-name'
 
 /** The icons a page (and a group terminal) may carry: the renderer's
  *  `GROUP_TERMINAL_ICONS`, which `rules.test.ts` holds equal. */
@@ -241,7 +241,9 @@ export const isPageIcon = (value: string): boolean =>
  *  group's `pages`, whose reader drops a page this refuses). */
 export function pageProblem(raw: unknown): { field: string; reason: string } | null {
   try {
-    checkPage(raw, '')
+    // A `.clave` group's own page has no `placement` (the group's `toolbar`
+    // flag is its placement): one written there is not read, never refused.
+    checkPage(raw, '', { placement: false })
     return null
   } catch (error) {
     if (error instanceof Refusal) return { field: error.field, reason: error.reason }
@@ -249,7 +251,11 @@ export function pageProblem(raw: unknown): { field: string; reason: string } | n
   }
 }
 
-function checkPage(raw: unknown, at: string): AddonPage {
+function checkPage(
+  raw: unknown,
+  at: string,
+  options: { placement: boolean; workspace?: boolean }
+): AddonPage {
   if (!isObject(raw)) throw new Refusal(at || 'page', 'must be an object')
   const field = (name: string): string => (at ? `${at}.${name}` : name)
   const id = text(raw.id, field('id'))!
@@ -283,6 +289,17 @@ function checkPage(raw: unknown, at: string): AddonPage {
     if (!Array.isArray(raw.watch)) throw new Refusal(field('watch'), 'must be a list of paths')
     watch = raw.watch.map((w, i) => text(w, `${field('watch')}[${i}]`)!)
   }
+  let placement: AddonPage['placement']
+  if (options.placement && raw.placement !== undefined) {
+    if (raw.placement !== 'toolbar' && raw.placement !== 'group')
+      throw new Refusal(field('placement'), 'must be "toolbar" or "group"')
+    if (raw.placement === 'toolbar' && !options.workspace)
+      throw new Refusal(
+        field('placement'),
+        'needs the file\'s "workspace": the key of the workspace whose toolbar shows the page'
+      )
+    placement = raw.placement
+  }
   return {
     id,
     title,
@@ -290,8 +307,26 @@ function checkPage(raw: unknown, at: string): AddonPage {
     color,
     ...(build !== undefined && { build }),
     ...(folder !== undefined && { folder }),
-    ...(watch !== undefined && { watch })
+    ...(watch !== undefined && { watch }),
+    ...(placement !== undefined && { placement })
   }
+}
+
+/** Why an add-on's `workspace` cannot name the matched project's workspace,
+ *  or null: `{{slug}}` its one token, which it must hold (a constant would
+ *  name one workspace for every project the add-on matches, and put every
+ *  project's pages on that one toolbar), and, with the slug put in, a
+ *  workspace key (the rule a `workspace:<key>` placement reads). */
+export function addonWorkspaceProblem(value: string): string | null {
+  const tokens = tokensIn(value)
+  for (const name of tokens)
+    if (name !== 'slug') return `{{${name}}} is not a token here ({{slug}})`
+  if (tokens.length === 0)
+    return 'must hold {{slug}}, such as "tasks.{{slug}}": one workspace per project'
+  const sample = substituteTokens(value, { slug: 'a' })
+  if (workspacePlacementKey(`${WORKSPACE_PLACEMENT_PREFIX}${sample}`) !== sample)
+    return 'must be a workspace key, such as "tasks.{{slug}}"'
+  return null
 }
 
 /** The string fields of a routine, the boolean ones and the number ones,
@@ -458,6 +493,12 @@ export function parseAddon(content: string): AddonParse {
     const matchKey = text(raw.match.key, 'match.key')!
     if (!/^[A-Za-z0-9_-]+$/.test(matchKey))
       throw new Refusal('match.key', 'must be one top-level key (letters, digits, _ and -)')
+    let workspace: string | undefined
+    if (raw.workspace !== undefined) {
+      workspace = text(raw.workspace, 'workspace')!
+      const problem = addonWorkspaceProblem(workspace)
+      if (problem) throw new Refusal('workspace', problem)
+    }
     let prompt: AddonFile['prompt']
     if (raw.prompt !== undefined) {
       if (!isObject(raw.prompt)) throw new Refusal('prompt', 'must be an object')
@@ -474,7 +515,9 @@ export function parseAddon(content: string): AddonParse {
       if (!Array.isArray(value)) throw new Refusal(key, 'must be a list')
       return value
     }
-    const pages = list('pages').map((p, i) => checkPage(p, `pages[${i}]`))
+    const pages = list('pages').map((p, i) =>
+      checkPage(p, `pages[${i}]`, { placement: true, workspace: workspace !== undefined })
+    )
     const pageIds = new Set<string>()
     pages.forEach((p, i) => {
       if (pageIds.has(p.id)) throw new Refusal(`pages[${i}].id`, `"${p.id}" is used twice`)
@@ -523,6 +566,7 @@ export function parseAddon(content: string): AddonParse {
       name: name.trim(),
       version: version.trim(),
       match: { file: matchFile, key: matchKey },
+      ...(workspace !== undefined && { workspace }),
       ...(prompt && { prompt }),
       pages,
       routines,

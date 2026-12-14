@@ -620,6 +620,8 @@ export interface GroupPage {
   serverId: string
   /** `addon:<id>` for an add-on's page; absent for the group's own. */
   source?: string
+  /** An add-on's page declared for its workspace's toolbar (PRDCT-6340). */
+  placement?: 'toolbar'
 }
 
 /** A page of a `.clave` group (PRDCT-6246), as the server's read gives it:
@@ -639,6 +641,9 @@ export interface PinnedGroupPage {
   watch?: string[]
   key?: string
   source?: string
+  /** Set by the server's read for an add-on's toolbar page (PRDCT-6340);
+   *  `lib/page-placement.ts` decides where it shows. Never written. */
+  placement?: 'toolbar'
 }
 
 /** An add-on applied to a group by the server (PRDCT-6246): read-only. */
@@ -646,6 +651,9 @@ export interface PinnedGroupAddon {
   id: string
   slug: string
   recordPath: string
+  /** The key of the workspace that is this project (PRDCT-6340): its
+   *  toolbar shows the add-on's toolbar pages. */
+  workspace?: string
 }
 
 export interface PinnedGroupSession {

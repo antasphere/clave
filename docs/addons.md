@@ -22,6 +22,7 @@ from someone you trust; remove it with `clave addon rm <id>`.
   "name": "Tasks",
   "version": "1.0.0",
   "match": { "file": "manifest.yaml", "key": "project" },
+  "workspace": "tasks.{{slug}}",
   "prompt": {
     "before": "This session belongs to the project {{slug}}.",
     "after": "Wait for my request."
@@ -33,7 +34,8 @@ from someone you trust; remove it with `clave addon rm <id>`.
       "icon": "bolt",
       "color": "purple",
       "build": "tasks page build board {{slug}} --out {{page_dir}}",
-      "watch": ["{{record_path}}/knowledge/board"]
+      "watch": ["{{record_path}}/knowledge/board"],
+      "placement": "toolbar"
     }
   ],
   "routines": [
@@ -57,17 +59,19 @@ from someone you trust; remove it with `clave addon rm <id>`.
 }
 ```
 
-| Field                           | What it is                                                                                                                                                |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `$schema`                       | `clave-addon/1.0`, exactly.                                                                                                                               |
-| `id`                            | `^[a-z][a-z0-9-]{0,62}$`. Adding a file with an id already added replaces that add-on (the answer says `replaced`, with the previous version and digest). |
-| `name`, `version`               | Shown by `clave addon list`; any non-empty text.                                                                                                          |
-| `match.file`                    | A path relative to the project's repository, never leaving it (no `..`, not absolute).                                                                    |
-| `match.key`                     | A top-level key of that file whose value is the project's **slug** (`^[a-z0-9][a-z0-9-]{0,62}$`).                                                         |
-| `prompt.before`, `prompt.after` | Optional text put before and after the root session's prompt.                                                                                             |
-| `pages[]`                       | The pages (below). Ids unique in the file.                                                                                                                |
-| `routines[]`                    | The routines (below). Names unique in the file, case aside.                                                                                               |
-| `terminals[]`                   | Reserved: read and kept, never applied in this version.                                                                                                   |
+| Field                           | What it is                                                                                                                                                                                                                                                            |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`                       | `clave-addon/1.0`, exactly.                                                                                                                                                                                                                                           |
+| `id`                            | `^[a-z][a-z0-9-]{0,62}$`. Adding a file with an id already added replaces that add-on (the answer says `replaced`, with the previous version and digest).                                                                                                             |
+| `name`, `version`               | Shown by `clave addon list`; any non-empty text.                                                                                                                                                                                                                      |
+| `match.file`                    | A path relative to the project's repository, never leaving it (no `..`, not absolute).                                                                                                                                                                                |
+| `match.key`                     | A top-level key of that file whose value is the project's **slug** (`^[a-z0-9][a-z0-9-]{0,62}$`).                                                                                                                                                                     |
+| `workspace`                     | Optional: the key of the workspace that IS the matched project. It must hold `{{slug}}`, its one token (`tasks.{{slug}}`): a constant would name one workspace for every project. With the slug put in it must be a workspace key ([the key](workspaces.md#the-key)). |
+| `prompt.before`, `prompt.after` | Optional text put before and after the root session's prompt.                                                                                                                                                                                                         |
+| `pages[]`                       | The pages (below). Ids unique in the file.                                                                                                                                                                                                                            |
+| `pages[].placement`             | Optional: `toolbar` (the toolbar of the workspace `workspace` names; refused in a file without `workspace`) or `group` (the project's row, the default).                                                                                                              |
+| `routines[]`                    | The routines (below). Names unique in the file, case aside.                                                                                                                                                                                                           |
+| `terminals[]`                   | Reserved: read and kept, never applied in this version.                                                                                                                                                                                                               |
 
 A file the server refuses is refused with the field and the reason
 (`pages[0].icon: is not one of …`, `match.file: must stay inside the repository`).
@@ -122,12 +126,14 @@ The server applies the add-ons on every read of a `.clave` file, after the trust
 review, and writes nothing into the project folder. The read answer carries, per
 group:
 
-- `addons`: `[{ id, slug, recordPath }]`, one per add-on that applies;
+- `addons`: `[{ id, slug, recordPath, workspace? }]`, one per add-on that applies,
+  `workspace` the file's with the slug put in (`tasks.acme`);
 - `pages`: the group's own pages first, then each add-on's, in add-on id order and
   declaration order. A group's own page wins over an add-on's with the same id; of two
   add-ons with a page of the same id the first by add-on id wins, and the other is
   dropped with a line in the server's log. Every page carries its `key` (below), and
-  an add-on's its `source` (`addon:tasks`);
+  an add-on's its `source` (`addon:tasks`) and, when it says so, `placement: "toolbar"`.
+  The server decides nothing about where a page shows: the window does;
 - the root session's (else the first session's) `launchPrompt`: the add-ons'
   `before` texts, the session's prompt, their `after` texts, joined by blank lines.
   The window launches the session with it, and the group's `+` too; the prompt the
@@ -139,12 +145,33 @@ had changed: the groups pick up their pages and prompts at once.
 
 ## Pages
 
-A page is a button on its group's row in the sidebar (and on the toolbar for a
-toolbar group): its icon in its colour, its title as the tooltip. A click shows the
-page over the whole pane, in the layer a group's view uses, the sidebar staying; the
-header names the page, keeps the way back to the sessions, and its reload builds the
-page again. A click on a group that has pages, no `view` and no `groupView` terminal
-opens its first page.
+A page is a button: its icon in its colour, its title as the tooltip. Where it shows
+(PRDCT-6340):
+
+- **On the toolbar of the project's workspace, once.** A page declared
+  `placement: "toolbar"`, in an add-on that names the project's `workspace`, is a button
+  of the toolbar of the workspace whose key is that name (`tasks.acme`), at the size of
+  the toolbar's terminals, one button per page whatever number of groups the project's
+  file holds. It is not on the project's row there.
+- **On the project's row everywhere else.** In a workspace with another key, or with
+  none (a machine holding many projects in one workspace), the same page stays a button
+  of the project's group row in the sidebar: a toolbar never grows a button per project.
+  A page with no placement (or `group`) is always a row button, and so is a `.clave`
+  group's own page (and on the toolbar for a `toolbar` group, as its terminals are).
+- **A discovered project's `toolbar` group** follows the same rule: its terminals and
+  pages are on the toolbar of the workspace an add-on names for it, and not on the
+  toolbar of every workspace that discovers the project. A repository no add-on names a
+  workspace for, and a workspace's own file, keep their toolbar groups everywhere.
+
+A click shows the page over the whole pane, in the layer a group's view uses, the
+sidebar staying, in the artefact panel's bar: the page's icon and title, « Building… »
+or « Last build failed » beside them, then « Build again » and « Hide page » (the way
+back to the sessions). The last four pages opened in the window stay mounted while
+another thing is on screen, so leaving a page and coming back finds it where it was,
+never loaded again; a change of workspace keeps them (each holds its server's preview,
+which is why there are four at most), and a page no pin carries any more (its add-on
+removed, its file gone) is let go. A click on a group that has pages, no `view` and no
+`groupView` terminal opens its first row page.
 
 A page is `build` (a shell command that writes the page into `$PAGE_DIR`, the
 `{{page_dir}}` token) or `folder` (a folder served as it is), never both, with an
@@ -167,7 +194,7 @@ The server builds and serves every page, wherever the window is:
   beside it (`<key>.json`), and the build's log too (`<key>.log`, its last 200 lines).
 - **When.** A `build` page builds at its first open in the server's run. After that
   only what someone looks at is built again: once the changes of what it `watch`es
-  have been quiet for two seconds, a page a window holds right now (shown) builds
+  have been quiet for two seconds, a page a window holds right now (shown, or kept mounted) builds
   again; any other page opened in this run is only marked stale, its dot lit, and
   builds when it is next opened. A page never opened since the server started is left
   alone and builds at its first open. A machine with many projects watches every
@@ -215,6 +242,13 @@ An add-on's routines have the fields of a `.clave` routine
 routine invalid. A routine that names no `report` gets the built-in report page. The
 routines show in the toolbar and in `clave_routine_list` with `source: "addon:tasks"`.
 
+An add-on's routine is listed only by the server that runs it (PRDCT-6340): a server
+holding the add-on that reads a project whose routine is placed on another machine's
+workspace does not declare it, so a window connected to many servers sees it once, in
+the section of the server that runs it. A routine written in a `.clave` file and placed
+elsewhere is still listed, « placed elsewhere », by every server that reads the file: a
+person wrote it there.
+
 ## Versions
 
 - **A Clave older than add-ons** has no `clave addon` command (it answers
@@ -224,6 +258,9 @@ routines show in the toolbar and in `clave_routine_list` with `source: "addon:ta
   from its own fields, and the file's own `pages` are gone from disk, for every machine
   sharing the repository: update Clave before a `.clave` file declares pages of its own.
   Pages an add-on declares are not in the file, so they are never lost this way.
+- **`workspace` and `placement`** (PRDCT-6340) are optional fields of `clave-addon/1.0`.
+  A Clave older than them adds such a file, ignores both, and shows every page as a
+  button of its project's row, as before.
 - **An add-on file of another version** is refused when it is added. `parseAddon`
   answers the field `$schema` with the reason `must be "clave-addon/1.0"`, and
   `clave addon add` prints `$schema: must be "clave-addon/1.0".`

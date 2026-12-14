@@ -704,7 +704,8 @@ conversation continued), Runs (the last twenty), Run now, Open as a tab, Dismiss
 
 A group may declare `pages`, each a button on the group's row in the sidebar (and on the
 toolbar for a toolbar group). A click shows the page over the whole pane, the sidebar
-staying, with the way back to the sessions in its header; a click on a group that has
+staying, in the artefact panel's bar, its close button the way back to the sessions; a
+page left and opened again is not reloaded. A click on a group that has
 pages, no `view` and no `groupView` terminal opens its first page. The server that reads
 the file builds and serves the page, so it works the same for a connected server's group.
 
@@ -735,7 +736,10 @@ the file builds and serves the page, so it works the same for a connected server
 - A tool may also bring pages to every project that uses it, without any `.clave` edit: an
   **add-on** (`clave addon add <file>`, the Clave repository's `docs/addons.md`). Its pages
   appear after the group's own; a group's own page with the same `id` wins. They are never
-  written into the file.
+  written into the file. An add-on that names the project's workspace (`"workspace":
+  "tasks.{{slug}}"`) may put a page on that workspace's toolbar (`"placement": "toolbar"`),
+  once; everywhere else it stays on the project's row. A group's own page has no
+  `placement`: the group's `toolbar` flag is its placement.
 
 ## How to use
 

@@ -37,7 +37,11 @@ export const AddonPage = Schema.Struct({
   color: Schema.String,
   build: Schema.optional(Schema.String),
   folder: Schema.optional(Schema.String),
-  watch: Schema.optional(Schema.Array(Schema.String))
+  watch: Schema.optional(Schema.Array(Schema.String)),
+  /** Where an add-on's page shows (PRDCT-6340): `toolbar`, on the toolbar of
+   *  the workspace the file's `workspace` names; `group` (the default), on
+   *  the project's group row. Not a field of a `.clave` group's own page. */
+  placement: Schema.optional(Schema.Literal('toolbar', 'group'))
 })
 export type AddonPage = typeof AddonPage.Type
 
@@ -65,6 +69,9 @@ export const AddonFile = Schema.Struct({
   name: Schema.String,
   version: Schema.String,
   match: AddonMatch,
+  /** The key of the workspace that IS the matched project, as a template
+   *  whose one token is `{{slug}}` (`tasks.{{slug}}`, PRDCT-6340). */
+  workspace: Schema.optional(Schema.String),
   prompt: Schema.optional(
     Schema.Struct({
       before: Schema.optional(Schema.String),

@@ -22,8 +22,9 @@ import { DiffViewer } from '../files/DiffViewer'
 import { NewSessionButton } from '../session/NewSessionButton'
 import { PaneEmpty } from './PaneEmpty'
 import { GroupViewPanel } from './GroupViewPanel'
-import { PageViewPanel } from './PageViewPanel'
-import { usePageStore } from '../../store/page-store'
+import { KeptPagesLayer } from './KeptPagesLayer'
+import { isToolbarOwner, pageId, toolbarOwner, usePageStore } from '../../store/page-store'
+import { usePinnedStore } from '../../store/pinned-store'
 import { SessionViewPanel } from './SessionViewPanel'
 import { usePluginMainPanelOpen } from '../plugins/plugin-ui-store'
 import { settleOnReveal } from '../../lib/settle-on-reveal'
@@ -158,17 +159,23 @@ export function TerminalGrid(): React.JSX.Element {
 
   // Re-validate the active group view — the id may be stale (group deleted,
   // view detached, workspace switched); a stale id silently falls back to the grid.
-  // A group's page (PRDCT-6246) takes the group-view layer when it is the
-  // page the window shows and its group's layer is up.
+  // A page (PRDCT-6246) takes the group-view layer when it is the page the
+  // window shows and its owner's layer is up: a live group of the workspace
+  // on screen, or that workspace's toolbar (PRDCT-6340).
   const shownPage = usePageStore((s) => s.shown)
+  const keptPages = usePageStore((s) => s.kept)
+  const pinnedGroups = usePinnedStore((s) => s.pinnedGroups)
   const pageGroup =
     shownPage &&
     shownPage.groupId === activeGroupViewId &&
-    // A toolbar group's page names its pin (`pin:<id>`) when no live group runs it.
-    (shownPage.groupId.startsWith('pin:') ||
-      groups.some((g) => g.id === shownPage.groupId && inActiveWorkspace(g, activeWorkspaceId)))
+    // Drawn only from the kept pages: one dropped by `prune` is gone.
+    !!keptPages.pages[pageId(shownPage.page.serverId, shownPage.page.key)] &&
+    (shownPage.groupId === toolbarOwner(activeWorkspaceId) ||
+      (!isToolbarOwner(shownPage.groupId) &&
+        groups.some((g) => g.id === shownPage.groupId && inActiveWorkspace(g, activeWorkspaceId))))
       ? shownPage
       : null
+  const shownPageId = pageGroup ? pageId(pageGroup.page.serverId, pageGroup.page.key) : null
   const viewGroup =
     (!pageGroup &&
       activeGroupViewId &&
@@ -279,10 +286,25 @@ export function TerminalGrid(): React.JSX.Element {
     KEPT_ARTEFACTS
   )
 
+  // The pages (PRDCT-6246) in the group-view layer, every one kept mounted
+  // (PRDCT-6340): KeptPagesLayer draws them and drops those no pin carries.
+  const pagesLayer = <KeptPagesLayer kept={keptPages} shownId={shownPageId} pins={pinnedGroups} />
+
+  // No tab and no file: the pane's empty state. The pages stay mounted in it,
+  // in the same place of the tree as below (the third child), so a toolbar
+  // page shows in a workspace with no session open, and a kept one lives on
+  // when the last tab closes.
   if (sessions.length === 0 && fileTabs.length === 0) {
     return (
-      <div className="flex-1 flex items-center justify-center overflow-hidden">
-        <PaneEmpty kind="none" action={<NewSessionButton />} />
+      <div className="flex-1 relative overflow-hidden">
+        {!pageGroup && (
+          <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
+            <PaneEmpty kind="none" action={<NewSessionButton />} />
+          </div>
+        )}
+        {/* No group view without a tab. */}
+        {null}
+        {pagesLayer}
       </div>
     )
   }
@@ -335,16 +357,7 @@ export function TerminalGrid(): React.JSX.Element {
         </div>
       ))}
 
-      {/* A group's page (PRDCT-6246), in the same layer: one at a time, its
-          preview kept a minute by the server for a quick way back. */}
-      {pageGroup && (
-        <div className="absolute inset-0">
-          <PageViewPanel
-            key={`${pageGroup.page.serverId}:${pageGroup.page.key}`}
-            page={pageGroup.page}
-          />
-        </div>
-      )}
+      {pagesLayer}
 
       {/* A session's attached web view replaces its terminal the same way;
           the grid below stays mounted (hidden) so the terminal keeps running.

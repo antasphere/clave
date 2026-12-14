@@ -222,7 +222,9 @@ function applyToGroup(
         ...(folder !== undefined && { folder }),
         ...(watch.length > 0 && { watch }),
         key,
-        source: `addon:${addon.id}`
+        source: `addon:${addon.id}`,
+        // Carried as declared: the window decides where it shows (PRDCT-6340).
+        ...(page.placement === 'toolbar' && { placement: 'toolbar' as const })
       })
       taken.set(page.id, `add-on ${addon.id}`)
     }
@@ -231,7 +233,11 @@ function applyToGroup(
   const applied: AppliedAddon[] = matched.map(({ addon, slug }) => ({
     id: addon.id,
     slug,
-    recordPath: repoRoot
+    recordPath: repoRoot,
+    // The key of the workspace that is this project (PRDCT-6340).
+    ...(addon.file.workspace !== undefined && {
+      workspace: substituteTokens(addon.file.workspace, { slug })
+    })
   }))
 
   // The root session's prompt, wrapped: only the session with `rootSession`,
