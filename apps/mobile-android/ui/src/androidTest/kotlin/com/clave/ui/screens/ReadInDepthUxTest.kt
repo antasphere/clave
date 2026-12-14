@@ -116,9 +116,14 @@ class ReadInDepthUxTest {
 
     @Test
     fun searchEarlierReadsThePastOncePerPageUntilAMatch() {
-        val recent = ReadSamples.chat(ReadSamples.parserChat, hasOlder = true)
+        // Long enough that its oldest row is off screen: the transcript does not read its past by itself.
+        val filler = (1..12).flatMap {
+            listOf(SessionEvent.UserMessage(text = "Step $it: check the build."), SessionEvent.AssistantText("Step $it passed.", final = true))
+        }.toTypedArray()
+        val recent = ReadSamples.chat(ReadSamples.conversation(*filler, *ReadSamples.parserEvents), hasOlder = true)
         val older = ReadSamples.conversation(
             SessionEvent.UserMessage(text = "Before the parser: the lexer splits the input."),
+            *filler,
             *ReadSamples.parserEvents,
         )
         show(recent, onLoadOlder = {
@@ -127,9 +132,11 @@ class ReadInDepthUxTest {
         })
         openSearch("lexer")
         count().assertTextEquals("No matches")
+        val before = rule.runOnIdle { loads }
+        assertEquals("nothing read before the search asks", 0, before)
         rule.onNodeWithText("Search earlier messages").performClick()
         settle(100)
-        rule.runOnIdle { assertEquals(1, loads) }
+        rule.runOnIdle { assertEquals(before + 1, loads) }
         rule.onNodeWithText("Searching earlier messages…").assertIsDisplayed()
         // The page lands: the match is found and the reading stops, the past read once.
         val (blocks, keys) = ReadSamples.blocksOf(older)
@@ -137,7 +144,7 @@ class ReadInDepthUxTest {
         settle(1_000)
         count().assertTextEquals("1 of 1")
         rule.onNodeWithText("Search earlier messages").assertDoesNotExist()
-        rule.runOnIdle { assertEquals(1, loads) }
+        rule.runOnIdle { assertEquals(before + 1, loads) }
     }
 
     @Test
@@ -149,11 +156,13 @@ class ReadInDepthUxTest {
         openSearch("lexer")
         rule.onNodeWithText("Search earlier messages").performClick()
         settle(100)
-        // The read failed: the same transcript, still with older pages.
+        rule.onNodeWithText("Searching earlier messages…").assertIsDisplayed()
+        // The read failed: the same transcript, still with older pages. The search stops reading
+        // and says so; the transcript's own reading of its past, when its oldest row shows, is apart.
         shown = shown.copy(loadingOlder = false)
-        settle(1_000)
+        settle(6_000)
         rule.onNodeWithText("Search earlier messages").assertIsDisplayed()
-        rule.runOnIdle { assertEquals(1, loads) }
+        count().assertTextEquals("No matches")
     }
 
     @Test
