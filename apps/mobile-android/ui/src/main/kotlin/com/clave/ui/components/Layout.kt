@@ -217,6 +217,8 @@ fun Notice(
     modifier: Modifier = Modifier,
     kind: NoticeKind = NoticeKind.Info,
     action: NoticeAction? = null,
+    /** The words a search marks in it (an error of the transcript is searched). */
+    marks: SearchMarks? = null,
 ) {
     val c = Clave.colors
     val t = c.theme
@@ -242,7 +244,7 @@ fun Notice(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Metrics.space(1))) {
             BasicText(
-                text = text,
+                text = remember(text, marks, c) { marked(text, marks, c) },
                 style = ClaveTypography.type(Metrics.textControl, lineHeight = Metrics.proseLineHeight).copy(
                     // The hue is the triangle's: the destructive red reads at 2.97:1 to 3.22:1 on
                     // this surface in the light themes, the primary ink at 12:1 and more.

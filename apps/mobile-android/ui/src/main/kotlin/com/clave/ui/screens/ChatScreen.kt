@@ -56,7 +56,20 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.snapshotFlow
 import com.clave.core.chat.Block
+import com.clave.core.chat.StatusCard
+import com.clave.core.chat.findMatches
+import com.clave.core.chat.hasContent
+import com.clave.core.chat.occurrences
+import com.clave.core.chat.searchNeedle
+import com.clave.ui.chat.StatusCardView
+import com.clave.ui.components.BackWhile
+import com.clave.ui.components.SearchBar
+import com.clave.ui.components.SearchMarks
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import com.clave.core.chat.Entry
 import com.clave.core.chat.GroupStatus
 import com.clave.core.chat.attachmentKind
@@ -239,6 +252,9 @@ data class ChatScreenState(
     val limit: LimitNoticeView? = null,
     /** The messages waiting for the agent, docked above the composer; null when none wait. */
     val waiting: WaitingStackView? = null,
+    /** The subagents whose own conversation the phone holds, by the call that started them: their
+     *  tool row offers it (PRDCT-6332). */
+    val subagentLogs: Set<String> = emptySet(),
 )
 
 /**
@@ -275,6 +291,8 @@ data class ChatActions(
     val onSwitchAccount: (account: AccountChoice, fromLimit: Boolean) -> Unit = { _, _ -> },
     /** Take a waiting message back before the agent reads it. */
     val onTakeBack: (messageId: String) -> Unit = {},
+    /** Open a subagent's own conversation, read-only, by the call that started it. Null offers none. */
+    val onOpenSubagent: ((String) -> Unit)? = null,
 )
 
 /** An attachment as a chip says it: its marker ("[Image #1]") or its kind, then its name. */
@@ -360,10 +378,31 @@ fun ChatScreen(
         sends++
     }
     val openQuestion = state.blocks.any { it.isOpenQuestion(state.answeredHere) }
+    // Find in this conversation (PRDCT-6332): opened from the More sheet, the header becomes its
+    // field; Back closes it before it leaves the chat.
+    val search = rememberTranscriptSearch()
+    BackWhile(search.open) { search.close() }
+    val keys = remember(state.blocks, state.blockKeys) { transcriptKeys(state.blocks, state.blockKeys) }
+    val matches = remember(state.blocks, keys, search.settled, search.open) {
+        if (search.open) findMatches(state.blocks, keys, search.settled) else emptyList()
+    }
+    SearchDriver(search, state, onLoadOlder)
     ScreenScaffold(
         modifier = modifier,
         header = {
-            ChatHeader(
+            if (search.open) {
+                SearchBar(
+                    query = search.query,
+                    onQueryChange = search::type,
+                    status = search.status(matches),
+                    busy = search.paging || (search.pending && searchNeedle(search.query).isNotEmpty()),
+                    canOlder = searchNeedle(search.settled).isNotEmpty() && !search.paging,
+                    canNewer = matches.isNotEmpty() && !search.paging,
+                    onOlder = { search.older(matches, state.hasOlder) },
+                    onNewer = { search.newer(matches) },
+                    onClose = search::close,
+                )
+            } else ChatHeader(
                 title = state.title,
                 // The state leads: a long machine name is what the line may cut, never the word that says what the agent is doing.
                 subtitle = listOfNotNull(state.status.label, state.machineName).joinToString(" · "),
@@ -435,7 +474,7 @@ fun ChatScreen(
                         onOpen = { if (openQuestion) reveals++ else onRequests() },
                     )
                 }
-                if (!state.ended) WorkCards(state.work, onStop = actions.onStopTask)
+                if (!state.ended) WorkCards(state.work, onStop = actions.onStopTask, onOpen = actions.onOpenSubagent)
                 if (!state.ended) SlashMenu(state.slashCommands, onPick = { onTextChange(it.insert) })
                 val notice = state.notice
                 if (notice != null) {
@@ -508,6 +547,9 @@ fun ChatScreen(
                 )
             }
             if (state.error != null) Notice(state.error, kind = NoticeKind.Destructive, modifier = notices)
+            if (search.open && searchNeedle(search.settled).isNotEmpty() && state.hasOlder) {
+                SearchEarlierRow(paging = search.paging, onClick = { search.searchEarlier(matches) })
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 // A message on its way is a transcript already, whatever the first page says.
                 val nothing = state.blocks.isEmpty() && state.pendingTurn == null && !state.working
@@ -524,6 +566,7 @@ fun ChatScreen(
                         reveals = reveals,
                         // The bar above the composer already points at the question.
                         pointAtQuestion = state.prompt != null || state.pendingRequests <= 0,
+                        found = if (search.open) Found(searchNeedle(search.settled), search.current, search.reveal) else null,
                     )
                 }
             }
@@ -552,6 +595,7 @@ fun ChatScreen(
             onClose = actions.onCloseSession,
             onOpenAccounts = actions.onOpenAccounts,
             onSwitch = actions.onSwitchAccount,
+            onSearch = search::show,
         )
     }
     if (attaching) {
@@ -569,14 +613,14 @@ private fun Block.isOpenQuestion(answeredHere: Set<String>): Boolean =
     this is Entry.Permission && isQuestion(request) && approvalAnswered(this) == null && request.id !in answeredHere
 
 /** How close to the end still counts as being there: the desktop's 80 px, in dp. */
-private val FOLLOW_WITHIN = 80.dp
+internal val FOLLOW_WITHIN = 80.dp
 
 /**
  * One row of the list. A block is one row, except an answer: each of its Markdown blocks is a
  * row of its own, so the list holds on to the paragraph being read while the answer grows
  * under it, and a long answer composes only what is on screen.
  */
-private sealed interface TranscriptRow {
+internal sealed interface TranscriptRow {
     val key: String
 
     data class Whole(override val key: String, val block: Block) : TranscriptRow
@@ -584,6 +628,9 @@ private sealed interface TranscriptRow {
 
     /** Under an answer: the dot while it is being written, else its copy button and stamp. */
     data class Foot(override val key: String, val answer: Entry.Assistant) : TranscriptRow
+
+    /** Under an answer's words: the status card it ended on; [past] once the person answered it. */
+    data class Card(override val key: String, val card: StatusCard, val past: Boolean) : TranscriptRow
     data class Pending(val turn: PendingTurnView) : TranscriptRow {
         override val key: String get() = "pending-turn"
     }
@@ -596,7 +643,7 @@ private sealed interface TranscriptRow {
  * The parsed Markdown of each answer on screen, by the answer itself: an answer that did not
  * change is the same entry, so only the one being written is parsed again when a delta lands.
  */
-private class ProseCache {
+internal class ProseCache {
     private var parsed = java.util.IdentityHashMap<Entry.Assistant, List<MdBlock>>()
 
     /** The blocks of every answer in [blocks]; what is no longer in the transcript is let go. */
@@ -614,12 +661,14 @@ private class ProseCache {
  * once the exchange is over ([turnOpen] false, or a later message exists), so nothing appears
  * and goes under an answer while the agent is still at it.
  */
-private fun transcriptRows(
+internal fun transcriptRows(
     blocks: List<Block>,
     keys: List<String>,
     prose: (Entry.Assistant) -> List<MdBlock>,
     turnOpen: Boolean,
 ): List<TranscriptRow> {
+    // Only the last answer's card is current, while the person has not written since.
+    val current = currentCardOf(blocks)
     // Walking back from the end: the first answer met in each exchange is its last.
     val closing = HashSet<Int>()
     var answered = false
@@ -642,6 +691,7 @@ private fun transcriptRows(
             return@forEachIndexed
         }
         prose(block).forEachIndexed { i, md -> rows += TranscriptRow.Prose("$key#$i", md) }
+        block.card?.let { rows += TranscriptRow.Card("$key#card", it, past = block !== current) }
         if (!block.final || index in closing) rows += TranscriptRow.Foot("$key#foot", block)
     }
     return rows
@@ -667,11 +717,11 @@ private fun Transcript(
     sends: Int,
     reveals: Int,
     pointAtQuestion: Boolean,
+    /** What a search found, to mark and bring into view; null while no search is open. */
+    found: Found? = null,
 ) {
     val blocks = state.blocks
-    val keys = remember(blocks, state.blockKeys) {
-        if (state.blockKeys.size == blocks.size) state.blockKeys else blocks.mapIndexed { index, block -> blockKey(block) { index } }
-    }
+    val keys = remember(blocks, state.blockKeys) { transcriptKeys(blocks, state.blockKeys) }
     val cache = remember { ProseCache() }
     val turnOpen = state.working || state.prompt != null
     val rows = remember(blocks, keys, turnOpen) { transcriptRows(blocks, keys, cache.read(blocks), turnOpen) }
@@ -698,6 +748,30 @@ private fun Transcript(
         }
     }
     LaunchedEffect(sends) { if (sends > 0) list.scrollToItem(0) }
+
+    // The marks of a search on the rows holding its words, and the row of its current match.
+    val colors = Clave.colors
+    val layout = remember(rows, found?.needle, found?.current, colors) {
+        if (found == null || found.needle.isEmpty()) {
+            SearchLayout(emptyMap(), null)
+        } else {
+            val byRow = rows.associateBy { it.key }
+            searchLayout(
+                rows.mapNotNull { row -> rowBlockKey(row)?.let { it to row.key } },
+                count = { key -> byRow[key]?.let { rowCount(it, found.needle, colors) } ?: 0 },
+                needle = found.needle,
+                current = found.current,
+            )
+        }
+    }
+    val revealed by rememberUpdatedState(layout.focus)
+    val viewport = with(LocalDensity.current) { FOUND_FROM_BOTTOM.roundToPx() }
+    LaunchedEffect(found?.reveal) {
+        val target = revealed ?: return@LaunchedEffect
+        val index = newestFirst.indexOfFirst { it.key == target }
+        // Brought up from the bottom edge, where the eye is not.
+        if (index >= 0) list.animateScrollToItem(index, -viewport)
+    }
 
     val loadOlder by rememberUpdatedState(onLoadOlder)
     val atOldest by remember(list) {
@@ -738,13 +812,15 @@ private fun Transcript(
         verticalArrangement = Arrangement.spacedBy(Metrics.space(3)),
     ) {
         items(newestFirst, key = { it.key }, contentType = { it::class }) { row ->
+            val marks = layout.marks[row.key]
             when (row) {
                 is TranscriptRow.Whole -> TranscriptBlock(
                     row.block, row.key, state.expanded, onAnswer, onToggle, onLink,
                     docked = state.prompt != null, now = state.now, answeredHere = state.answeredHere, actions = actions,
-                    answering = state.answering, forms = state.forms,
+                    answering = state.answering, forms = state.forms, marks = marks, subagentLogs = state.subagentLogs,
                 )
-                is TranscriptRow.Prose -> MarkdownBlock(row.block, Modifier.fillMaxWidth(), onLink = onLink)
+                is TranscriptRow.Prose -> MarkdownBlock(row.block, Modifier.fillMaxWidth(), onLink = onLink, marks = marks)
+                is TranscriptRow.Card -> StatusCardView(row.card, past = row.past, marks = marks)
                 is TranscriptRow.Foot ->
                     if (row.answer.final) AnswerFoot(row.answer.text, stamp(row.answer.at, state.now)) else WritingDot()
                 is TranscriptRow.Pending -> UserTurn(row.turn.text, attachmentLabels = row.turn.attachments, pending = row.turn.sending)
@@ -925,7 +1001,7 @@ private fun FloatingRound(icon: ClaveIcon, description: String, onClick: () -> U
 
 /** One block of the transcript as the desktop's `TranscriptRow` draws it. */
 @Composable
-private fun TranscriptBlock(
+internal fun TranscriptBlock(
     block: Block,
     key: String,
     expanded: Set<String>,
@@ -938,18 +1014,26 @@ private fun TranscriptBlock(
     actions: ChatActions = ChatActions(),
     answering: Set<String> = emptySet(),
     forms: Map<String, FormDraft> = emptyMap(),
+    /** The words a search found in the block's messages. */
+    marks: SearchMarks? = null,
+    /** The subagents whose own conversation is held: their Agent row opens it. */
+    subagentLogs: Set<String> = emptySet(),
 ) {
     val t = Clave.colors.theme
     val onAnswerForm = actions.onAnswerForm
     val onFormChange = actions.onFormChange
+    val openSubagent = actions.onOpenSubagent
+    val opens: (Entry.Tool) -> (() -> Unit)? = { tool ->
+        if (openSubagent != null && tool.id in subagentLogs) ({ openSubagent(tool.id) }) else null
+    }
     when (block) {
-        is Entry.User -> DeliveredOrOwnTurn(block, stamp(block.at, now))
+        is Entry.User -> DeliveredOrOwnTurn(block, stamp(block.at, now), marks)
         // An answer is drawn by its own rows, one per Markdown block, never as one block.
         is Entry.Assistant -> Unit
-        is Entry.Tool -> SingleTool(block, key, expanded, onToggle)
+        is Entry.Tool -> SingleTool(block, key, expanded, onToggle, opens(block))
         is Block.ToolGroup -> {
             if (block.tools.size == 1) {
-                SingleTool(block.tools[0], key, expanded, onToggle)
+                SingleTool(block.tools[0], key, expanded, onToggle, opens(block.tools[0]))
             } else {
                 val open = key in expanded
                 Column {
@@ -965,7 +1049,7 @@ private fun TranscriptBlock(
                     )
                     if (open) {
                         Column(Modifier.padding(start = Metrics.space(4))) {
-                            block.tools.forEach { SingleTool(it, "$key/${it.id}", expanded, onToggle) }
+                            block.tools.forEach { SingleTool(it, "$key/${it.id}", expanded, onToggle, opens(it)) }
                         }
                     }
                 }
@@ -1037,23 +1121,27 @@ private fun TranscriptBlock(
             }
         }
         is Block.DeliveryGroup -> Column(verticalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
-            block.messages.forEach { DeliveredOrOwnTurn(it, stamp(it.at, now)) }
+            var m = marks
+            block.messages.forEach {
+                DeliveredOrOwnTurn(it, stamp(it.at, now), m)
+                m = m?.after(occurrences(turnBody(it), m.needle))
+            }
         }
-        is Entry.Error -> Notice(block.message, kind = NoticeKind.Destructive)
+        is Entry.Error -> Notice(block.message, kind = NoticeKind.Destructive, marks = marks)
     }
 }
 
 /** A turn's stamp; none without a clock (a preview). */
-private fun stamp(at: Long, now: Long): String? = if (now <= 0 || at <= 0) null else relativeTime(at, now)
+internal fun stamp(at: Long, now: Long): String? = if (now <= 0 || at <= 0) null else relativeTime(at, now)
 
 /** A user turn: the person's own words, or a message another tab sent, under who sent it. */
 @Composable
-private fun DeliveredOrOwnTurn(entry: Entry.User, timestamp: String? = null) {
+private fun DeliveredOrOwnTurn(entry: Entry.User, timestamp: String? = null, marks: SearchMarks? = null) {
     val t = Clave.colors.theme
     val delivery = parseDelivery(entry.text)
     val labels = entry.attachments.orEmpty().map(::attachmentLabel)
     if (delivery == null) {
-        UserTurn(entry.text, attachmentLabels = labels, interrupted = entry.interrupted, timestamp = timestamp)
+        UserTurn(entry.text, attachmentLabels = labels, interrupted = entry.interrupted, timestamp = timestamp, marks = marks)
         return
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Metrics.space(1))) {
@@ -1063,13 +1151,13 @@ private fun DeliveredOrOwnTurn(entry: Entry.User, timestamp: String? = null) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        UserTurn(delivery.body, attachmentLabels = labels, interrupted = entry.interrupted, timestamp = timestamp)
+        UserTurn(delivery.body, attachmentLabels = labels, interrupted = entry.interrupted, timestamp = timestamp, marks = marks)
     }
 }
 
 /** One tool call on its row; its sections are read only once the reader opens it. */
 @Composable
-private fun SingleTool(tool: Entry.Tool, key: String, expanded: Set<String>, onToggle: (String) -> Unit) {
+private fun SingleTool(tool: Entry.Tool, key: String, expanded: Set<String>, onToggle: (String) -> Unit, onOpen: (() -> Unit)? = null) {
     val open = key in expanded
     // Read only once opened: a closed row never turns an output into text.
     val panel = if (open) toolPanel(tool) else null
@@ -1082,6 +1170,7 @@ private fun SingleTool(tool: Entry.Tool, key: String, expanded: Set<String>, onT
         kind = describeToolHead(tool).kind.wire,
         detailedSections = panel?.sections?.map { ToolSectionView(it.label, it.text, it.language) },
         detail = panel?.detail,
+        onOpen = onOpen,
     )
 }
 
@@ -1166,3 +1255,104 @@ private fun AttachSheet(onDismiss: () -> Unit, onPickPhotos: () -> Unit, onTakeP
         }
     }
 }
+
+/** What a search found, as the transcript marks it: the needle, the current match, and the count of moves to bring it into view. */
+@Immutable
+internal data class Found(val needle: String, val current: MatchRef?, val reveal: Int)
+
+/** How far above the bottom edge a found match is brought: a third of a phone's height, roughly. */
+private val FOUND_FROM_BOTTOM = 220.dp
+
+/** The block a row draws a piece of, by the block's key; null for a row that draws no message words. */
+private fun rowBlockKey(row: TranscriptRow): String? = when (row) {
+    is TranscriptRow.Whole -> row.key
+    is TranscriptRow.Prose -> row.key.substringBeforeLast('#')
+    is TranscriptRow.Card -> row.key.substringBeforeLast('#')
+    else -> null
+}
+
+/** How many times [needle] occurs in what [row] draws, counted as its marks are laid. */
+private fun rowCount(row: TranscriptRow, needle: String, colors: com.clave.ui.theme.ClaveColors): Int = when (row) {
+    is TranscriptRow.Prose -> proseCount(row.block, needle)
+    is TranscriptRow.Card -> cardCount(row.card, needle, colors)
+    is TranscriptRow.Whole -> when (val block = row.block) {
+        is Entry.User -> occurrences(turnBody(block), needle)
+        is Block.DeliveryGroup -> block.messages.sumOf { occurrences(turnBody(it), needle) }
+        is Entry.Error -> occurrences(block.message, needle)
+        else -> 0
+    }
+    else -> 0
+}
+
+/** The answer whose card is current (the desktop's `currentCard`), read off the drawn blocks: a
+ *  message from another tab is a message too. */
+private fun currentCardOf(blocks: List<Block>): Entry.Assistant? {
+    for (block in blocks.asReversed()) {
+        if (block is Entry.User && !block.withdrawn) return null
+        if (block is Block.DeliveryGroup) return null
+        if (block is Entry.Assistant && hasContent(block)) return if (block.card != null) block else null
+    }
+    return null
+}
+
+/**
+ * Reads the conversation's older pages for a search, one at a time through the chat's own
+ * "load earlier" path, until the search has a match above the one it stood on or the start is
+ * reached. A page asked for that brings nothing (a read that failed) stops the reading.
+ */
+@Composable
+private fun SearchDriver(search: TranscriptSearch, state: ChatScreenState, onLoadOlder: () -> Unit) {
+    val latest by rememberUpdatedState(state)
+    val loadOlder by rememberUpdatedState(onLoadOlder)
+    // The query settles a moment after the last keystroke, then the walk starts on the newest match.
+    LaunchedEffect(search.open, search.query) {
+        if (!search.open || !search.pending) return@LaunchedEffect
+        if (searchNeedle(search.query).isNotEmpty()) delay(SEARCH_DEBOUNCE_MS)
+        val now = latest
+        search.settle(findMatches(now.blocks, transcriptKeys(now.blocks, now.blockKeys), search.query))
+    }
+    LaunchedEffect(search.paging) {
+        while (search.paging) {
+            val now = latest
+            val keys = transcriptKeys(now.blocks, now.blockKeys)
+            if (!search.onPage(findMatches(now.blocks, keys, search.settled), now.hasOlder)) break
+            val before = now.blocks.size to keys.firstOrNull()
+            if (!now.loadingOlder) loadOlder()
+            // The page is asked for: wait for it to start, then to land.
+            withTimeoutOrNull(PAGE_START_MS) { snapshotFlow { latest.loadingOlder }.first { it } }
+            snapshotFlow { latest.loadingOlder }.first { !it }
+            val after = latest
+            if (after.blocks.size to transcriptKeys(after.blocks, after.blockKeys).firstOrNull() == before && after.hasOlder) {
+                search.pageFailed()
+            }
+        }
+    }
+}
+
+/** How long a page asked for may take to start before the reading gives up on it. */
+private const val PAGE_START_MS = 5_000L
+
+/** "Search earlier messages": the conversation has older pages than the phone holds; a tap reads them. */
+@Composable
+private fun SearchEarlierRow(paging: Boolean, onClick: () -> Unit) {
+    val t = Clave.colors.theme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !paging, role = Role.Button, onClick = onClick)
+            .heightIn(min = Metrics.controlHeight)
+            .padding(horizontal = Metrics.gutter)
+            .testTag(SEARCH_EARLIER),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
+    ) {
+        if (paging) SmallSpinner() else Icon(ClaveIcon.ArrowPath, contentDescription = null, tint = t.textTertiary, size = Metrics.chatGlyph)
+        BasicText(
+            if (paging) "Searching earlier messages…" else "Search earlier messages",
+            style = ClaveTypography.type(Metrics.textXs).copy(color = if (paging) t.textSecondary else t.accent),
+        )
+    }
+}
+
+/** The test tag of the "Search earlier messages" row. */
+const val SEARCH_EARLIER: String = "search-earlier"

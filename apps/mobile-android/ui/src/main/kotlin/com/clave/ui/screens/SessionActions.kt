@@ -150,12 +150,18 @@ fun SessionSheets(
     onClose: () -> Unit,
     onOpenAccounts: () -> Unit,
     onSwitch: (account: AccountChoice, fromLimit: Boolean) -> Unit,
+    /** Find in this conversation (PRDCT-6332); null offers no search. */
+    onSearch: (() -> Unit)? = null,
 ) {
     when (sheet) {
         null -> Unit
         SessionSheet.Actions -> SessionActionsSheet(
             target,
             onDismiss = { onSheet(null) },
+            onSearch = onSearch?.let { search -> {
+                onSheet(null)
+                search()
+            } },
             onSwitchAccount = {
                 onOpenAccounts()
                 onSheet(SessionSheet.Accounts(fromLimit = false))
@@ -215,12 +221,26 @@ private fun SheetHeading(text: String, detail: String? = null) {
 /** The session's menu: switch its account (Claude and Codex), close it; the act under way said by a spinner. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionActionsSheet(target: SessionTarget, onDismiss: () -> Unit, onSwitchAccount: () -> Unit, onClose: () -> Unit) {
+private fun SessionActionsSheet(
+    target: SessionTarget,
+    onDismiss: () -> Unit,
+    onSwitchAccount: () -> Unit,
+    onClose: () -> Unit,
+    onSearch: (() -> Unit)? = null,
+) {
     val t = Clave.colors.theme
     val c = Clave.colors
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = t.surfaceRaised) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = Metrics.space(4)).testTag(SESSION_ACTIONS)) {
             SheetHeading(target.title, target.machineName)
+            if (onSearch != null) {
+                ListRow(
+                    title = "Search",
+                    leading = { Icon(ClaveIcon.MagnifyingGlass, contentDescription = null, tint = t.textSecondary) },
+                    trailing = {},
+                    onClick = onSearch,
+                )
+            }
             val idle = target.busy == null
             if (target.switchable) {
                 ListRow(

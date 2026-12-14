@@ -54,15 +54,25 @@ data class WorkCardView(
     val startedAt: Long,
     /** The command a shell runs, the model an agent was launched on. */
     val detail: String? = null,
+    /** A subagent whose own conversation the phone holds: the key it is held under (PRDCT-6332). */
+    val logId: String? = null,
 )
 
 /**
  * The work running now, the desktop's work cards adapted to a thumb: one compact card per
  * subagent or background command, its kind, its title and how long it has run, ticking each
- * second. A tap opens the card to what it runs and a Stop, which stops that one task.
+ * second. A tap opens the card to what it runs and a Stop, which stops that one task; a subagent's
+ * card also offers its own conversation, read-only ("Show its work").
  */
 @Composable
-fun WorkCards(cards: List<WorkCardView>, onStop: (String) -> Unit, modifier: Modifier = Modifier, clockStart: Long = 0) {
+fun WorkCards(
+    cards: List<WorkCardView>,
+    onStop: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    clockStart: Long = 0,
+    /** Open a subagent's own conversation by its [WorkCardView.logId]; null offers none. */
+    onOpen: ((String) -> Unit)? = null,
+) {
     if (cards.isEmpty()) return
     val t = Clave.colors.theme
     var now by remember { mutableLongStateOf(if (clockStart > 0) clockStart else System.currentTimeMillis()) }
@@ -127,7 +137,17 @@ fun WorkCards(cards: List<WorkCardView>, onStop: (String) -> Unit, modifier: Mod
                     if (card.shell) CodeBlock(card.detail, "bash", maxHeight = 96.dp, copyable = false)
                     else BasicText(card.detail, style = ClaveTypography.type(Metrics.textXs).copy(color = t.textSecondary))
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap, Alignment.End)) {
+                    val logId = card.logId
+                    if (onOpen != null && logId != null) {
+                        ClaveButton(
+                            "Show its work",
+                            onClick = { onOpen(logId) },
+                            kind = ButtonKind.Secondary,
+                            icon = ClaveIcon.Eye,
+                            modifier = Modifier.heightIn(min = ThumbHeight),
+                        )
+                    }
                     ClaveButton("Stop", onClick = {
                         open = null
                         onStop(card.id)

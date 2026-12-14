@@ -55,7 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import coil3.compose.SubcomposeAsyncImage
+import com.clave.core.chat.occurrences
 import com.clave.ui.components.Rule
+import com.clave.ui.components.SearchMarks
+import com.clave.ui.components.marked
 import com.clave.ui.components.ClaveIconButton
 import com.clave.ui.theme.Clave
 import com.clave.ui.theme.ClaveColors
@@ -83,10 +86,12 @@ fun Markdown(
     text: String,
     modifier: Modifier = Modifier,
     onLink: ((String) -> Unit)? = null,
+    /** The words a search marks, counted across the whole text. */
+    marks: SearchMarks? = null,
 ) {
     val blocks = remember(text) { parseMarkdown(text) }
     SelectionContainer(modifier) {
-        Blocks(blocks, Clave.colors.theme.textPrimary, onLink)
+        Blocks(blocks, Clave.colors.theme.textPrimary, onLink, marks = marks)
     }
 }
 
@@ -101,16 +106,78 @@ fun MarkdownBlock(
     block: MdBlock,
     modifier: Modifier = Modifier,
     onLink: ((String) -> Unit)? = null,
+    /** The words a search marks in this block, its current one counted as [mdTexts] reads them. */
+    marks: SearchMarks? = null,
 ) {
     SelectionContainer(modifier) {
-        Block(block, Clave.colors.theme.textPrimary, onLink)
+        Block(block, Clave.colors.theme.textPrimary, onLink, marks)
     }
 }
 
+/**
+ * The texts a block draws, in the order it draws them, each exactly as drawn (inline code
+ * padded, a link by its words): what a search counts in it, so the marks and the count agree.
+ */
+fun mdTexts(block: MdBlock): List<String> = when (block) {
+    is MdBlock.Paragraph -> textGroups(block.inlines).map(::inlineText)
+    is MdBlock.Heading -> listOf(inlineText(block.inlines))
+    is MdBlock.CodeBlock -> listOf(block.code)
+    is MdBlock.Html -> listOf(block.raw)
+    is MdBlock.Quote -> block.blocks.flatMap(::mdTexts)
+    is MdBlock.BulletList -> block.items.flatMap { item -> item.flatMap(::mdTexts) }
+    is MdBlock.OrderedList -> block.items.flatMap { item -> item.flatMap(::mdTexts) }
+    is MdBlock.Table -> {
+        val columns = max(block.header.size, block.rows.maxOfOrNull { it.size } ?: 0)
+        (listOf(block.header) + block.rows).flatMap { row -> (0 until columns).map { inlineText(row.getOrNull(it).orEmpty()) } }
+    }
+    MdBlock.ThematicBreak, is MdBlock.Image -> emptyList()
+}
+
+/** How many times a search's [needle] occurs in what [block] draws. */
+fun mdOccurrences(block: MdBlock, needle: String): Int = mdTexts(block).sumOf { occurrences(it, needle) }
+
+private fun mdOccurrences(blocks: List<MdBlock>, needle: String): Int = blocks.sumOf { mdOccurrences(it, needle) }
+
+/** A paragraph's runs of text between its images: each run is one drawn text. */
+private fun textGroups(inlines: List<MdInline>): List<List<MdInline>> {
+    if (inlines.none { it is MdInline.Image }) return listOf(inlines)
+    val groups = mutableListOf<List<MdInline>>()
+    for (inline in inlines) {
+        val last = groups.lastOrNull()
+        if (inline is MdInline.Image || last == null || last.singleOrNull() is MdInline.Image) groups += listOf(inline)
+        else groups[groups.lastIndex] = last + inline
+    }
+    return groups.filter { it.singleOrNull() !is MdInline.Image }
+}
+
+/** The text [annotate] builds from [inlines], without its styles. */
+private fun inlineText(inlines: List<MdInline>): String = buildString {
+    fun append(items: List<MdInline>) {
+        items.forEach { inline ->
+            when (inline) {
+                is MdInline.Text -> append(inline.text)
+                is MdInline.Strong -> append(inline.children)
+                is MdInline.Emphasis -> append(inline.children)
+                is MdInline.Strikethrough -> append(inline.children)
+                is MdInline.Code -> append(CODE_PAD + inline.code + CODE_PAD)
+                is MdInline.Link -> if (inline.children.isEmpty()) append(inline.url) else append(inline.children)
+                MdInline.SoftBreak -> append(' ')
+                MdInline.HardBreak -> append('\n')
+                is MdInline.Image -> append(inline.alt.ifEmpty { inline.url })
+            }
+        }
+    }
+    append(inlines)
+}
+
 @Composable
-private fun Blocks(blocks: List<MdBlock>, ink: Color, onLink: ((String) -> Unit)?, modifier: Modifier = Modifier) {
+private fun Blocks(blocks: List<MdBlock>, ink: Color, onLink: ((String) -> Unit)?, modifier: Modifier = Modifier, marks: SearchMarks? = null) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Metrics.space(3))) {
-        blocks.forEach { Block(it, ink, onLink) }
+        var m = marks
+        blocks.forEach {
+            Block(it, ink, onLink, m)
+            if (m != null) m = m.after(mdOccurrences(it, m.needle))
+        }
     }
 }
 
@@ -118,10 +185,10 @@ private val bodyStyle: TextStyle
     get() = ClaveTypography.type(Metrics.textSm, lineHeight = Metrics.proseLineHeight)
 
 @Composable
-private fun Block(block: MdBlock, ink: Color, onLink: ((String) -> Unit)?) {
+private fun Block(block: MdBlock, ink: Color, onLink: ((String) -> Unit)?, marks: SearchMarks? = null) {
     val c = Clave.colors
     when (block) {
-        is MdBlock.Paragraph -> Paragraph(block.inlines, ink, onLink)
+        is MdBlock.Paragraph -> Paragraph(block.inlines, ink, onLink, marks)
         is MdBlock.Heading -> {
             val size = when (block.level) {
                 1 -> Metrics.textLg
@@ -133,17 +200,18 @@ private fun Block(block: MdBlock, ink: Color, onLink: ((String) -> Unit)?) {
                 ClaveTypography.type(size, FontWeight.SemiBold, Metrics.headingLineHeight).copy(color = ink),
                 onLink,
                 Modifier.padding(top = Metrics.space(1)),
+                marks,
             )
         }
-        is MdBlock.CodeBlock -> CodeBlockView(block.code, block.language)
-        is MdBlock.Html -> CodeBlockView(block.raw, null)
+        is MdBlock.CodeBlock -> CodeBlockView(block.code, block.language, marks = marks)
+        is MdBlock.Html -> CodeBlockView(block.raw, null, marks = marks)
         is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
             Box(Modifier.width(Metrics.quoteBar).fillMaxHeight().background(c.theme.border))
-            Blocks(block.blocks, c.theme.textSecondary, onLink, Modifier.padding(start = Metrics.space(3)))
+            Blocks(block.blocks, c.theme.textSecondary, onLink, Modifier.padding(start = Metrics.space(3)), marks)
         }
-        is MdBlock.BulletList -> ListView(block.items, ink, onLink) { _ -> "•" }
-        is MdBlock.OrderedList -> ListView(block.items, ink, onLink) { i -> "${block.start + i}." }
-        is MdBlock.Table -> TableView(block, onLink)
+        is MdBlock.BulletList -> ListView(block.items, ink, onLink, marks) { _ -> "•" }
+        is MdBlock.OrderedList -> ListView(block.items, ink, onLink, marks) { i -> "${block.start + i}." }
+        is MdBlock.Table -> TableView(block, onLink, marks)
         MdBlock.ThematicBreak -> Rule()
         is MdBlock.Image -> MarkdownImage(block.url, block.alt)
     }
@@ -151,9 +219,9 @@ private fun Block(block: MdBlock, ink: Color, onLink: ((String) -> Unit)?) {
 
 /** Inline images break the run: each sits on its own line between the text around it. */
 @Composable
-private fun Paragraph(inlines: List<MdInline>, ink: Color, onLink: ((String) -> Unit)?) {
+private fun Paragraph(inlines: List<MdInline>, ink: Color, onLink: ((String) -> Unit)?, marks: SearchMarks? = null) {
     if (inlines.none { it is MdInline.Image }) {
-        ProseText(inlines, bodyStyle.copy(color = ink), onLink)
+        ProseText(inlines, bodyStyle.copy(color = ink), onLink, marks = marks)
         return
     }
     // Text runs and images alternate; each run is one text, each image its own line.
@@ -164,10 +232,15 @@ private fun Paragraph(inlines: List<MdInline>, ink: Color, onLink: ((String) -> 
         else groups[groups.lastIndex] = last + inline
     }
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
+        var m = marks
         groups.forEach { group ->
             val image = group.singleOrNull() as? MdInline.Image
-            if (image != null) MarkdownImage(image.url, image.alt)
-            else ProseText(group, bodyStyle.copy(color = ink), onLink)
+            if (image != null) {
+                MarkdownImage(image.url, image.alt)
+            } else {
+                ProseText(group, bodyStyle.copy(color = ink), onLink, marks = m)
+                if (m != null) m = m.after(occurrences(inlineText(group), m.needle))
+            }
         }
     }
 }
@@ -186,9 +259,10 @@ private fun ProseText(
     style: TextStyle,
     onLink: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
+    marks: SearchMarks? = null,
 ) {
     val colors = Clave.colors
-    val annotated = remember(inlines, colors, style) { annotate(inlines, colors, style) }
+    val annotated = remember(inlines, colors, style, marks) { marked(annotate(inlines, colors, style), marks, colors) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val codeFill = colors.theme.surface100
     val links = remember(annotated) { annotated.getStringAnnotations(URL_TAG, 0, annotated.length) }
@@ -289,17 +363,20 @@ private fun annotate(
 
 /** Lists with a hanging indent: the marker in its own column, the item's blocks beside it. */
 @Composable
-private fun ListView(items: List<List<MdBlock>>, ink: Color, onLink: ((String) -> Unit)?, marker: (Int) -> String) {
+private fun ListView(items: List<List<MdBlock>>, ink: Color, onLink: ((String) -> Unit)?, marks: SearchMarks?, marker: (Int) -> String) {
     val t = Clave.colors.theme
     Column(Modifier.padding(start = Metrics.space(1)), verticalArrangement = Arrangement.spacedBy(Metrics.space(1))) {
+        var m = marks
         items.forEachIndexed { index, item ->
+            val itemMarks = m
+            if (m != null) m = m.after(mdOccurrences(item, m.needle))
             Row(horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
                 BasicText(
                     text = marker(index),
                     modifier = Modifier.width(Metrics.listMarkerWidth),
                     style = bodyStyle.copy(color = t.textSecondary, textAlign = TextAlign.End),
                 )
-                Blocks(item, ink, onLink, Modifier.weight(1f))
+                Blocks(item, ink, onLink, Modifier.weight(1f), itemMarks)
             }
         }
     }
@@ -307,7 +384,7 @@ private fun ListView(items: List<List<MdBlock>>, ink: Color, onLink: ((String) -
 
 /** `.chat-prose pre`: mono on surface-100, the language above it, scrolling sideways. */
 @Composable
-fun CodeBlockView(code: String, language: String?, modifier: Modifier = Modifier) {
+fun CodeBlockView(code: String, language: String?, modifier: Modifier = Modifier, marks: SearchMarks? = null) {
     val t = Clave.colors.theme
     val clipboard = LocalClipboardManager.current
     Box(modifier.fillMaxWidth().clip(RoundedCornerShape(Metrics.radiusLg)).background(t.surface100)) {
@@ -318,7 +395,9 @@ fun CodeBlockView(code: String, language: String?, modifier: Modifier = Modifier
             // The language's line leaves room for the copy button; without one the code does.
             BasicText(language.orEmpty(), style = ClaveTypography.type(Metrics.textMeta).copy(color = t.textTertiary))
             Box(Modifier.horizontalScroll(rememberScrollState())) {
-                BasicText(code, style = ClaveTypography.mono(Metrics.codeSize).copy(color = t.textPrimary), softWrap = false)
+                val colors = Clave.colors
+                val text = remember(code, marks, colors) { marked(code, marks, colors) }
+                BasicText(text, style = ClaveTypography.mono(Metrics.codeSize).copy(color = t.textPrimary), softWrap = false)
             }
         }
         ClaveIconButton(
@@ -339,7 +418,7 @@ private class GridLines {
 
 /** A table as a grid: each column as wide as its widest cell (capped), rules between cells. */
 @Composable
-private fun TableView(table: MdBlock.Table, onLink: ((String) -> Unit)?) {
+private fun TableView(table: MdBlock.Table, onLink: ((String) -> Unit)?, marks: SearchMarks? = null) {
     val t = Clave.colors.theme
     val columns = max(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0)
     if (columns == 0) return
@@ -349,6 +428,7 @@ private fun TableView(table: MdBlock.Table, onLink: ((String) -> Unit)?) {
     Box(Modifier.horizontalScroll(rememberScrollState())) {
         Layout(
             content = {
+                var m = marks
                 allRows.forEachIndexed { r, row ->
                     for (col in 0 until columns) {
                         val align = when (table.alignments.getOrNull(col)) {
@@ -359,8 +439,11 @@ private fun TableView(table: MdBlock.Table, onLink: ((String) -> Unit)?) {
                         val weight = if (r == 0) FontWeight.Medium else FontWeight.Normal
                         val style = ClaveTypography.type(Metrics.codeSize, weight, Metrics.proseLineHeight)
                             .copy(color = if (r == 0) t.textSecondary else t.textPrimary, textAlign = align)
+                        val cell = row.getOrNull(col).orEmpty()
+                        val cellMarks = m
+                        if (m != null) m = m.after(occurrences(inlineText(cell), m.needle))
                         Box(Modifier.padding(Metrics.tableCellPadding)) {
-                            ProseText(row.getOrNull(col).orEmpty(), style, onLink, Modifier.fillMaxWidth())
+                            ProseText(cell, style, onLink, Modifier.fillMaxWidth(), cellMarks)
                         }
                     }
                 }

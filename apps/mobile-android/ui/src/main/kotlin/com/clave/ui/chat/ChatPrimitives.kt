@@ -78,6 +78,8 @@ import com.clave.ui.theme.ClaveTypography
 import com.clave.ui.theme.Icon
 import com.clave.ui.theme.Metrics
 import com.clave.ui.theme.shadow
+import com.clave.ui.components.SearchMarks
+import com.clave.ui.components.marked
 import com.clave.core.chat.elapsed
 import kotlinx.coroutines.delay
 
@@ -98,6 +100,8 @@ fun UserTurn(
     timestamp: String? = null,
     /** Its write is out and not answered yet: drawn dimmed, "Sending…" under it. */
     pending: Boolean = false,
+    /** The words a search marks in it. */
+    marks: SearchMarks? = null,
 ) {
     val t = Clave.colors.theme
     val shape = RoundedCornerShape(Metrics.radiusXxl)
@@ -126,8 +130,9 @@ fun UserTurn(
             } else {
                 Modifier.background(t.surface100, shape)
             }
+            val colors = Clave.colors
             BasicText(
-                text = body,
+                text = remember(body, marks, colors) { marked(body, marks, colors) },
                 modifier = dim
                     .clip(shape)
                     // A long press copies the message, as the desktop's copy button does.
@@ -300,6 +305,8 @@ fun ToolRow(
     detailedSections: List<ToolSectionView>? = null,
     /** The call's few words beside its kind once opened: "Exit 1", "Lines 1–40". */
     detail: String? = null,
+    /** A subagent's row: opens the agent's own conversation (PRDCT-6332). Null offers nothing. */
+    onOpen: (() -> Unit)? = null,
 ) {
     val c = Clave.colors
     val t = c.theme
@@ -331,6 +338,14 @@ fun ToolRow(
             )
             // The red is the dot's, the count's words the readable ink.
             if (failures > 0) StatusWord("$failures failed", c.shared.destructive)
+            if (onOpen != null) {
+                ClaveIconButton(
+                    ClaveIcon.Eye,
+                    onClick = onOpen,
+                    contentDescription = "Show its work",
+                    size = Metrics.controlXsHeight,
+                )
+            }
             Icon(
                 ClaveIcon.ChevronRight,
                 null,

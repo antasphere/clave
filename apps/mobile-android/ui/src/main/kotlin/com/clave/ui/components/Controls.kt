@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
@@ -466,6 +467,8 @@ fun ClaveTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     /** A glyph before the text that says what the field is for (a search's magnifier). */
     leading: (@Composable () -> Unit)? = null,
+    /** What the keyboard's action key does (a search's "Search" goes to the next match). */
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val t = Clave.colors.theme
     val shape = RoundedCornerShape(Metrics.fieldRadius)
@@ -480,6 +483,7 @@ fun ClaveTextField(
         singleLine = singleLine,
         textStyle = style,
         keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         visualTransformation = visualTransformation,
         cursorBrush = SolidColor(t.accent),
         interactionSource = interaction,
