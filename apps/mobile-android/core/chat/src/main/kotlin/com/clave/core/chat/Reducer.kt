@@ -16,6 +16,8 @@ import com.clave.core.contract.FormAnswer
 import com.clave.core.contract.HistoryItem
 import com.clave.core.contract.IdLabel
 import com.clave.core.contract.SessionEvent
+import com.clave.core.contract.WaitingMessage
+import com.clave.core.contract.WaitingTakes
 import com.clave.core.ports.Clock
 import com.clave.core.ports.SystemClock
 import kotlinx.serialization.json.JsonElement
@@ -98,6 +100,11 @@ data class Conversation(
     val exitCode: Int? = null,
     /** The last fatal error the stream carried, for the phone's `error` state. */
     val fatal: String? = null,
+    /** The messages written while the agent works that it has not taken yet (PRDCT-4566): the
+     *  stack's, never the transcript's. A taken one comes as a `user_message` of its own. */
+    val waiting: List<WaitingMessage> = emptyList(),
+    /** When the waiting messages go: after the turn or at the next step; null until said. */
+    val takes: WaitingTakes? = null,
 )
 
 val emptyConversation: Conversation = Conversation()
@@ -135,7 +142,8 @@ private fun parentOf(event: SessionEvent): String? = when (event) {
 /** Pure: never mutates [state]; a no-op answers the same instance. [clock] stamps an event without `at`. */
 fun reduceConversation(state: Conversation, action: Action, clock: Clock = SystemClock): Conversation {
     when (action) {
-        is Action.Exit -> return state.copy(state = AgentState.Ended, exitCode = action.code)
+        // Nothing waits for a process that is gone.
+        is Action.Exit -> return state.copy(state = AgentState.Ended, exitCode = action.code, waiting = emptyList())
         is Action.Withdraw -> {
             if (answeredSince(state.entries)) return state
             val last = state.entries.indexOfLast { it is Entry.User }
@@ -181,6 +189,9 @@ private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long): Con
     if (event is SessionEvent.PermissionExplained) return state.copy(explained = state.explained + (event.id to event))
     if (event is SessionEvent.PermissionUpdated) return formUpdated(state, event)
     if (event is SessionEvent.BackgroundTasks) return state.copy(backgroundTasks = event.tasks)
+    // What waits for the agent is told whole each time; the ones handed back are the composer's
+    // business (the store hands them over once), never the transcript's.
+    if (event is SessionEvent.WaitingMessages) return state.copy(waiting = event.messages, takes = event.takes)
     if (event is SessionEvent.ContextUsage) {
         if (!event.parent.isNullOrEmpty()) return state
         return state.copy(contextUsage = ContextUsageState(event.used, event.window))
@@ -192,12 +203,15 @@ private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long): Con
             e is Entry.Permission && e.answer == null && !e.abandoned &&
                 (if (marks) !e.answeredElsewhere else clears && e.answeredElsewhere)
         }
-        if (state.entries.none(touches)) return state.copy(state = event.state)
+        // Nothing waits for a process that is gone (PRDCT-4566).
+        val waiting = if (event.state == AgentState.Ended) emptyList() else state.waiting
+        if (state.entries.none(touches)) return state.copy(state = event.state, waiting = waiting)
         return state.copy(
             entries = state.entries.map { e ->
                 if (touches(e)) (e as Entry.Permission).copy(answeredElsewhere = marks) else e
             },
             state = event.state,
+            waiting = waiting,
         )
     }
     if (event is SessionEvent.PermissionWithdrawn) {
