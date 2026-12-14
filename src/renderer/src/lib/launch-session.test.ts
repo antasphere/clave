@@ -13,6 +13,7 @@ const f = vi.hoisted(() => ({
   setState: vi.fn(),
   pickFolder: vi.fn(),
   notice: vi.fn(),
+  leavePage: vi.fn(),
   focusedSessionId: null as string | null,
   accountId: null as string | null,
   accountCalls: [] as [string, string | undefined, string | undefined][],
@@ -36,6 +37,7 @@ vi.mock('../store/session-store', () => ({
     setState: f.setState
   }
 }))
+vi.mock('../store/page-store', () => ({ leavePageFor: f.leavePage }))
 vi.mock('../store/fleet-store', () => ({
   useFleetStore: {
     getState: () => ({
@@ -659,6 +661,20 @@ describe('launches in a server workspace (#241)', () => {
       groupId,
       'inside'
     )
+  })
+
+  it('gives the pane to the tab it started, on a server as on this Mac, and to none it did not start (PRDCT-6340)', async () => {
+    withServer()
+    f.leavePage.mockClear()
+    await launchSession({ setup, cwd: { kind: 'workspace-root' } })
+    expect(f.leavePage.mock.calls).toEqual([[resourceKey('session', 'fixture-remote', 'new')]])
+    f.spawn.mockResolvedValue({ id: 'local-new' })
+    await launchSession({ setup, cwd: { kind: 'path', path: '/mac/x' }, groupId: 'local-group' })
+    expect(f.leavePage.mock.calls[1]).toEqual(['local-new'])
+    f.leavePage.mockClear()
+    f.pickFolder.mockResolvedValue(null)
+    expect(await launchSession({ setup, cwd: { kind: 'ask' } })).toBeNull()
+    expect(f.leavePage).not.toHaveBeenCalled()
   })
 
   it('launches a local group + on this Mac even in a server workspace', async () => {

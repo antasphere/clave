@@ -420,3 +420,68 @@ describe('a placement on a workspace (PRDCT-6246)', () => {
     ])
   })
 })
+
+describe('an add-on’s routine is listed only where it runs (PRDCT-6340)', () => {
+  const identity: ServerIdentity = { id: 'srv', name: 'mac' }
+  const addon = JSON.stringify({
+    $schema: 'clave-addon/1.0',
+    id: 'tasks',
+    name: 'Tasks',
+    version: '1.0.0',
+    match: { file: 'manifest.yaml', key: 'project' },
+    routines: [
+      {
+        name: 'Brain · {{slug}}',
+        for: 'project',
+        runsOn: 'workspace:tasks.{{slug}}',
+        schedule: '0 6 * * *',
+        prompt: '/tasks:brain {{slug}}'
+      }
+    ]
+  })
+
+  /** A project repository matched by the add-on, its file holding a routine placed elsewhere. */
+  async function read(
+    key: string | undefined,
+    who: ServerIdentity | undefined
+  ): Promise<Array<[string, string | null | undefined, boolean | undefined]>> {
+    writeFileSync(join(root, 'manifest.yaml'), 'project: acme\n')
+    const file = profile(root, 'default', {
+      name: 'Acme',
+      cwd: '.',
+      sessions: [],
+      terminals: [],
+      routines: [{ ...health(), name: 'Elsewhere', report: undefined, runsOn: 'workspace:far' }]
+    })
+    const files = new WorkspaceFiles(memoryWorkspaceFilesStorage())
+    files.trustRoot(root)
+    files.addAddon(addon, 'tasks.json')
+    const { declarations } = await resolveRoutines(
+      files,
+      [{ id: 'ws', name: 'W', rootDir: root, profileFile: file, ...(key ? { key } : {}) }],
+      undefined,
+      who
+    )
+    files.close()
+    return declarations.map((d) => [d.name, d.runsOn, d.runsHere])
+  }
+
+  it('declares the one placed on a workspace of this server', async () => {
+    expect(await read('tasks.acme', identity)).toEqual([
+      ['Elsewhere', 'workspace:far', false],
+      ['Brain · acme', 'workspace:tasks.acme', true]
+    ])
+  })
+
+  it('does not declare the one placed on another machine’s workspace; a file’s routine still is', async () => {
+    expect(await read('tasks.other', identity)).toEqual([['Elsewhere', 'workspace:far', false]])
+    expect(await read(undefined, identity)).toEqual([['Elsewhere', 'workspace:far', false]])
+  })
+
+  it('declares it as before when no identity is given', async () => {
+    expect(await read('tasks.other', undefined)).toEqual([
+      ['Elsewhere', 'workspace:far', false],
+      ['Brain · acme', 'workspace:tasks.acme', false]
+    ])
+  })
+})

@@ -118,7 +118,12 @@ export const ClavePage = Schema.Struct({
   /** Absolute once read: files or folders whose change rebuilds the page. */
   watch: Schema.optional(Schema.Array(Schema.String)),
   key: Schema.optional(Schema.String),
-  source: Schema.optional(Schema.String)
+  source: Schema.optional(Schema.String),
+  /** Set by the read for an add-on's page declared `placement: "toolbar"`
+   *  (PRDCT-6340): it shows on the toolbar of the workspace the add-on names
+   *  (`AppliedAddon.workspace`). Never written to a file: a `.clave` group's
+   *  own page has none (the group's `toolbar` flag is its placement). */
+  placement: Schema.optional(Schema.Literal('toolbar'))
 })
 export type ClavePage = typeof ClavePage.Type
 
@@ -127,7 +132,11 @@ export type ClavePage = typeof ClavePage.Type
 export const AppliedAddon = Schema.Struct({
   id: Schema.String,
   slug: Schema.String,
-  recordPath: Schema.String
+  recordPath: Schema.String,
+  /** The key of the workspace that IS the matched project (PRDCT-6340): the
+   *  add-on file's `workspace` with the slug put in (`tasks.acme`). The
+   *  toolbar of that workspace shows the add-on's toolbar pages. */
+  workspace: Schema.optional(Schema.String)
 })
 export type AppliedAddon = typeof AppliedAddon.Type
 

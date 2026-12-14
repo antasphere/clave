@@ -63,7 +63,10 @@ A key also places a routine: `runsOn: "workspace:<key>"` runs it on the server h
 workspace with exactly that key, in a `.clave` file or an add-on
 ([ADR 0004](adr/0004-routines.md), [add-ons](addons.md)). Give the workspace whose server should
 run a project's routines a key such as `tasks.acme`, and an add-on can say
-`workspace:tasks.{{slug}}`.
+`workspace:tasks.{{slug}}`. A key also says which workspace's toolbar an add-on's pages go
+to: an add-on whose `workspace` is `tasks.{{slug}}` puts its toolbar pages on the toolbar of
+the workspace keyed `tasks.acme`, and leaves them on the project's row everywhere else
+([add-ons](addons.md#pages)).
 
 ## Add-ons
 

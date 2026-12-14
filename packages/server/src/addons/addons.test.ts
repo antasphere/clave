@@ -243,6 +243,51 @@ describe('a read with the add-ons applied', () => {
     expect(fresh.pages.get('../etc/x')).toBeUndefined()
   })
 
+  it('carries the workspace the add-on names, the slug put in, and a toolbar page’s placement (PRDCT-6340)', async () => {
+    files.addAddon(
+      addon({
+        workspace: 'tasks.{{slug}}',
+        pages: [
+          {
+            id: 'board',
+            title: 'Board',
+            icon: 'bolt',
+            color: 'purple',
+            folder: 'board',
+            placement: 'toolbar'
+          },
+          {
+            id: 'notes',
+            title: 'Notes',
+            icon: 'eye',
+            color: 'teal',
+            folder: 'notes',
+            placement: 'group'
+          }
+        ]
+      }),
+      'x'
+    )
+    const group = single(await files.read(repo('acme', 'project: acme\n')))
+    expect(group.addons).toEqual([
+      { id: 'tasks', slug: 'acme', recordPath: join(root, 'acme'), workspace: 'tasks.acme' }
+    ])
+    expect(group.pages?.map((p) => [p.id, p.placement])).toEqual([
+      ['board', 'toolbar'],
+      // `group` is the row: the read says nothing for it.
+      ['notes', undefined]
+    ])
+    expect(group.pages?.[1]).not.toHaveProperty('placement')
+  })
+
+  it('carries neither for a file that says neither', async () => {
+    files.addAddon(addon(), 'x')
+    const group = single(await files.read(repo('acme', 'project: acme\n')))
+    expect(group.addons).toEqual([{ id: 'tasks', slug: 'acme', recordPath: join(root, 'acme') }])
+    expect(group.addons?.[0]).not.toHaveProperty('workspace')
+    expect(group.pages?.some((p) => 'placement' in p)).toBe(false)
+  })
+
   it('wraps the root session’s prompt in launchPrompt, never in prompt', async () => {
     files.addAddon(addon(), 'x')
     const group = single(await files.read(repo('acme', 'project: acme\n')))

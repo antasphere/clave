@@ -3,21 +3,26 @@ import { pageId, usePageStore, visiblePageId } from '../../store/page-store'
 import { useSessionStore } from '../../store/session-store'
 import type { GroupPage } from '../../store/session-types'
 import { pageLook } from '../../lib/page-look'
+import { darken } from '../../lib/darken'
 
 /**
  * A group's pages as buttons (PRDCT-6246): its icon in its colour, its title
  * as the tooltip, a dot when its folder changed while it was not shown. A
  * click shows the page over the pane, the sidebar staying. On a group's row
- * in the sidebar, and on the toolbar for a toolbar group.
+ * in the sidebar, and on the toolbar (`variant="toolbar"`: the terminals'
+ * size and their darkened colour, PRDCT-6340).
  */
 export function PageButtons({
   groupId,
   pages,
-  className
+  className,
+  variant = 'row'
 }: {
+  /** The owner the page is shown under: a live group's id, or `toolbar:<workspaceId>`. */
   groupId: string
   pages: GroupPage[] | undefined
   className?: string
+  variant?: 'row' | 'toolbar'
 }): React.JSX.Element | null {
   const unread = usePageStore((s) => s.unread)
   const shown = usePageStore((s) => s.shown)
@@ -30,7 +35,9 @@ export function PageButtons({
     <div className={cn('flex items-center gap-0.5 flex-shrink-0', className)} data-group-pages>
       {pages.map((page) => {
         const id = pageId(page.serverId, page.key)
-        const { Icon, color } = pageLook(page)
+        const look = pageLook(page)
+        const { Icon } = look
+        const color = variant === 'toolbar' ? (darken(look.color) ?? look.color) : look.color
         const open = visible === id
         return (
           <span
@@ -41,7 +48,11 @@ export function PageButtons({
             aria-pressed={open}
             data-page-button={page.id}
             data-unread={unread[id] ? 'true' : undefined}
-            className={cn('btn-icon btn-icon-xs relative', open && 'bg-surface-200')}
+            className={cn(
+              'btn-icon relative',
+              variant === 'toolbar' ? 'btn-icon-md' : 'btn-icon-xs',
+              open && 'bg-surface-200'
+            )}
             style={{ color }}
             title={page.title}
             onClick={(e) => {

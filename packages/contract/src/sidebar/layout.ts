@@ -63,7 +63,10 @@ export const SidebarGroupPage = Schema.Struct({
   icon: Schema.optional(Schema.String),
   color: Schema.optional(Schema.String),
   serverId: Schema.String,
-  source: Schema.optional(Schema.String)
+  source: Schema.optional(Schema.String),
+  /** An add-on's toolbar page (PRDCT-6340), drawn on the row where its
+   *  workspace's toolbar is not the one on screen. */
+  placement: Schema.optional(Schema.Literal('toolbar'))
 })
 export type SidebarGroupPage = typeof SidebarGroupPage.Type
 

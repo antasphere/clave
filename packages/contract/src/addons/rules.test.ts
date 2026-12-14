@@ -5,6 +5,7 @@ import { Schema } from 'effect'
 import {
   PAGE_COLORS,
   PAGE_ICONS,
+  pageProblem,
   parseAddon,
   readTopLevelScalar,
   runsOnProblem,
@@ -381,5 +382,113 @@ describe('the page lists', () => {
     }
     expect(Schema.decodeUnknownSync(ServerEvent)(event)).toEqual(event)
     expect(Schema.decodeUnknownSync(PageChanged)(event)).toEqual(event)
+  })
+})
+
+describe("where an add-on's pages go (PRDCT-6340)", () => {
+  const toolbarFile = (patch: Record<string, unknown> = {}): unknown => ({
+    ...EXAMPLE,
+    workspace: 'tasks.{{slug}}',
+    pages: [{ ...EXAMPLE.pages[0], placement: 'toolbar' }],
+    ...patch
+  })
+  const reasonOf = (value: unknown): string => {
+    const parsed = parse(value)
+    if (parsed.ok) throw new Error('expected a refusal')
+    return `${parsed.field}: ${parsed.reason}`
+  }
+
+  it('takes a workspace key with {{slug}} in it, and a toolbar or group page', () => {
+    const parsed = parse(toolbarFile())
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.file.workspace).toBe('tasks.{{slug}}')
+    expect(parsed.file.pages[0]!.placement).toBe('toolbar')
+    expect(Schema.decodeUnknownSync(AddonFile)(parsed.file)).toEqual(parsed.file)
+    // `group` is the row, said aloud.
+    const group = parse({ ...EXAMPLE, pages: [{ ...EXAMPLE.pages[0], placement: 'group' }] })
+    expect(group.ok && group.file.pages[0]!.placement).toBe('group')
+  })
+
+  it('refuses a workspace that is no key, or names a token other than slug', () => {
+    expect(reasonOf(toolbarFile({ workspace: 'tasks {{slug}}' }))).toBe(
+      'workspace: must be a workspace key, such as "tasks.{{slug}}"'
+    )
+    expect(refusedAt(toolbarFile({ workspace: '-{{slug}}' }))).toBe('workspace')
+    // A constant would name one workspace for every project: fifty pairs on one toolbar.
+    expect(reasonOf(toolbarFile({ workspace: 'tasks' }))).toBe(
+      'workspace: must hold {{slug}}, such as "tasks.{{slug}}": one workspace per project'
+    )
+    expect(refusedAt(toolbarFile({ workspace: 'workspace:tasks.{{slug}}' }))).toBe('workspace')
+    expect(refusedAt(toolbarFile({ workspace: '' }))).toBe('workspace')
+    expect(refusedAt(toolbarFile({ workspace: 3 }))).toBe('workspace')
+    expect(reasonOf(toolbarFile({ workspace: 'tasks.{{record_path}}' }))).toBe(
+      'workspace: {{record_path}} is not a token here ({{slug}})'
+    )
+  })
+
+  it('refuses another placement, and a toolbar page in a file that names no workspace', () => {
+    expect(reasonOf({ ...EXAMPLE, pages: [{ ...EXAMPLE.pages[0], placement: 'sidebar' }] })).toBe(
+      'pages[0].placement: must be "toolbar" or "group"'
+    )
+    expect(reasonOf({ ...EXAMPLE, pages: [{ ...EXAMPLE.pages[0], placement: 'toolbar' }] })).toBe(
+      'pages[0].placement: needs the file\'s "workspace": the key of the workspace whose toolbar shows the page'
+    )
+  })
+
+  it('parses a 1.0 file with neither exactly as before', () => {
+    const parsed = parse(EXAMPLE)
+    expect(parsed).toEqual({
+      ok: true,
+      file: {
+        $schema: 'clave-addon/1.0',
+        id: 'tasks',
+        name: 'Tasks',
+        version: '1.0.0',
+        match: { file: 'manifest.yaml', key: 'project' },
+        prompt: {
+          before: 'This session belongs to the project {{slug}}.',
+          after: 'Wait for my request.'
+        },
+        pages: [
+          {
+            id: 'board',
+            title: 'Board',
+            icon: 'bolt',
+            color: 'purple',
+            build: 'tasks page build board {{slug}} --out {{page_dir}}',
+            watch: ['{{record_path}}/knowledge/board']
+          }
+        ],
+        routines: [
+          {
+            name: 'Tasks brain',
+            schedule: '0 6 * * *',
+            prompt: '/tasks:brain {{slug}}',
+            runsOn: 'workspace:tasks.{{slug}}',
+            for: 'project',
+            paused: true,
+            cwd: '{{record_path}}'
+          },
+          {
+            name: 'Tasks capture',
+            schedule: '0 5 * * *',
+            prompt: '/tasks:capture',
+            runsOn: 'every',
+            for: 'machine',
+            paused: true
+          }
+        ],
+        terminals: []
+      }
+    })
+    expect(parsed.ok && 'workspace' in parsed.file).toBe(false)
+    expect(parsed.ok && parsed.file.pages.some((p) => 'placement' in p)).toBe(false)
+  })
+
+  it("a .clave group's own page has no placement: one written there is neither refused nor read", () => {
+    const own = { ...EXAMPLE.pages[0], placement: 'toolbar' }
+    expect(pageProblem(own)).toBeNull()
+    expect(pageProblem({ ...EXAMPLE.pages[0], placement: 'anywhere' })).toBeNull()
   })
 })

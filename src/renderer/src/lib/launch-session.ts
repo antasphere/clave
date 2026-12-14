@@ -1,6 +1,7 @@
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
 import { ownerOf } from './fleet-identity'
 import { useSessionStore } from '../store/session-store'
+import { leavePageFor } from '../store/page-store'
 import { useFleetStore } from '../store/fleet-store'
 import { claudeProfileSpawnFields, type ClaudeProfile } from '../store/claude-profile-store'
 import { codexAccountSpawnFields } from '../store/codex-account-store'
@@ -395,6 +396,9 @@ async function launchOnServer(serverId: string, req: LaunchRequest): Promise<str
  *  Returns the new session id, or null when the launch was cancelled or failed. */
 export async function launchSession(req: LaunchRequest): Promise<string | null> {
   const id = await launchSessionNow(req)
+  // The tab just asked for is what the pane shows, over a page (PRDCT-6340):
+  // here, so that a tab of this machine and a tab of a server are one rule.
+  if (id) leavePageFor(id)
   // A chat style picked in the first-run walk and not yet known to the
   // process that opens sessions rides on the first chat (pending-chat-view.ts).
   if (id && req.setup && pendingChatView()) {
