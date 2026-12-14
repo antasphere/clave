@@ -75,6 +75,21 @@ class SubagentLogsTest {
     }
 
     @Test
+    fun `an agent that speaks again is among the last to speak, its earlier entries kept`() {
+        // a0 speaks, then 23 others fill the bound, then a0 speaks again, then one more agent:
+        // the one that has been quiet longest goes (a1), never a0, which just spoke.
+        val events = listOf(SessionEvent.AssistantText("first word", true, parent = "a0")) +
+            (1..SUBAGENTS_KEPT - 1).map { SessionEvent.AssistantText("hi", true, parent = "a$it") } +
+            SessionEvent.AssistantText("second word", true, parent = "a0") +
+            SessionEvent.AssistantText("hi", true, parent = "a$SUBAGENTS_KEPT")
+        val logs = run(events).subagents
+        assertEquals(SUBAGENTS_KEPT, logs.size)
+        assertEquals(listOf("first word", "second word"), logs.getValue("a0").entries.map { (it as Entry.Assistant).text })
+        assertNull(logs["a1"])
+        assertEquals("a$SUBAGENTS_KEPT", logs.keys.last())
+    }
+
+    @Test
     fun `a page of the past puts an agent's earlier entries in front of its later ones`() {
         val live = run(listOf(SessionEvent.AssistantText("later", true, parent = "call-a")))
         val past = listOf(

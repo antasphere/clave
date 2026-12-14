@@ -377,7 +377,8 @@ private fun keepSubagent(state: Conversation, parent: String, event: SessionEven
     val current = state.subagents[parent] ?: emptyConversation
     val next = reduceEvent(current, event, at, nested = true)
     if (next === current) return state
-    return state.copy(subagents = keptSubagents(state.subagents + (parent to boundedSubagent(next))))
+    // The agent that speaks goes to the end: the bound then lets go of the one quiet longest.
+    return state.copy(subagents = keptSubagents(state.subagents - parent + (parent to boundedSubagent(next))))
 }
 
 /** A subagent's conversation cut to its newest [SUBAGENT_ENTRIES]; `first` moves with the cut,
@@ -387,18 +388,20 @@ private fun boundedSubagent(log: Conversation): Conversation {
     return if (over <= 0) log else log.copy(entries = log.entries.drop(over), first = log.first + over)
 }
 
-/** The [SUBAGENTS_KEPT] agents that spoke last; a map keeps its keys in the order they first spoke. */
+/** The [SUBAGENTS_KEPT] agents that spoke last: the map holds its keys in the order they last spoke ([keepSubagent] moves the speaker to the end). */
 private fun keptSubagents(logs: Map<String, Conversation>): Map<String, Conversation> =
     if (logs.size <= SUBAGENTS_KEPT) logs else logs.entries.drop(logs.size - SUBAGENTS_KEPT).associate { it.key to it.value }
 
 /** A page of the past's subagents in front of what is here: each agent's earlier entries before
- *  its later ones, the agents of the past first, so the oldest go first past the bound. */
+ *  its later ones; the agents only the past holds first, so they go first past the bound, and the
+ *  ones that spoke here keep the order they last spoke in. */
 private fun earlierSubagents(earlier: Map<String, Conversation>, later: Map<String, Conversation>): Map<String, Conversation> {
     if (earlier.isEmpty()) return later
     val merged = LinkedHashMap<String, Conversation>()
-    for ((id, past) in earlier) {
-        val now = later[id]
-        merged[id] = if (now == null) past else boundedSubagent(
+    for ((id, past) in earlier) if (id !in later) merged[id] = past
+    for ((id, now) in later) {
+        val past = earlier[id]
+        merged[id] = if (past == null) now else boundedSubagent(
             now.copy(
                 entries = past.entries + now.entries,
                 first = now.first - past.entries.size,
@@ -406,7 +409,6 @@ private fun earlierSubagents(earlier: Map<String, Conversation>, later: Map<Stri
             ),
         )
     }
-    for ((id, now) in later) if (id !in merged) merged[id] = now
     return keptSubagents(merged)
 }
 
