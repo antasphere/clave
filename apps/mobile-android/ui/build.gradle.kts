@@ -37,6 +37,9 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
     implementation(libs.androidx.core.ktx)
+    // The search bar takes the system Back through the activity's dispatcher (components/Search.kt).
+    // Declared here because only the debug classpath carried it transitively; the app ships it already.
+    implementation(libs.androidx.activity.compose)
     implementation(libs.commonmark)
     implementation(libs.commonmark.gfm.tables)
     implementation(libs.commonmark.gfm.strikethrough)
