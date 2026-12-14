@@ -52,9 +52,9 @@ class WaitingTest {
 
     @Test
     fun `the count line says how many wait and when they go`() {
-        assertEquals("1 message waiting: sent after this turn", waitingCountLine(1, WaitingTakes.Turn))
-        assertEquals("2 messages waiting: sent after this turn", waitingCountLine(2, null))
-        assertEquals("2 messages waiting: sent at the next step", waitingCountLine(2, WaitingTakes.Step))
+        assertEquals("1 message waiting · Sent when this turn ends", waitingCountLine(1, WaitingTakes.Turn, "Pi"))
+        assertEquals("2 messages waiting · Sent when this turn ends", waitingCountLine(2, null, "Pi"))
+        assertEquals("2 messages waiting · Pi takes it at its next step", waitingCountLine(2, WaitingTakes.Step, "Pi"))
     }
 
     @Test
@@ -68,7 +68,7 @@ class WaitingTest {
 
     @Test
     fun `the composer says why messages came back`() {
-        assertEquals("Taken back before the agent read it.", returnedNotice(ReturnedWhy.Withdrawn, 1))
+        assertEquals("Withdrawn before the agent read it.", returnedNotice(ReturnedWhy.Withdrawn, 1))
         assertEquals("The turn stopped before the agent read them.", returnedNotice(ReturnedWhy.Stopped, 2))
         assertEquals("The session ended before the agent read it.", returnedNotice(ReturnedWhy.Ended, 1))
         assertEquals("The agent refused it before reading it.", returnedNotice(ReturnedWhy.Refused, 1))

@@ -23,7 +23,6 @@ import com.clave.core.chat.openRequests
 import com.clave.core.contract.Attachment
 import com.clave.core.contract.FormAnswer
 import com.clave.core.contract.PermissionResponse
-import com.clave.core.contract.ReturnedMessages
 import com.clave.core.contract.ServerEvent
 import com.clave.core.contract.SessionWriteInput
 import com.clave.core.contract.SetEffort
@@ -31,6 +30,7 @@ import com.clave.core.contract.SetModel
 import com.clave.core.contract.SetPermissionMode
 import com.clave.core.contract.StopTask
 import com.clave.core.state.ARRIVED_NOTHING_SENT
+import com.clave.core.state.HandBack
 import com.clave.core.state.KEPT_NOT_SAVED
 import com.clave.core.state.conversationKey
 import com.clave.core.contract.FileAttachment
@@ -147,6 +147,13 @@ class ChatSession(
      * never a second time by the hand-back.
      */
     private val sentHere: MutableSet<String> = Collections.synchronizedSet(HashSet())
+
+    /**
+     * The waiting messages this chat asked to withdraw, by their id in the waiting list. A message
+     * withdrawn comes back to this field only when the person withdrew it here: one withdrawn on
+     * the Mac went back to the Mac's own composer.
+     */
+    private val withdrawnHere: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private var draftWrite: Job? = null
     private val attaching = Mutex()
 
@@ -161,7 +168,7 @@ class ChatSession(
         // A settled send's entry leaves the ledger after its mark's write: the card goes then.
         offSends = delivery.sends.subscribe { scope.launch { readDelivery() } }
         // Messages the session hands back unsent come back to the field, ahead of what is typed.
-        offReturned = store.onReturned(machineId, sessionId) { returned -> scope.launch { giveBack(returned) } }
+        offReturned = store.onReturned(machineId, sessionId) { handBack -> scope.launch { giveBack(handBack) } }
         // The tab restarted under its id by someone else (the Mac moved it to another account): its
         // process is a new one, so the conversation is subscribed again. Its own restarts this
         // chat's caller resubscribes when they answer.
@@ -234,16 +241,26 @@ class ChatSession(
     }
 
     /**
-     * "Take back" on a waiting message: one `withdraw_message` write by its id, at most one at a
+     * "Withdraw" on a waiting message: one `withdraw_message` write by its id, at most one at a
      * time per message. The session then hands it back, and [giveBack] puts it in the field.
      */
     fun takeBack(messageId: String) {
-        if (closed || messageId in _state.value.takingBack) return
-        _state.update { it.copy(takingBack = it.takingBack + messageId) }
+        if (closed) return
+        var first = false
+        _state.update {
+            first = messageId !in it.takingBack
+            if (first) it.copy(takingBack = it.takingBack + messageId) else it
+        }
+        if (!first) return
+        // Known before the write leaves: the server hands the message back while it answers it.
+        withdrawnHere += messageId
         scope.launch {
             try {
                 val outcome = store.withdrawMessage(machineId, sessionId, messageId)
-                if (!outcome.ok) _state.update { it.copy(error = outcome.error, errorRetry = false) }
+                if (!outcome.ok) {
+                    withdrawnHere -= messageId
+                    _state.update { it.copy(error = outcome.error, errorRetry = false) }
+                }
             } finally {
                 _state.update { it.copy(takingBack = it.takingBack - messageId) }
             }
@@ -253,18 +270,28 @@ class ChatSession(
     /**
      * Messages the session handed back unsent: their words go back in the field AHEAD of what is
      * typed, their files back on the chips, the way a send that did not land gives its own back,
-     * and the stores hold what the field shows. A message this phone sent is its send's to give
-     * back (the ledger holds it until its refusal is settled, and its end puts it back), so it is
-     * left out here; so is another tab's, which is never the person's to edit.
+     * and the stores hold what the field shows. This phone's own sends among them were ended by the
+     * delivery ledger first ([HandBack.givenBack]): their end gave them back to the draft store once,
+     * and the field takes the same words (idempotently, so never twice). Another client's message
+     * comes back here when the turn stopped, the session ended or the agent refused it, and when
+     * withdrawn only if this chat withdrew it; another tab's never, it is not the person's to edit.
      */
-    private suspend fun giveBack(returned: ReturnedMessages) {
-        val own = delivery.sends.forSession(machineId, sessionId).mapTo(HashSet()) { it.clientMessageId } + synchronized(sentHere) { sentHere.toSet() }
+    private suspend fun giveBack(handBack: HandBack) {
+        val own = delivery.sends.forSession(machineId, sessionId).mapTo(HashSet()) { it.clientMessageId } +
+            synchronized(sentHere) { sentHere.toSet() } + handBack.givenBack.map { it.clientMessageId }
+        val asked = synchronized(withdrawnHere) { withdrawnHere.toSet() }
         var given = false
         _state.update {
-            val after = composerAfterReturned(returned, own, it.draft, it.attachments) ?: return@update it
-            given = true
-            it.copy(draft = after.draft, attachments = after.attachments, error = after.error, errorRetry = false, infoText = after.error)
+            val mine = composerAfterOwnReturned(handBack.givenBack, it.draft, it.attachments)
+            val after = composerAfterReturned(handBack.returned, own, mine.first, mine.second, asked)
+            given = after != null || mine.first != it.draft || mine.second != it.attachments
+            when {
+                after != null -> it.copy(draft = after.draft, attachments = after.attachments, error = after.error, errorRetry = false, infoText = after.error)
+                given -> it.copy(draft = mine.first, attachments = mine.second)
+                else -> it
+            }
         }
+        withdrawnHere -= handBack.returned.messages.map { it.id }.toSet()
         if (given) storeComposer()
     }
 
@@ -392,7 +419,8 @@ class ChatSession(
         val mark = delivery.marks.get(machineId, sessionId)
         val stored = drafts.get(machineId, sessionId)
         // A notice an older build left without its send is shown as the same choice, over the draft kept.
-        val entry = delivery.sends.forSession(machineId, sessionId).lastOrNull()
+        // A message the machine holds in its agent's waiting list is in no doubt: it has no card.
+        val entry = delivery.sends.forSession(machineId, sessionId).lastOrNull { !it.waiting }
         val unknown = entry ?: delivery.orphan(machineId, sessionId)?.let { orphanCard(machineId, sessionId, it, stored) }
         val storedFiles = owner.kv.get(attachmentKey)?.let(::decodeAttachments).orEmpty()
         var givenBack = false
@@ -527,6 +555,11 @@ class ChatSession(
                         // Answered with the first id: that message had arrived, none went now.
                         if (outcome.clientMessageId == unknown.clientMessageId) sentence = ARRIVED_NOTHING_SENT else sentAs = outcome.clientMessageId
                     }
+                    // The machine holds it in its agent's waiting list: the stack shows it, nothing comes back.
+                    is SendOutcome.Waiting -> {
+                        delivered = true
+                        sentAs = outcome.clientMessageId
+                    }
                     // Refused, the new send or the first one found so: it never arrived. Its mark says why.
                     is SendOutcome.Rejected -> givenBack = true
                     is SendOutcome.Failed -> {
@@ -619,6 +652,12 @@ class ChatSession(
                         back = if (after.draft.isEmpty() && after.attachments.isEmpty()) null else after.draft to after.attachments
                         // Drawn until the conversation says it; a Send again that sent nothing draws nothing.
                         if (after.error == null) sentAs = outcome.clientMessageId
+                    }
+                    // The machine holds it in its agent's waiting list: the stack is where it shows,
+                    // and its own end gives it back if the session hands it back unsent.
+                    is SendOutcome.Waiting -> {
+                        back = null
+                        sentAs = outcome.clientMessageId
                     }
                     // The rejection's mark says why above the draft, and stays through a restart.
                     is SendOutcome.Rejected -> Unit

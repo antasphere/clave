@@ -8,6 +8,7 @@ import com.clave.core.contract.ReturnedWhy
 import com.clave.core.contract.WaitingMessage
 import com.clave.core.contract.WaitingTakes
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -181,7 +182,7 @@ class SessionLifecycleTest {
             }
         }
         val heard = CopyOnWriteArrayList<ReturnedMessages>()
-        val off = store.onReturned(machineId, "s1") { heard += it }
+        val off = store.onReturned(machineId, "s1") { heard += it.returned }
         store.openChat(machineId, "s1")
         val key = conversationKey(machineId, "s1")
         fun stream(seq: Int, event: String) =
@@ -203,6 +204,7 @@ class SessionLifecycleTest {
 
         // A snapshot taken again without a new subscription keeps the stack last told.
         store.refreshOpenHistory(machineId)
+        Thread.sleep(200)
         assertEquals(listOf("w1"), store.state.value.conversations[key]!!.conversation.waiting.map { it.id })
         assertEquals(1, heard.size)
 
@@ -210,5 +212,146 @@ class SessionLifecycleTest {
         stream(3, """{"type":"waiting_messages","takes":"turn","messages":[],"returned":{"why":"stopped","messages":[{"id":"w1","text":"Also the tests"}]}}""")
         until(what = "the stack emptied") { store.state.value.conversations[key]?.conversation?.waiting?.isEmpty() == true }
         assertEquals("a listener let go hears nothing more", 1, heard.size)
+    }
+
+    private fun handBackFrame(sequence: Long?, id: String = "w2", clientMessageId: String? = null, why: String = "withdrawn"): String {
+        val position = sequence?.let { ""","position":{"generation":"g","sequence":$it}""" }.orEmpty()
+        val cid = clientMessageId?.let { ""","clientMessageId":"$it"""" }.orEmpty()
+        return """{"_tag":"stream","sessionId":"s1","stream":{"kind":"event"$position,"event":{"type":"waiting_messages","takes":"turn","messages":[],""" +
+            """"returned":{"why":"$why","messages":[{"id":"$id","text":"And the README"$cid}]}}}}"""
+    }
+
+    @Test
+    fun `a positioned hand-back heard twice is given back once`() = harness {
+        machine.handler = { call -> if (call.line == "GET /sessions/timeline") answer(200, page("Hello")) else answer(404, "{}") }
+        val heard = CopyOnWriteArrayList<HandBack>()
+        store.onReturned(machineId, "s1") { heard += it }
+        store.openChat(machineId, "s1")
+        machine.broadcast(handBackFrame(2))
+        until(what = "the hand-back") { heard.size == 1 }
+        // The same frame again (a socket that resends it): already applied, never said twice.
+        machine.broadcast(handBackFrame(2))
+        machine.broadcast(streamFrame("s1", "after", 3))
+        until(what = "the next frame applied") { store.text(machineId, "s1").endsWith("after") }
+        Thread.sleep(200)
+        assertEquals(1, heard.size)
+    }
+
+    @Test
+    fun `a hand-back heard while the snapshot is read is not lost`() = harness {
+        machine.holdAcks = { true }
+        machine.handler = { call -> if (call.line == "GET /sessions/timeline") answer(200, page("Hello")) else answer(404, "{}") }
+        val heard = CopyOnWriteArrayList<HandBack>()
+        store.onReturned(machineId, "s1") { heard += it }
+        val opened = scope.async { store.openChat(machineId, "s1") }
+        until(what = "the subscription asked") { machine.heldAcks.isNotEmpty() }
+        // Buffered behind the barrier: the snapshot never holds it, so this is its only time.
+        machine.broadcast(handBackFrame(null))
+        until(what = "the hand-back said while buffering") { heard.size == 1 }
+        machine.releaseAcks()
+        opened.await()
+        Thread.sleep(200)
+        assertEquals(1, heard.size)
+    }
+
+    /** A user message the phone sends while the agent works: the machine holds it in the agent's list and answers pending. */
+    private fun queueingMachine(h: Harness, taken: () -> Boolean = { false }) {
+        h.machine.handler = { call ->
+            when (call.line) {
+                "GET /sessions/timeline" -> answer(200, page("Hello"))
+                "POST /sessions/write" -> {
+                    val id = json(call.body).jsonObject["input"]!!.jsonObject["clientMessageId"]!!.jsonPrimitive.content
+                    h.machine.broadcast(
+                        """{"_tag":"stream","sessionId":"s1","stream":{"kind":"event","event":{"type":"waiting_messages","takes":"turn","messages":[{"id":"w1","text":"Also the tests","clientMessageId":"$id"}]}}}""",
+                    )
+                    // The frame goes before the answer, as the server tells the list before it answers.
+                    Thread.sleep(100)
+                    answer(200, """{"status":"pending"}""")
+                }
+                "GET /sessions/writes" -> answer(200, if (taken()) """{"status":"accepted"}""" else """{"status":"pending"}""")
+                else -> answer(404, "{}")
+            }
+        }
+    }
+
+    @Test
+    fun `a message of the phone's that waits in the agent's list is the machine's, and its hand-back gives it back once`() = harness {
+        queueingMachine(this)
+        val heard = CopyOnWriteArrayList<HandBack>()
+        store.onReturned(machineId, "s1") { heard += it }
+        store.openChat(machineId, "s1")
+        drafts.set(machineId, "s1", "Also the tests")
+        val outcome = store.send(machineId, "s1", "Also the tests")
+        assertTrue("waiting, not unknown: $outcome", outcome is com.clave.core.chat.SendOutcome.Waiting)
+        assertEquals(1, machine.count("POST /sessions/write"))
+        val entry = delivery!!.sends.list().single()
+        assertTrue(entry.waiting)
+        assertNull("no card", delivery!!.marks.get(machineId, "s1"))
+        assertEquals("the draft left with the message the machine holds", "", drafts.get(machineId, "s1"))
+        // A second message is taken while the first waits.
+        assertNull(delivery!!.unsettled(machineId, "s1"))
+
+        drafts.set(machineId, "s1", "typed since")
+        machine.broadcast(handBackFrame(null, id = "w1", clientMessageId = entry.clientMessageId))
+        until(what = "the hand-back") { heard.size == 1 }
+        assertEquals(listOf(entry.clientMessageId), heard.single().givenBack.map { it.clientMessageId })
+        assertEquals("Also the tests\n\ntyped since", drafts.get(machineId, "s1"))
+        assertTrue(delivery!!.sends.list().isEmpty())
+        assertEquals(com.clave.core.chat.DeliveryMark.Kind.Rejected, delivery!!.marks.get(machineId, "s1")!!.kind)
+        // Heard again: nothing more comes back.
+        machine.broadcast(handBackFrame(null, id = "w1", clientMessageId = entry.clientMessageId))
+        until(what = "the second hand-back") { heard.size == 2 }
+        assertTrue(heard[1].givenBack.isEmpty())
+        assertEquals("Also the tests\n\ntyped since", drafts.get(machineId, "s1"))
+        assertEquals("one write per message", 1, machine.count("POST /sessions/write"))
+    }
+
+    @Test
+    fun `a message of the phone's the agent took is the conversation's and never comes back`() = harness {
+        queueingMachine(this)
+        store.openChat(machineId, "s1")
+        val outcome = store.send(machineId, "s1", "Also the tests")
+        assertTrue(outcome is com.clave.core.chat.SendOutcome.Waiting)
+        val id = delivery!!.sends.list().single().clientMessageId
+        machine.broadcast(
+            """{"_tag":"stream","sessionId":"s1","stream":{"kind":"event","event":{"type":"user_message","text":"Also the tests","clientMessageId":"$id"}}}""",
+        )
+        until(what = "the entry settled as taken") { runBlocking { delivery!!.sends.list().isEmpty() } }
+        assertNull(delivery!!.marks.get(machineId, "s1"))
+        assertEquals("", drafts.get(machineId, "s1"))
+    }
+
+    @Test
+    fun `the limit reports are let go when the connection opens again, since a clear may have been missed`() = harness {
+        machine.handler = { call -> if (call.line == "GET /sessions") answer(200, "[${sessionJson("s1")}]") else answer(404, "{}") }
+        store.connect(machineId)
+        until(what = "the push open") { machine.peers.isNotEmpty() && store.state.value.reachability[machineId] == com.clave.core.chat.Reachability.Reachable }
+        machine.broadcast(event(1, """{"_tag":"session.limit_reported","id":"s1","scope":"shared"}"""))
+        until(what = "the report") { store.state.value.limits[machineId]?.containsKey("s1") == true }
+        store.disconnect(machineId)
+        store.connect(machineId)
+        until(what = "the push open again") { store.state.value.reachability[machineId] == com.clave.core.chat.Reachability.Reachable }
+        assertNull("no report left open over a gap", store.state.value.limits[machineId]?.get("s1"))
+    }
+
+    @Test
+    fun `a switch onto another account closes the report of the one it left`() = harness {
+        machine.handler = { call ->
+            when (call.line) {
+                "POST /sessions/restart" -> answer(200, """{"id":"s1","cwd":"/tmp","folderName":"tmp","alive":true,"claudeSessionId":"c","piSessionId":null,"resumed":true}""")
+                "GET /sessions" -> answer(200, "[${sessionJson("s1")}]")
+                else -> answer(404, "{}")
+            }
+        }
+        store.connect(machineId)
+        until(what = "the push open") { store.state.value.reachability[machineId] == com.clave.core.chat.Reachability.Reachable }
+        machine.broadcast(event(1, """{"_tag":"session.limit_reported","id":"s1","scope":"shared"}"""))
+        machine.broadcast(event(2, """{"_tag":"session.limit_reported","id":"s2","scope":"shared"}"""))
+        until(what = "both reports") { store.state.value.limits[machineId]?.size == 2 }
+        // A Resume keeps the account: its report stays.
+        store.restartSession(machineId, "s1", onlyIfStopped = true)
+        assertTrue(store.state.value.limits[machineId]!!.containsKey("s1"))
+        store.restartSession(machineId, "s1", AccountOverride(claudeProfileId = "acct-play", claudeProfileLabel = "Play"), resendRejected = true)
+        assertEquals(setOf("s2"), store.state.value.limits[machineId]!!.keys)
     }
 }

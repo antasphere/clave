@@ -173,6 +173,14 @@ class ShellStoreTest {
     }
 
     @Test
+    fun aRestartMadeOnTheMacReadsTheSessionsAndTheGroupsAgain() = runBlocking {
+        emit(ServerEvent.SessionRestarted("s1", "desktop-1", resumed = true, account = com.clave.core.contract.AccountOverride(claudeProfileId = "acct-play")))
+        until { reloaded.isNotEmpty() && m().overview is ShellRead.Loaded }
+        assertEquals(listOf("m1"), reloaded.toList())
+        assertEquals(listOf("/sidebar/overview"), paths.toList())
+    }
+
+    @Test
     fun sessionEventsAreTheirActivity() = runBlocking {
         emit(ServerEvent.SessionStateChanged("s1", AgentState.Working), at = 40)
         emit(ServerEvent.SessionTitleChanged("s1", "t"), at = 30)

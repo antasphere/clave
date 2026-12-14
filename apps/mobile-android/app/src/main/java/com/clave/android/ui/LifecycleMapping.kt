@@ -3,6 +3,7 @@ package com.clave.android.ui
 import com.clave.core.chat.Conversation
 import com.clave.core.chat.markerOf
 import com.clave.core.chat.parseDelivery
+import com.clave.core.chat.providerLabel
 import com.clave.core.chat.waitingCountLine
 import com.clave.core.contract.AccountOverride
 import com.clave.core.contract.Attachment
@@ -130,10 +131,10 @@ private fun rowText(text: String, files: List<Attachment>): String = files.fold(
  * each, in the order written: its first line, the whole of it, who sent it when another tab
  * did, and whether its take-back is on its way. Null when nothing waits.
  */
-fun waitingStack(conversation: Conversation, takingBack: Set<String>): WaitingStackView? {
+fun waitingStack(conversation: Conversation, takingBack: Set<String>, provider: String = ""): WaitingStackView? {
     if (conversation.waiting.isEmpty()) return null
     return WaitingStackView(
-        countLine = waitingCountLine(conversation.waiting.size, conversation.takes),
+        countLine = waitingCountLine(conversation.waiting.size, conversation.takes, if (provider.isEmpty()) "The agent" else providerLabel(provider)),
         rows = conversation.waiting.map { m ->
             val delivery = parseDelivery(m.text)
             val files = m.attachments.orEmpty()

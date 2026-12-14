@@ -13,11 +13,15 @@ import com.clave.core.contract.ReturnedWhy
 import com.clave.core.contract.WaitingMessage
 import com.clave.core.contract.WaitingTakes
 
-/** The stack's count line: how many messages wait, and when they go. */
-fun waitingCountLine(count: Int, takes: WaitingTakes?): String {
-    val messages = if (count == 1) "1 message waiting" else "$count messages waiting"
-    return if (takes == WaitingTakes.Step) "$messages: sent at the next step" else "$messages: sent after this turn"
-}
+/** The desktop's count line (`waitingCount`): how many messages wait. */
+fun waitingCount(count: Int): String = if (count == 1) "1 message waiting" else "$count messages waiting"
+
+/** When a waiting message goes, in the desktop's words (`takesLine`): [agent] is the agent's name. */
+fun takesLine(takes: WaitingTakes?, agent: String): String =
+    if (takes == WaitingTakes.Step) "$agent takes it at its next step" else "Sent when this turn ends"
+
+/** The stack's line: the count, then when the messages go. */
+fun waitingCountLine(count: Int, takes: WaitingTakes?, agent: String): String = "${waitingCount(count)} · ${takesLine(takes, agent)}"
 
 /**
  * The words of messages handed back, as the composer takes them: in the order written, a blank
@@ -39,7 +43,7 @@ fun returnedFiles(messages: List<WaitingMessage>): List<Attachment> =
 fun returnedNotice(why: ReturnedWhy, count: Int): String {
     val it = if (count == 1) "it" else "them"
     return when (why) {
-        ReturnedWhy.Withdrawn -> "Taken back before the agent read $it."
+        ReturnedWhy.Withdrawn -> "Withdrawn before the agent read $it."
         ReturnedWhy.Stopped -> "The turn stopped before the agent read $it."
         ReturnedWhy.Ended -> "The session ended before the agent read $it."
         ReturnedWhy.Refused -> "The agent refused $it before reading $it."

@@ -113,7 +113,7 @@ class LifecycleMappingTest {
             ),
         )
         val stack = chatState(store(session(), conversation), "m", "s1", ChatSessionState(takingBack = setOf("w2")), now).waiting!!
-        assertEquals("3 messages waiting: sent at the next step", stack.countLine)
+        assertEquals("3 messages waiting · Claude takes it at its next step", stack.countLine)
         assertEquals(listOf("w1", "w2", "w3"), stack.rows.map { it.id })
         assertEquals("Also check the tests", stack.rows[0].gist)
         assertEquals("Also check the tests\nand the lint", stack.rows[0].whole)
@@ -128,10 +128,10 @@ class LifecycleMappingTest {
     @Test
     fun messagesHandedBackComeAheadOfTheFieldSaidAsInformation() {
         val returned = ReturnedMessages(ReturnedWhy.Withdrawn, listOf(WaitingMessage("w2", "And the README")))
-        val after = composerAfterReturned(returned, emptySet(), "typed since", emptyList())!!
+        val after = composerAfterReturned(returned, emptySet(), "typed since", emptyList(), withdrawnHere = setOf("w2"))!!
         assertEquals("And the README\n\ntyped since", after.draft)
-        assertEquals("Taken back before the agent read it.", after.error)
-        assertEquals("And the README", composerAfterReturned(returned, emptySet(), "", emptyList())!!.draft)
+        assertEquals("Withdrawn before the agent read it.", after.error)
+        assertEquals("And the README", composerAfterReturned(returned, emptySet(), "", emptyList(), withdrawnHere = setOf("w2"))!!.draft)
 
         // The chat says it without the failure's triangle while that sentence stands.
         val shown = chatState(store(session()), "m", "s1", ChatSessionState(error = after.error, infoText = after.error), now)
@@ -217,5 +217,36 @@ class LifecycleMappingTest {
         assertEquals("Studio Mac", host.machineName)
         assertTrue(host.accountsFor(session())!!.accounts!!.single().current)
         assertNull(host.accountsFor(session(provider = "pi")))
+    }
+
+    @Test
+    fun aMessageWithdrawnElsewhereStaysThereAndOneWithdrawnHereComesBack() {
+        val returned = ReturnedMessages(ReturnedWhy.Withdrawn, listOf(WaitingMessage("w1", "Written on the Mac")))
+        assertNull("withdrawn on the Mac: the Mac's composer has it", composerAfterReturned(returned, emptySet(), "typed", emptyList()))
+        assertEquals("Written on the Mac\n\ntyped", composerAfterReturned(returned, emptySet(), "typed", emptyList(), withdrawnHere = setOf("w1"))!!.draft)
+        // A stop, an end or a refusal hands everything back, whoever wrote it.
+        val stopped = returned.copy(why = ReturnedWhy.Stopped)
+        assertEquals("Written on the Mac", composerAfterReturned(stopped, emptySet(), "", emptyList())!!.draft)
+    }
+
+    @Test
+    fun thePhonesOwnHandedBackSendComesAheadOfTheFieldOnceWithItsFiles() {
+        val file = FileAttachment(id = "f1", label = "File #1", path = "/tmp/a.txt", name = "a.txt", mimeType = "text/plain", size = 3, delivery = FileDelivery.Reference)
+        val send = com.clave.core.chat.UnknownSend("m", "s1", "m-1", "Also the tests", 1, draftText = "Also the tests", attachments = listOf(file))
+        val once = composerAfterOwnReturned(listOf(send), "typed since", emptyList())
+        assertEquals("Also the tests\n\ntyped since" to listOf(file), once)
+        assertEquals("never twice", once, composerAfterOwnReturned(listOf(send), once.first, once.second))
+    }
+
+    @Test
+    fun thePhonesMessageWaitingInTheListIsDrawnInTheStackAlone() {
+        val waiting = Conversation(state = AgentState.Working, waiting = listOf(WaitingMessage("w1", "Also the tests", clientMessageId = "m-1")))
+        val pending = com.clave.core.chat.PendingTurn(text = "Also the tests", attachments = emptyList(), startedAt = now, mark = null, clientMessageId = "m-1")
+        val shown = chatState(store(session(), waiting), "m", "s1", ChatSessionState(pending = pending), now)
+        assertNull("no second copy in the transcript", shown.pendingTurn)
+        assertEquals(1, shown.waiting!!.rows.size)
+        // Another message on its way, not in the list: drawn as it goes.
+        val other = chatState(store(session(), waiting), "m", "s1", ChatSessionState(pending = pending.copy(clientMessageId = "m-2")), now)
+        assertTrue(other.pendingTurn != null)
     }
 }

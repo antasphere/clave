@@ -343,7 +343,10 @@ fun chatState(
     val conversationState = store.conversations[key] ?: ConversationState()
     val conversation = conversationState.conversation
     val drawn = transcript ?: transcriptOf(conversation)
-    val pending = chat.pending?.takeUnless { echoed(conversation, it) }
+    // The phone's message the machine holds in its agent's waiting list shows in the stack alone.
+    val pending = chat.pending?.takeUnless { p ->
+        echoed(conversation, p) || (p.clientMessageId != null && conversation.waiting.any { it.clientMessageId == p.clientMessageId })
+    }
     val cursor = conversationState.cursor
     val session = store.sessions[machineId]?.firstOrNull { it.id == sessionId }
     val serverState = if (cursor.loaded || session == null) conversation.state else session.state
@@ -412,7 +415,7 @@ fun chatState(
         // A Resume brings back a chat this phone talks to; a terminal is the Mac's to resume.
         canResume = ended && session?.transport == Transport.Events,
         limit = if (ended) null else limitNotice(store.limits[machineId]?.get(sessionId), provider, now),
-        waiting = if (ended) null else waitingStack(conversation, chat.takingBack),
+        waiting = if (ended) null else waitingStack(conversation, chat.takingBack, provider),
     )
 }
 

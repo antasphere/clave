@@ -9,6 +9,7 @@ import com.clave.core.chat.returnedNotice
 import com.clave.core.chat.returnedText
 import com.clave.core.contract.Attachment
 import com.clave.core.contract.ReturnedMessages
+import com.clave.core.contract.ReturnedWhy
 import com.clave.core.state.ARRIVED_NOTHING_DISCARDED
 import com.clave.core.state.ARRIVED_NOTHING_SENT
 import com.clave.core.state.BEING_COMPLETED
@@ -201,8 +202,13 @@ internal fun composerAfterReturned(
     ownIds: Set<String>,
     draft: String,
     attachments: List<Attachment>,
+    withdrawnHere: Set<String> = emptySet(),
 ): ComposerAfter? {
-    val back = returned.messages.filter { it.clientMessageId == null || it.clientMessageId !in ownIds }
+    val back = returned.messages.filter {
+        (it.clientMessageId == null || it.clientMessageId !in ownIds) &&
+            // Withdrawn elsewhere (the Mac), it went back to that composer: not this field's.
+            (returned.why != ReturnedWhy.Withdrawn || it.id in withdrawnHere)
+    }
     val text = returnedText(back)
     val files = returnedFiles(back)
     if (text.isEmpty() && files.isEmpty()) return null
@@ -212,4 +218,17 @@ internal fun composerAfterReturned(
         error = returnedNotice(returned.why, back.size),
         clearsStored = false,
     )
+}
+
+/**
+ * The field once the delivery ledger ended this phone's own waiting sends as handed back: each one's
+ * words ahead of what the field holds and its files ahead of the chips, as its end put them in the
+ * stores; [draftGivenBack] leaves a field that already opens with them as it is, so never twice.
+ */
+internal fun composerAfterOwnReturned(
+    ended: List<UnknownSend>,
+    draft: String,
+    attachments: List<Attachment>,
+): Pair<String, List<Attachment>> = ended.fold(draft to attachments) { (text, files), send ->
+    draftGivenBack(sentText(send), text) to (sentFiles(send).filterNot { it in files } + files)
 }

@@ -13,6 +13,8 @@ import com.clave.core.chat.SendOutcome
 import com.clave.core.chat.SendPorts
 import com.clave.core.chat.TimelineChanged
 import com.clave.core.chat.UnknownSend
+import com.clave.core.chat.Entry
+import com.clave.core.chat.reconcile
 import com.clave.core.chat.applyFirstPage
 import com.clave.core.chat.applyOlderPage
 import com.clave.core.chat.buildUserMessage
@@ -38,6 +40,7 @@ import com.clave.core.contract.RequestResponse
 import com.clave.core.contract.RequestSnapshot
 import com.clave.core.contract.ResolveOutcome
 import com.clave.core.contract.ReturnedMessages
+import com.clave.core.contract.ReturnedWhy
 import com.clave.core.contract.ServerEvent
 import com.clave.core.contract.ServerEventEnvelope
 import com.clave.core.contract.Session
@@ -71,6 +74,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -146,6 +150,22 @@ public data class ActionOutcome(val ok: Boolean, val error: String? = null)
  * taken at the report so a later switch does not rename what hit the limit.
  */
 public data class LimitReport(val scope: LimitScope, val resetsAt: Long? = null, val accountLabel: String? = null)
+
+/**
+ * Messages a session handed back unsent, as its listeners hear them: [returned] as the session
+ * said it, and [givenBack], the phone's own sends among them that the delivery ledger held as
+ * waiting and has now ended as not delivered (their own end gave them back to the draft store,
+ * once). Every other message in [returned] is not this phone's send.
+ */
+public data class HandBack(val returned: ReturnedMessages, val givenBack: List<UnknownSend> = emptyList())
+
+/** Why a message left the waiting list unsent, in the server's words (`HANDED_BACK`, writes.ts): the reason its rejection carries. */
+public fun handedBackReason(why: ReturnedWhy): String = when (why) {
+    ReturnedWhy.Stopped -> "stopped before the agent read it"
+    ReturnedWhy.Withdrawn -> "withdrawn before the agent read it"
+    ReturnedWhy.Ended -> "the session ended before the agent read it"
+    ReturnedWhy.Refused -> "the agent refused it before reading it"
+}
 
 /** What a restart of a session came to. */
 public sealed interface RestartOutcome {
@@ -350,28 +370,75 @@ public class ClaveStore(private val services: Services) {
     }
 
     /** Who hears the messages a session hands back, by conversation key. */
-    private val returnListeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(ReturnedMessages) -> Unit>>()
+    private val returnListeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(HandBack) -> Unit>>()
 
     /**
-     * Calls [listener] with the messages [sessionId] hands back unsent (taken back, stopped,
+     * Calls [listener] with the messages [sessionId] hands back unsent (withdrawn, stopped,
      * ended, refused), once per hand-back, as its open conversation hears it live; never from a
-     * page of the past, which does not hold them. Answers the way to stop listening.
+     * page of the past, which does not hold them. The phone's own sends among them are ended by the
+     * delivery ledger first ([HandBack.givenBack]). Answers the way to stop listening.
      */
-    public fun onReturned(machineId: String, sessionId: String, listener: (ReturnedMessages) -> Unit): () -> Unit {
+    public fun onReturned(machineId: String, sessionId: String, listener: (HandBack) -> Unit): () -> Unit {
         val list = returnListeners.computeIfAbsent(conversationKey(machineId, sessionId)) { CopyOnWriteArrayList() }
         list += listener
         return { list -= listener }
     }
 
-    private fun handBack(key: String, returned: ReturnedMessages) {
-        for (listener in returnListeners[key].orEmpty()) {
-            try {
-                listener(returned)
-            } catch (e: Exception) {
-                log.event("store.returned_listener_failed", mapOf("error" to e::class.simpleName))
+    /**
+     * The ledger's settlements of waiting sends and the hand-backs they come with, one at a time
+     * and in the order heard: a frame arrives on the push client's thread, the ledger is written
+     * on a coroutine.
+     */
+    private val settlements = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            for (settle in settlements) {
+                try {
+                    settle()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log.event("store.settlement_failed", mapOf("error" to e::class.simpleName))
+                }
             }
         }
     }
+
+    /** A hand-back heard: the phone's own waiting sends in it end as not delivered, then the listeners hear it. */
+    private fun handBack(machineId: String, sessionId: String, returned: ReturnedMessages) {
+        settlements.trySend {
+            val delivery = services.delivery
+            val givenBack = if (delivery == null) {
+                emptyList()
+            } else {
+                returned.messages.mapNotNull { m ->
+                    val id = m.clientMessageId ?: return@mapNotNull null
+                    delivery.settleWaiting(machineId, sessionId, id, SendOutcome.Rejected(id, handedBackReason(returned.why)))
+                }
+            }
+            for (listener in returnListeners[conversationKey(machineId, sessionId)].orEmpty()) {
+                try {
+                    listener(HandBack(returned, givenBack))
+                } catch (e: Exception) {
+                    log.event("store.returned_listener_failed", mapOf("error" to e::class.simpleName))
+                }
+            }
+        }
+    }
+
+    /** Messages the agent took, by the ids they carry: a waiting send of the phone's among them is the conversation's now. */
+    private fun taken(machineId: String, sessionId: String, clientMessageIds: Collection<String>) {
+        val delivery = services.delivery ?: return
+        if (clientMessageIds.isEmpty()) return
+        settlements.trySend {
+            for (id in clientMessageIds) delivery.settleWaiting(machineId, sessionId, id, SendOutcome.Sent(id, reconciled = true))
+        }
+    }
+
+    /** Whether [sessionId]'s open conversation holds [clientMessageId] in its agent's waiting list now. */
+    private fun waitsNow(machineId: String, sessionId: String, clientMessageId: String): Boolean =
+        conversationOf(_state.value, conversationKey(machineId, sessionId)).conversation.waiting.any { it.clientMessageId == clientMessageId }
 
     private fun retitle(machineId: String, id: String, title: String) = _state.update { s ->
         val sessions = s.sessions[machineId] ?: return@update s
@@ -506,6 +573,9 @@ public class ClaveStore(private val services: Services) {
     private fun onPushStatus(machineId: String, client: ClaveServerClient, status: PushState) {
         _state.update { it.copy(reachability = it.reachability + (machineId to reachabilityOf(status))) }
         if (status.status != PushStatus.Open) return
+        // A limit report lives in the server's events alone: one that closed while this socket was
+        // down was not heard, so the reports the phone holds are let go rather than left open.
+        _state.update { it.copy(limits = it.limits - machineId) }
         // One ask of the requests per Open: the reconnection pass joins it rather than asking
         // again, so a refusal (a 403) is heard once.
         val requests: Deferred<Unit> = scope.async { loadRequests(machineId) }
@@ -531,6 +601,7 @@ public class ClaveStore(private val services: Services) {
                     status = { send -> asSendCall { client.sessions.writeStatus(send.sessionId, send.clientMessageId) } },
                     refreshRequests = { requests.await() },
                     refreshHistory = { _, _ -> history.await() },
+                    waits = { send -> waitsNow(machineId, send.sessionId, send.clientMessageId) },
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -673,6 +744,8 @@ public class ClaveStore(private val services: Services) {
                             buffering = false
                             buffered = mutableListOf()
                             setConversation(key) { it.copy(cursor = applied.cursor, error = null) }
+                            // A message the agent took while nobody listened is in the page: settled as taken.
+                            taken(machineId, sessionId, applied.conversation.entries.mapNotNull { (it as? Entry.User)?.clientMessageId })
                             val code = exitCode
                             publish(if (code == null) applied.conversation else reduceConversation(applied.conversation, Action.Exit(code)))
                             true
@@ -717,7 +790,9 @@ public class ClaveStore(private val services: Services) {
             // Messages handed back are said the moment they are heard, buffered or not: they are
             // live state, never in the page the buffer is joined to, so this is their only time.
             val event = stream.event
-            if (event is SessionEvent.WaitingMessages && event.returned != null && !seenBefore(position)) handBack(key, event.returned!!)
+            if (event is SessionEvent.WaitingMessages && event.returned != null && !seenBefore(position)) handBack(machineId, sessionId, event.returned!!)
+            // The agent took a message: one of the phone's that waited in its list is the conversation's.
+            if (event is SessionEvent.UserMessage && event.parent.isNullOrEmpty() && !seenBefore(position)) event.clientMessageId?.let { taken(machineId, sessionId, listOf(it)) }
             if (buffering) {
                 val latest = buffered.lastOrNull { it.position != null }?.position
                 if (latest != null && position != null && latest.generation != position.generation) buffered = mutableListOf()
@@ -899,6 +974,7 @@ public class ClaveStore(private val services: Services) {
             override suspend fun status(clientMessageId: String) = asSendCall { client.sessions.writeStatus(sessionId, clientMessageId) }
             override suspend fun sleep(ms: Long) = services.sleep(ms)
             override fun now(): Long = services.clock.now()
+            override suspend fun waits(clientMessageId: String): Boolean = waitsNow(machineId, sessionId, clientMessageId)
         }
         val outcome = try {
             sendMessage(clientMessageId, ports, SendOptions())
@@ -910,8 +986,26 @@ public class ClaveStore(private val services: Services) {
         }
         if (outcome is SendOutcome.Failed) log.event("store.send_failed", mapOf("machine" to machineId))
         // What the controller could record: an end it failed to save is answered unknown, never settled.
-        val reported = delivery?.finish(send, outcome) ?: outcome
-        if (reported is SendOutcome.Sent && services.drafts.get(machineId, sessionId) == text) {
+        var reported = delivery?.finish(send, outcome) ?: outcome
+        if (reported is SendOutcome.Waiting && delivery != null && !waitsNow(machineId, sessionId, clientMessageId)) {
+            // Taken or handed back between the list naming it and its mark: the hand-back heard
+            // meanwhile left it to its own send, so the server says which, and that settles it.
+            val again = try {
+                reconcile(clientMessageId, object : SendPorts by ports {
+                    override suspend fun waits(clientMessageId: String): Boolean = false
+                }, SendOptions(), mayRetry = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (again is SendOutcome.Sent || again is SendOutcome.Rejected) {
+                delivery.settleWaiting(machineId, sessionId, clientMessageId, again)
+                reported = again
+            }
+        }
+        // The machine has it either way: the conversation's, or held for its agent.
+        if ((reported is SendOutcome.Sent || reported is SendOutcome.Waiting) && services.drafts.get(machineId, sessionId) == text) {
             services.drafts.clear(machineId, sessionId)
         }
         return reported
@@ -1064,7 +1158,14 @@ public class ClaveStore(private val services: Services) {
             val running = if (onlyIfStopped && e is ServerError && e.kind == ServerError.Kind.Refused) liveState(client, machineId, sessionId) else null
             return if (running != null && running != AgentState.Ended) RestartOutcome.Running(running) else RestartOutcome.Failed(fail(e))
         }
-        if (!account.isEmpty) rememberAccount(machineId, sessionId, account)
+        if (!account.isEmpty) {
+            rememberAccount(machineId, sessionId, account)
+            // Moved to another account: the report of the one it left is closed, as the desktop closes it on the move.
+            _state.update { st ->
+                val mine = st.limits[machineId] ?: return@update st
+                if (sessionId !in mine) st else st.copy(limits = st.limits + (machineId to (mine - sessionId)))
+            }
+        }
         loadSessions(machineId)
         return RestartOutcome.Restarted(answer.resumed)
     }
