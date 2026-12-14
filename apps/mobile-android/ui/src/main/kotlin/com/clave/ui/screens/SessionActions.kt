@@ -24,7 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -34,7 +35,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.clave.core.contract.AgentState
 import com.clave.core.contract.Session
 import com.clave.ui.components.ButtonKind
@@ -357,7 +357,7 @@ const val WAITING_LIST: String = "waiting-list"
 internal fun WaitingStack(view: WaitingStackView, onTakeBack: (String) -> Unit) {
     val t = Clave.colors.theme
     var open by remember { mutableStateOf<String?>(null) }
-    val third = (LocalConfiguration.current.screenHeightDp / 3).dp
+    val third = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height / 3).toDp() }
     val fourRows = Metrics.rowMinHeight * WAITING_ROWS_SHOWN
     Column(
         Modifier
