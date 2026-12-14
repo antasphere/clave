@@ -33,6 +33,13 @@ import org.json.JSONObject
  * stops the turn, [failWrites] makes every write a 500 whose outcome the status route cannot
  * tell, [pushDown] refuses the push upgrade with a 503 and [dropPush] closes the open sockets
  * as a restarting server does.
+ *
+ * A session's life (PRDCT-6331): `POST /sessions/stop` ends the chat's process (the subscribed
+ * sockets hear its exit) and takes it out of the list; [endSession] ends it as a server restart
+ * does, kept in the list as ended; `POST /sessions/restart` brings it back under its id (a
+ * Resume refused while it runs, as the server refuses it) and publishes `session.restarted`;
+ * [queue] puts messages in the waiting list, told live as the server tells it, and a
+ * `withdraw_message` write takes one out and hands it back; [publish] sends any server event.
  */
 class FakeMachineServer(
     private val token: String,
@@ -85,6 +92,21 @@ class FakeMachineServer(
 
     /** The session's state as `GET /sessions` and the subscription report it; written under [lock]. */
     @Volatile private var sessionState = "idle"
+
+    /** The provider `GET /sessions` names the chat by: `claude` gives it accounts to switch between. */
+    @Volatile var provider = "echo"
+
+    /** Whether a restart brings the conversation along, as its answer and its event say. */
+    @Volatile var restartResumes = true
+
+    /** False once a stop took the chat out of the list. */
+    @Volatile private var listed = true
+
+    /** The messages waiting for the agent, as `waiting_messages` tells them; written under [lock]. */
+    private val waiting = mutableListOf<Pair<String, String>>()
+
+    /** How many times a socket subscribed to the chat: a resubscription is one more. */
+    val subscribes = java.util.concurrent.atomic.AtomicInteger()
 
     /** The client message ids of the writes [failWrites] refused: their status is `unknown`. */
     private val failed = mutableSetOf<String>()
@@ -162,6 +184,90 @@ class FakeMachineServer(
         }
     }
 
+    /** Sends one server event to every welcomed socket, as the server's bus does. */
+    fun publish(event: String) {
+        val frame = """{"_tag":"event","id":"e-${eventSeq.incrementAndGet()}","seq":${eventSeq.get()},"at":$AT,"event":$event}"""
+        for (socket in openSockets) socket.send(frame)
+    }
+
+    private val eventSeq = java.util.concurrent.atomic.AtomicLong()
+
+    /** The chat's process ends as a server restart ends it: its state ended, its exit heard, kept in the list. */
+    fun endSession() {
+        synchronized(lock) {
+            sessionState = "ended"
+            stream("""{"type":"state_change","state":"ended"}""")
+            exit(0)
+        }
+    }
+
+    /** Messages written while the agent works: the waiting list told whole, live, never in the timeline. */
+    fun queue(vararg messages: Pair<String, String>) = synchronized(lock) {
+        waiting += messages
+        tellWaiting(null)
+    }
+
+    /** The waiting list as `waiting_messages` says it, with what just left it ([returned]). Under [lock]. */
+    private fun tellWaiting(returned: Pair<String, List<Pair<String, String>>>?) {
+        fun list(items: List<Pair<String, String>>) =
+            items.joinToString(",", "[", "]") { (id, text) -> JSONObject().put("id", id).put("text", text).toString() }
+        val back = returned?.let { (why, items) -> ""","returned":{"why":"$why","messages":${list(items)}}""" }.orEmpty()
+        live("""{"type":"waiting_messages","messages":${list(waiting)},"takes":"turn"$back}""")
+    }
+
+    /** Sends one event to the subscribed sockets without a position, as live state goes. Under [lock]. */
+    private fun live(event: String) {
+        val frame = """{"_tag":"stream","sessionId":"$SESSION_ID","stream":{"kind":"event","event":$event}}"""
+        for (socket in subscribed) socket.send(frame)
+    }
+
+    /** The process's exit to the subscribed sockets, whose subscriptions end with it. Under [lock]. */
+    private fun exit(code: Int) {
+        val frame = """{"_tag":"exit","sessionId":"$SESSION_ID","code":$code}"""
+        for (socket in subscribed) socket.send(frame)
+        subscribed.clear()
+    }
+
+    /** `POST /sessions/stop`: the process ends, its exit heard, and the chat leaves the list. */
+    private fun stop(body: String): MockResponse {
+        if (JSONObject(body).optString("id") != SESSION_ID) return unknownSession()
+        synchronized(lock) {
+            sessionState = "ended"
+            listed = false
+            exit(0)
+        }
+        return MockResponse().setResponseCode(204)
+    }
+
+    /**
+     * `POST /sessions/restart`: the chat back under its id, idle, as its answer and its
+     * `session.restarted` say; a Resume of a chat still running refused as the server refuses it.
+     */
+    private fun restart(body: String): MockResponse {
+        val payload = JSONObject(body)
+        if (payload.optString("id") != SESSION_ID || !listed) return unknownSession()
+        if (payload.optBoolean("onlyIfStopped") && sessionState != "ended") {
+            return json(422, """{"_tag":"SessionStartFailed","message":"This session is running; there is nothing to resume."}""")
+        }
+        synchronized(lock) {
+            exit(0)
+            sessionState = "idle"
+            // The new process's word, which the timeline of the stand-in keeps as it keeps every state.
+            timeline += """{"type":"state_change","state":"idle"}"""
+            waiting.clear()
+        }
+        val requestId = payload.optString("requestId").takeIf { it.isNotEmpty() }
+        val account = payload.optJSONObject("account") ?: JSONObject()
+        publish(
+            JSONObject().put("_tag", "session.restarted").put("id", SESSION_ID).put("resumed", restartResumes).put("account", account)
+                .apply { if (requestId != null) put("requestId", requestId) }.toString(),
+        )
+        val answer = JSONObject().put("id", SESSION_ID).put("cwd", "/tmp/scratch").put("folderName", "scratch").put("alive", true)
+            .put("claudeSessionId", JSONObject.NULL).put("piSessionId", JSONObject.NULL).put("resumed", restartResumes)
+            .apply { if (requestId != null) put("requestId", requestId) }
+        return json(200, answer.toString())
+    }
+
     /** Closes every open push socket with 1012, as a server restarting does. */
     fun dropPush() {
         for (socket in openSockets) socket.close(1012, "service restart")
@@ -219,8 +325,10 @@ class FakeMachineServer(
         return when (route) {
             "GET /launch-profiles" -> json(200, """{"version":1,"customProfiles":[],"globalDefaults":{},"workspaceOverrides":{}}""")
             "GET /workspaces" -> json(200, WORKSPACES)
-            "GET /sessions" -> json(200, "[${session()}]")
-            "GET /sessions/by-id" -> if (id == SESSION_ID) json(200, session()) else unknownSession()
+            "GET /sessions" -> json(200, if (listed) "[${session()}]" else "[]")
+            "GET /sessions/by-id" -> if (id == SESSION_ID && listed) json(200, session()) else unknownSession()
+            "POST /sessions/stop" -> stop(body)
+            "POST /sessions/restart" -> restart(body)
             "GET /sessions/capabilities" -> if (id == SESSION_ID) json(200, """{"images":false}""") else unknownSession()
             "GET /sessions/models" -> if (id == SESSION_ID) json(200, MODELS) else unknownSession()
             "GET /sessions/commands" -> if (id == SESSION_ID) json(200, COMMANDS) else unknownSession()
@@ -301,6 +409,14 @@ class FakeMachineServer(
             input?.optString("clientMessageId")?.takeIf { it.isNotEmpty() }?.let { synchronized(lock) { failed += it } }
             return json(500, """{"message":"The stand-in is failing writes on purpose."}""")
         }
+        if (input?.optString("type") == "withdraw_message") {
+            synchronized(lock) {
+                val taken = waiting.filter { it.first == input.optString("id") }
+                waiting -= taken.toSet()
+                tellWaiting("withdrawn" to taken)
+            }
+            return json(200, """{"status":"accepted","at":$AT}""")
+        }
         if (input?.optString("type") == "interrupt") {
             synchronized(lock) {
                 sessionState = "idle"
@@ -332,7 +448,7 @@ class FakeMachineServer(
     }
 
     /** The echo session as the routes and the subscription answer it, in its current state. */
-    private fun session(): String = sessionJson(sessionState)
+    private fun session(): String = sessionJson(sessionState).replace(""""provider":"echo"""", """"provider":"$provider"""")
 
     private fun position(sequence: Long) = """{"generation":"$GENERATION","sequence":$sequence}"""
 
@@ -365,8 +481,9 @@ class FakeMachineServer(
                 "subscribe" -> {
                     if (!welcomed) return
                     val sessionId = frame.optString("sessionId")
-                    if (sessionId == SESSION_ID) {
+                    if (sessionId == SESSION_ID && listed) {
                         synchronized(lock) {
+                            subscribes.incrementAndGet()
                             subscribed.addIfAbsent(webSocket)
                             webSocket.send("""{"_tag":"subscribed","sessionId":"$SESSION_ID","session":${session()}}""")
                         }
@@ -425,6 +542,9 @@ class FakeMachineServer(
             "GET /sessions/writes",
             "POST /sessions/write",
             "POST /sessions/start",
+            // A session's life: its close and its restart (a Resume, a switch of its account).
+            "POST /sessions/stop",
+            "POST /sessions/restart",
             "GET /requests/pending",
             "POST /requests/resolve",
             // The shell's reads (docs/mobile-server-reads.md): the desktop's groups, the accounts, their usage, the version.
@@ -453,7 +573,8 @@ class FakeMachineServer(
                 """"color":"teal","collapsed":false,"sessionIds":["$SESSION_ID"]}]}]}"""
 
         private val CLAUDE_ACCOUNTS =
-            """[{"id":"acct-work","label":"Work","hasToken":true,"tokenSetAt":$AT,"tokenExpiresAt":null,"tokenInvalid":false}]"""
+            """[{"id":"acct-work","label":"Work","hasToken":true,"tokenSetAt":$AT,"tokenExpiresAt":null,"tokenInvalid":false},""" +
+                """{"id":"acct-play","label":"Play","hasToken":true,"tokenSetAt":$AT,"tokenExpiresAt":null,"tokenInvalid":false}]"""
 
         private val CLAUDE_USAGE =
             """{"acct-work":{"windows":[{"key":"five_hour","label":"5-hour","kind":"session","scope":null,"usedPercentage":42,""" +
