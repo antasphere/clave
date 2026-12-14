@@ -12,7 +12,7 @@ import {
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { SessionHostService, StartInput } from '@clave/server'
-import type { RoutineRun } from '@clave/contract/routines'
+import type { RoutineRun, RoutineView } from '@clave/contract/routines'
 import type { Session, SessionInfo, SessionStream } from '@clave/contract/sessions'
 import { WorkspaceFiles, memoryWorkspaceFilesStorage } from '@clave/server/workspace-files'
 import { MACHINE_ROUTINE_WORKSPACE } from '@clave/contract/server-name'
@@ -1745,9 +1745,14 @@ describe('an add-on’s routines', () => {
   })
 
   it('places workspace:<key> on the server holding that key, case-sensitively', async () => {
-    expect((await setup('tasks.acme')).service.list().routines[0]?.routine.runsHere).toBe(true)
-    expect((await setup('Tasks.Acme')).service.list().routines[0]?.routine.runsHere).toBe(false)
-    expect((await setup(undefined)).service.list().routines[0]?.routine.runsHere).toBe(false)
+    const brain = async (key: string | undefined): Promise<RoutineView | undefined> =>
+      (await setup(key)).service
+        .list()
+        .routines.find((v) => v.routine.key === 'addon:tasks/acme::Brain')
+    expect((await brain('tasks.acme'))?.routine.runsHere).toBe(true)
+    // Elsewhere it is not listed at all (PRDCT-6340): the server that runs it lists it.
+    expect(await brain('Tasks.Acme')).toBeUndefined()
+    expect(await brain(undefined)).toBeUndefined()
   })
 
   it('a declared pause holds until a person resumes; the resume survives a re-add; a declaration unpauses unless the person paused', async () => {

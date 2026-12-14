@@ -9,12 +9,20 @@ import { useSessionStore } from './session-store'
 import { useWorkspaceStore } from './workspace-store'
 import type { GroupPage, Session } from './session-types'
 import type { PageStateData } from '../../../preload/index.d'
-import { pageId, usePageStore, visiblePageId } from './page-store'
+import {
+  KEPT_PAGES,
+  isToolbarOwner,
+  pageId,
+  toolbarOwner,
+  usePageStore,
+  visiblePageId
+} from './page-store'
+import { usePluginUIStore } from '../components/plugins/plugin-ui-store'
 import { readPlace } from '../lib/navigation-place'
 
 /**
- * A toolbar group's page with no live group to run it (PRDCT-6246): the window
- * names its layer `pin:<pin id>`, an id no group carries. Every reader of the
+ * A page drawn on a workspace's toolbar (PRDCT-6340): the window names its
+ * layer `toolbar:<workspace id>`, an id no group carries. Every reader of the
  * active group view id takes it for what it is, the page on screen, and none
  * clears it, throws on it or shows another group for it.
  */
@@ -51,18 +59,27 @@ beforeEach(() => {
     activeGroupViewId: null,
     activeSessionViewId: null
   })
-  usePageStore.setState({ states: {}, unread: {}, shown: null })
+  usePageStore.setState({
+    states: {},
+    unread: {},
+    shown: null,
+    kept: { kept: [], recent: [], pages: {} }
+  })
 })
 
-describe('a toolbar page under its pin id', () => {
+describe('a toolbar page under its workspace’s toolbar', () => {
   it('is the page on screen, keeps no dot, is no group in the history, and leaves cleanly', () => {
     const tasks = page('addon:tasks/board')
-    usePageStore.getState().show('pin:p1', tasks)
+    const owner = toolbarOwner('ws-a')
+    expect(owner).toBe('toolbar:ws-a')
+    expect(isToolbarOwner(owner)).toBe(true)
+    expect(isToolbarOwner('group-x')).toBe(false)
+    usePageStore.getState().show(owner, tasks)
 
-    // Its layer is up under the pin id, and the page is the one on screen.
-    expect(useSessionStore.getState().activeGroupViewId).toBe('pin:p1')
+    // Its layer is up under the toolbar's owner, and the page is the one on screen.
+    expect(useSessionStore.getState().activeGroupViewId).toBe(owner)
     const shown = usePageStore.getState().shown
-    expect(visiblePageId(shown, 'pin:p1')).toBe(pageId('local', tasks.key))
+    expect(visiblePageId(shown, owner)).toBe(pageId('local', tasks.key))
 
     // A change of the page on screen lights no dot; another page's change does.
     usePageStore.getState().heard('local', state(tasks.key), true)
@@ -79,9 +96,72 @@ describe('a toolbar page under its pin id', () => {
     expect(useSessionStore.getState().activeGroupViewId).toBeNull()
 
     // A group's view opened since is not closed by the page's late hide.
-    usePageStore.getState().show('pin:p1', tasks)
+    usePageStore.getState().show(owner, tasks)
     useSessionStore.getState().setActiveGroupView('group-x')
     usePageStore.getState().hide()
     expect(useSessionStore.getState().activeGroupViewId).toBe('group-x')
+  })
+})
+
+describe('the pages kept mounted (PRDCT-6340)', () => {
+  const ids = (): string[] => usePageStore.getState().kept.kept
+
+  it('keeps both pages, in the order first shown, through a hide and a return', () => {
+    const a = page('tasks/acme/board')
+    const b = page('tasks/acme/brain')
+    usePageStore.getState().show('group-1', a)
+    usePageStore.getState().show(toolbarOwner('ws-a'), b)
+    usePageStore.getState().hide()
+    expect(usePageStore.getState().shown).toBeNull()
+    expect(ids()).toEqual([pageId('local', a.key), pageId('local', b.key)])
+    usePageStore.getState().show('group-1', a)
+    // The order drawn never moves (a moved frame reloads); the recency does.
+    expect(ids()).toEqual([pageId('local', a.key), pageId('local', b.key)])
+    expect(usePageStore.getState().kept.recent[0]).toBe(pageId('local', a.key))
+  })
+
+  it('takes the last owner of a page shown again elsewhere', () => {
+    const a = page('tasks/acme/board')
+    usePageStore.getState().show('group-1', a)
+    usePageStore.getState().show(toolbarOwner('ws-a'), a)
+    expect(ids()).toEqual([pageId('local', a.key)])
+    expect(usePageStore.getState().kept.pages[pageId('local', a.key)]?.groupId).toBe('toolbar:ws-a')
+  })
+
+  it(`lets the least recent go at the ${KEPT_PAGES + 1}th page`, () => {
+    const pages = Array.from({ length: KEPT_PAGES + 1 }, (_, i) => page(`tasks/p${i}/board`))
+    pages.slice(0, KEPT_PAGES).forEach((p) => usePageStore.getState().show('group-1', p))
+    // The first is shown again: the second is now the least recent.
+    usePageStore.getState().show('group-1', pages[0]!)
+    usePageStore.getState().show('group-1', pages[KEPT_PAGES]!)
+    expect(ids()).toHaveLength(KEPT_PAGES)
+    expect(ids()).not.toContain(pageId('local', pages[1]!.key))
+    expect(ids()).toContain(pageId('local', pages[0]!.key))
+    expect(usePageStore.getState().kept.pages[pageId('local', pages[1]!.key)]).toBeUndefined()
+  })
+
+  it('prunes the pages no pin carries, and changes nothing when every one still is', () => {
+    const a = page('tasks/acme/board')
+    const b = page('tasks/acme/brain')
+    usePageStore.getState().show('group-1', a)
+    usePageStore.getState().show('group-1', b)
+    const before = usePageStore.getState()
+    usePageStore.getState().prune(() => true)
+    expect(usePageStore.getState()).toBe(before)
+    usePageStore.getState().prune(({ page: p }) => p.key !== a.key)
+    expect(ids()).toEqual([pageId('local', b.key)])
+    expect(Object.keys(usePageStore.getState().kept.pages)).toEqual([pageId('local', b.key)])
+    const after = usePageStore.getState()
+    usePageStore.getState().prune(({ page: p }) => p.key !== a.key)
+    expect(usePageStore.getState()).toBe(after)
+  })
+
+  it('comes on screen from Settings or a plugin’s page, as a group row’s click does', () => {
+    useSessionStore.setState({ activeView: 'settings' })
+    usePluginUIStore.setState({ page: { pluginId: 'p', title: 't' } as never, mainPanel: null })
+    usePageStore.getState().show(toolbarOwner('ws-a'), page('tasks/acme/board'))
+    expect(useSessionStore.getState().activeView).toBe('terminals')
+    expect(usePluginUIStore.getState().page).toBeNull()
+    expect(useSessionStore.getState().activeGroupViewId).toBe('toolbar:ws-a')
   })
 })
