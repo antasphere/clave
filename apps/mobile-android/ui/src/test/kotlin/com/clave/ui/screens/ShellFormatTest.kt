@@ -30,6 +30,27 @@ class ShellFormatTest {
     }
 
     @Test
+    fun backInSaysWhenAnAccountThatHitItsLimitComesBack() {
+        assertNull(backIn(null, now))
+        assertEquals("Back soon", backIn(now - 1, now))
+        assertEquals("Back in 2 h 05", backIn(now + 2 * hour + 5 * min, now))
+        assertEquals("Back in 3 d 4 h", backIn(now + 3 * day + 4 * hour, now))
+        assertEquals("Back on the day", backIn(now + 9 * day, now) { "on the day" })
+    }
+
+    @Test
+    fun theQuestionsBeforeACloseAndASwitchNameWhatFollows() {
+        assertEquals("Close Fix the build?", closeTitle("Fix the build"))
+        assertEquals("The agent stops on Studio Mac and its tab closes there too.", closeConsequence("Studio Mac"))
+        assertEquals("The agent stops on the machine and its tab closes there too.", closeConsequence(null))
+        assertEquals("Switch to Play?", switchTitle("Play"))
+        assertEquals("The running turn stops and the conversation continues on Play.", switchConsequence("Play"))
+        assertEquals("Exhausted · resets in 1 h", accountLine(AccountChoice("a", "Work", left = "0% left", exhausted = true, resets = "resets in 1 h")))
+        assertEquals("58% left", accountLine(AccountChoice("a", "Play", left = "58% left")))
+        assertNull(accountLine(AccountChoice("a", "New")))
+    }
+
+    @Test
     fun updatedAgoSaysHowOldARead() {
         assertNull(updatedAgo(null, now))
         assertEquals("updated just now", updatedAgo(now - 30_000, now))

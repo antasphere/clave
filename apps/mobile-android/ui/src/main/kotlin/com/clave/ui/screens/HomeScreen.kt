@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -188,10 +189,21 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     onRetry: () -> Unit = onRefresh,
     onMacOnly: (Session) -> Unit = {},
+    sessionActions: SessionActionsHost? = null,
 ) {
     val c = Clave.colors
     val t = c.theme
     var switching by rememberSaveable { mutableStateOf(false) }
+    // The session whose row was held, and which of its sheets is up.
+    var held by remember { mutableStateOf<Session?>(null) }
+    var heldSheet by remember { mutableStateOf<SessionSheet?>(null) }
+    val onHold: ((Session) -> Unit)? = sessionActions?.let {
+        { session ->
+            held = session
+            heldSheet = SessionSheet.Actions
+        }
+    }
+    val busy = sessionActions?.busy.orEmpty()
     ScreenScaffold(
         modifier = modifier,
         header = {
@@ -229,7 +241,7 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(Metrics.space(2)),
             ) {
                 MachineNotice(state.reachability, state.machineName, state.lastSeen, state.now, onRetry)
-                NeedsYouSection(state, onOpenSession, onMacOnly, onRequests)
+                NeedsYouSection(state, onOpenSession, onMacOnly, onRequests, onHold, busy)
                 LimitsStrip(state, onLimits)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel("Recent", Modifier.weight(1f))
@@ -254,10 +266,18 @@ fun HomeScreen(
                         Caption("Every session of ${state.machineName ?: "this machine"} is listed above.")
                     }
                     else -> Column {
-                        recent.forEach { row -> RecentSessionRow(row, state.now, onOpenSession, onMacOnly) }
+                        recent.forEach { row -> RecentSessionRow(row, state.now, onOpenSession, onMacOnly, onHold, busy[row.session.id]) }
                     }
                 }
             }
+        }
+    }
+    if (sessionActions != null) {
+        // The session as the list holds it now: its state and the act under way stay current under the sheet.
+        val current = held?.let { h -> state.needsYou.firstOrNull { it.session.id == h.id }?.session ?: state.recent?.firstOrNull { it.session.id == h.id }?.session ?: h }
+        ListSessionSheets(sessionActions, current, heldSheet) { next ->
+            heldSheet = next
+            if (next == null) held = null
         }
     }
     if (switching) {
@@ -311,6 +331,8 @@ private fun NeedsYouSection(
     onOpen: (Session) -> Unit,
     onMacOnly: (Session) -> Unit,
     onRequests: () -> Unit,
+    onHold: ((Session) -> Unit)? = null,
+    busy: Map<String, SessionBusy> = emptyMap(),
 ) {
     val t = Clave.colors.theme
     val rows = state.needsYou
@@ -332,7 +354,7 @@ private fun NeedsYouSection(
             ) {
                 rows.forEachIndexed { index, row ->
                     if (index > 0) Rule()
-                    NeedsYouSessionRow(row, state.now, onOpen, onMacOnly)
+                    NeedsYouSessionRow(row, state.now, onOpen, onMacOnly, onHold, busy[row.session.id])
                 }
             }
         }
@@ -347,7 +369,14 @@ private fun NeedsYouSection(
 }
 
 @Composable
-private fun NeedsYouSessionRow(row: NeedsYouRow, now: Long, onOpen: (Session) -> Unit, onMacOnly: (Session) -> Unit) {
+private fun NeedsYouSessionRow(
+    row: NeedsYouRow,
+    now: Long,
+    onOpen: (Session) -> Unit,
+    onMacOnly: (Session) -> Unit,
+    onHold: ((Session) -> Unit)? = null,
+    busy: SessionBusy? = null,
+) {
     val c = Clave.colors
     val s = row.session
     val chat = s.transport == Transport.Events
@@ -364,11 +393,13 @@ private fun NeedsYouSessionRow(row: NeedsYouRow, now: Long, onOpen: (Session) ->
         },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
-                timeAgo(row.at, now)?.let { StatusWord(it) }
+                if (busy != null) SmallSpinner() else timeAgo(row.at, now)?.let { StatusWord(it) }
                 if (chat) Icon(ClaveIcon.ChevronRight, contentDescription = null, tint = c.theme.textTertiary)
             }
         },
         onClick = { if (chat) onOpen(s) else onMacOnly(s) },
+        onLongClick = onHold?.let { hold -> { hold(s) } },
+        longClickLabel = "Session actions",
     )
 }
 
@@ -471,7 +502,14 @@ private fun LimitCard(chip: LimitChip, now: Long, onClick: () -> Unit) {
  * then its state. A terminal is listed for what it is, dimmed, and says it stays on the Mac.
  */
 @Composable
-private fun RecentSessionRow(row: RecentRow, now: Long, onOpen: (Session) -> Unit, onMacOnly: (Session) -> Unit) {
+private fun RecentSessionRow(
+    row: RecentRow,
+    now: Long,
+    onOpen: (Session) -> Unit,
+    onMacOnly: (Session) -> Unit,
+    onHold: ((Session) -> Unit)? = null,
+    busy: SessionBusy? = null,
+) {
     val c = Clave.colors
     val s = row.session
     val chat = s.transport == Transport.Events
@@ -482,10 +520,12 @@ private fun RecentSessionRow(row: RecentRow, now: Long, onOpen: (Session) -> Uni
         leading = { ProviderMark(s.provider, size = Metrics.controlIcon) },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
-                SessionStateWord(row.status)
+                if (busy != null) SmallSpinner() else SessionStateWord(row.status)
                 if (chat) Icon(ClaveIcon.ChevronRight, contentDescription = null, tint = c.theme.textTertiary)
             }
         },
         onClick = { if (chat) onOpen(s) else onMacOnly(s) },
+        onLongClick = onHold?.let { hold -> { hold(s) } },
+        longClickLabel = "Session actions",
     )
 }

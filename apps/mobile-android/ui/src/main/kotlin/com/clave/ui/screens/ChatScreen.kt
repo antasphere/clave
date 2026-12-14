@@ -118,6 +118,7 @@ import com.clave.ui.components.Notice
 import com.clave.ui.components.NoticeAction
 import com.clave.ui.components.NoticeKind
 import com.clave.ui.components.ScreenScaffold
+import com.clave.ui.components.StatusDot
 import com.clave.ui.markdown.MarkdownBlock
 import com.clave.ui.markdown.MdBlock
 import com.clave.ui.markdown.parseMarkdown
@@ -158,7 +159,12 @@ data class PendingTurnView(val text: String, val attachments: List<String> = emp
  * where the thumb just was. [retry]: it is a failed send's, and the draft can go again.
  */
 @Immutable
-data class ComposerNoticeView(val text: String, val retry: Boolean = false)
+data class ComposerNoticeView(
+    val text: String,
+    val retry: Boolean = false,
+    /** A word of information (messages handed back to the field), not a failure: no warning triangle. */
+    val info: Boolean = false,
+)
 
 /**
  * A message whose delivery the phone could not confirm: the person decides, never the app. The
@@ -223,6 +229,16 @@ data class ChatScreenState(
     val forms: Map<String, FormDraft> = emptyMap(),
     /** The workspace the session ran in, by name: an ended session offers a new chat there. */
     val workspaceName: String? = null,
+    /** The session as its actions name it (the header's More); null offers no actions. */
+    val session: SessionTarget? = null,
+    /** The accounts the session may move to, once asked for. */
+    val accounts: AccountSwitchView? = null,
+    /** The ended session can be resumed from here: it is a chat this phone can talk to. */
+    val canResume: Boolean = false,
+    /** The account the session runs on hit its limit and no turn has been served since. */
+    val limit: LimitNoticeView? = null,
+    /** The messages waiting for the agent, docked above the composer; null when none wait. */
+    val waiting: WaitingStackView? = null,
 )
 
 /**
@@ -249,6 +265,16 @@ data class ChatActions(
     val onRetryConnection: (() -> Unit)? = null,
     /** The session has ended: start another in its workspace. Null offers none. */
     val onNewChat: (() -> Unit)? = null,
+    /** Close the session on its machine, once the person confirmed. */
+    val onCloseSession: () -> Unit = {},
+    /** Bring the ended session back, its conversation resumed where the agent can. */
+    val onResume: () -> Unit = {},
+    /** The switch sheet opened: the host reads the accounts and their usage again. */
+    val onOpenAccounts: () -> Unit = {},
+    /** Move the session to [account]; [fromLimit]: from the limit notice, the refused message goes again. */
+    val onSwitchAccount: (account: AccountChoice, fromLimit: Boolean) -> Unit = { _, _ -> },
+    /** Take a waiting message back before the agent reads it. */
+    val onTakeBack: (messageId: String) -> Unit = {},
 )
 
 /** An attachment as a chip says it: its marker ("[Image #1]") or its kind, then its name. */
@@ -321,6 +347,7 @@ fun ChatScreen(
 ) {
     var attaching by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<ControlSheet?>(null) }
+    var sessionSheet by remember { mutableStateOf<SessionSheet?>(null) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // Counts the reader's own sends: each one brings the transcript to its end.
@@ -344,7 +371,20 @@ fun ChatScreen(
                 onBack = onBack,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 status = state.status,
-                actions = { RequestsAction(state.pendingRequests, onRequests) },
+                actions = {
+                    RequestsAction(state.pendingRequests, onRequests)
+                    val target = state.session
+                    if (target != null) {
+                        // The act under way is said where it was asked for: a spinner in the button's place.
+                        if (target.busy != null) {
+                            Box(Modifier.size(Metrics.touchTarget, Metrics.controlHeight), contentAlignment = Alignment.Center) {
+                                SmallSpinner(Modifier.semantics { contentDescription = busyWords(target.busy) })
+                            }
+                        } else {
+                            ClaveIconButton(ClaveIcon.EllipsisHorizontal, onClick = { sessionSheet = SessionSheet.Actions }, contentDescription = "More")
+                        }
+                    }
+                },
             )
         },
         bottom = {
@@ -365,12 +405,21 @@ fun ChatScreen(
                 }
                 if (state.ended) {
                     val newChat = actions.onNewChat
-                    Notice(
+                    EndedNotice(
                         "This session has ended" + (state.exitCode?.let { " (exit $it)" } ?: ""),
-                        action = if (newChat != null && state.workspaceName != null) {
-                            NoticeAction("New chat in ${state.workspaceName}", newChat)
-                        } else {
-                            null
+                        resume = if (state.canResume) actions.onResume else null,
+                        resuming = state.session?.busy == SessionBusy.Resuming,
+                        newChat = if (newChat != null && state.workspaceName != null) NoticeAction("New chat in ${state.workspaceName}", newChat) else null,
+                    )
+                }
+                val limit = state.limit
+                if (limit != null && !state.ended) {
+                    LimitNotice(
+                        limit,
+                        busy = state.session?.busy == SessionBusy.Switching,
+                        onContinue = {
+                            actions.onOpenAccounts()
+                            sessionSheet = SessionSheet.Accounts(fromLimit = true)
                         },
                     )
                 }
@@ -399,6 +448,8 @@ fun ChatScreen(
                         onDismiss = actions.onDismissNotice,
                     )
                 }
+                val waiting = state.waiting
+                if (waiting != null && waiting.rows.isNotEmpty()) WaitingStack(waiting, actions.onTakeBack)
                 // An ended session takes no message: its composer goes, unless it still holds
                 // words or files the person may want to read back.
                 val kept = state.composer.text.isNotEmpty() || state.composer.attachments.isNotEmpty()
@@ -490,6 +541,18 @@ fun ChatScreen(
         ControlSheet.Effort -> ChoiceSheet("Effort", state.controls.efforts, actions.onPickEffort, { sheet = null })
         ControlSheet.Mode -> ChoiceSheet("Permission mode", state.controls.modes, actions.onPickMode, { sheet = null })
         null -> Unit
+    }
+    val target = state.session
+    if (target != null) {
+        SessionSheets(
+            target = target,
+            sheet = sessionSheet,
+            onSheet = { sessionSheet = it },
+            accounts = state.accounts,
+            onClose = actions.onCloseSession,
+            onOpenAccounts = actions.onOpenAccounts,
+            onSwitch = actions.onSwitchAccount,
+        )
     }
     if (attaching) {
         AttachSheet(
@@ -760,7 +823,11 @@ private fun ComposerNotice(notice: ComposerNoticeView, onRetry: () -> Unit, onDi
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)),
     ) {
-        Icon(ClaveIcon.ExclamationTriangle, contentDescription = null, tint = c.shared.destructive, size = Metrics.chatGlyph)
+        if (notice.info) {
+            Box(Modifier.size(Metrics.chatGlyph), contentAlignment = Alignment.Center) { StatusDot(t.textTertiary) }
+        } else {
+            Icon(ClaveIcon.ExclamationTriangle, contentDescription = null, tint = c.shared.destructive, size = Metrics.chatGlyph)
+        }
         // The red is the triangle's; the words take the primary ink, readable in every theme.
         BasicText(
             notice.text,
@@ -769,6 +836,48 @@ private fun ComposerNotice(notice: ComposerNoticeView, onRetry: () -> Unit, onDi
         )
         if (notice.retry) ClaveButton("Retry", onClick = onRetry, kind = ButtonKind.Secondary)
         ClaveIconButton(ClaveIcon.XMark, onClick = onDismiss, contentDescription = "Dismiss")
+    }
+}
+
+/** What the header's spinner says of the act under way. */
+private fun busyWords(busy: SessionBusy): String = when (busy) {
+    SessionBusy.Closing -> "Closing the session"
+    SessionBusy.Resuming -> "Resuming the session"
+    SessionBusy.Switching -> "Switching the account"
+}
+
+/**
+ * The ended session's notice: what happened, Resume as the way on when the phone can bring it
+ * back (the verb, a spinner while it is under way), and a new chat in its workspace beside it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EndedNotice(text: String, resume: (() -> Unit)?, resuming: Boolean, newChat: NoticeAction?) {
+    if (resume == null) {
+        Notice(text, action = newChat)
+        return
+    }
+    val t = Clave.colors.theme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Metrics.radiusLg))
+            .background(t.surface100)
+            .padding(horizontal = Metrics.space(3), vertical = Metrics.space(2.5f))
+            .testTag("ended-notice"),
+        verticalArrangement = Arrangement.spacedBy(Metrics.space(2)),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(Metrics.chatGlyph), contentAlignment = Alignment.Center) { StatusDot(t.textTertiary) }
+            BasicText(text, style = ClaveTypography.type(Metrics.textControl, lineHeight = Metrics.proseLineHeight).copy(color = t.textSecondary))
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Metrics.controlGap),
+            verticalArrangement = Arrangement.spacedBy(Metrics.space(1.5f)),
+        ) {
+            ClaveButton("Resume", onClick = resume, kind = ButtonKind.Primary, icon = ClaveIcon.Play, busy = resuming)
+            if (newChat != null) ClaveButton(newChat.label, onClick = newChat.onClick, kind = ButtonKind.Secondary)
+        }
     }
 }
 

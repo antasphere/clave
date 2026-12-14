@@ -80,5 +80,9 @@ fun timeAgo(at: Long?, now: Long, date: (Long) -> String = ::shortDay): String? 
 fun lastSeenLine(lastSeen: Long?, now: Long, date: (Long) -> String = ::shortDay): String? =
     timeAgo(lastSeen, now, date)?.let { "Last seen $it." }
 
+/** When an account that hit its limit comes back, in the limit notice's words: "Back in 2 h 05", "Back soon". */
+fun backIn(resetsAt: Long?, now: Long, at: (Long) -> String = ::shortDateTime): String? =
+    resetsIn(resetsAt, now, at)?.let { "Back" + it.removePrefix("resets") }
+
 /** What is left of a cap, the one way the phone says a limit, on Home's strip and on each bar: "58% left". */
 fun percentLeft(used: Double): String = "${(100 - used).coerceIn(0.0, 100.0).roundToInt()}% left"

@@ -1,7 +1,9 @@
 package com.clave.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -107,8 +109,11 @@ fun PaneHeader(
 
 /**
  * The sidebar row: 44 tall at least, the gutter on both sides; a row that opens somewhere
- * says so with the chevron unless it brings its own trailing control.
+ * says so with the chevron unless it brings its own trailing control. A row with
+ * [onLongClick] also takes a long press, the phone's way to a row's menu, named
+ * [longClickLabel] for the screen reader's actions.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ListRow(
     title: String,
@@ -118,6 +123,8 @@ fun ListRow(
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     selected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    longClickLabel: String? = null,
 ) {
     val t = Clave.colors.theme
     val interaction = remember { MutableInteractionSource() }
@@ -127,10 +134,17 @@ fun ListRow(
         pressed -> t.surface100
         else -> Color.Transparent
     }
-    val click = if (onClick != null) {
-        Modifier.clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-    } else {
-        Modifier
+    val click = when {
+        onLongClick != null -> Modifier.combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            role = Role.Button,
+            onLongClickLabel = longClickLabel,
+            onLongClick = onLongClick,
+            onClick = onClick ?: {},
+        )
+        onClick != null -> Modifier.clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+        else -> Modifier
     }
     Row(
         modifier = modifier

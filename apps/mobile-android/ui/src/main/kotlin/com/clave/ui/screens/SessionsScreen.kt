@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -236,9 +237,19 @@ fun SessionsScreen(
     onComposing: (Boolean) -> Unit = {},
     onRetry: () -> Unit = onRefresh,
     onMacOnly: (Session) -> Unit = {},
+    sessionActions: SessionActionsHost? = null,
 ) {
     val c = Clave.colors
     var filter by rememberSaveable { mutableStateOf(SessionFilter.All) }
+    // The session whose row was held, and which of its sheets is up.
+    var held by remember { mutableStateOf<Session?>(null) }
+    var heldSheet by remember { mutableStateOf<SessionSheet?>(null) }
+    val onHold: ((Session) -> Unit)? = sessionActions?.let {
+        { session ->
+            held = session
+            heldSheet = SessionSheet.Actions
+        }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     ScreenScaffold(
         modifier = modifier,
@@ -338,7 +349,7 @@ fun SessionsScreen(
                         }
                         if (!section.collapsed) {
                             items(section.rows, key = { "session:${it.session.id}" }) { row ->
-                                SessionListRow(row, state.workspaceName, state.now, onOpen, onMacOnly)
+                                SessionListRow(row, state.workspaceName, state.now, onOpen, onMacOnly, onHold, sessionActions?.busy?.get(row.session.id))
                             }
                         }
                     }
@@ -370,6 +381,14 @@ fun SessionsScreen(
             Box(Modifier.fillMaxSize().padding(padding).navigationBarsPadding(), contentAlignment = Alignment.BottomEnd) {
                 NewChatButton(onClick = { onComposing(true) }, modifier = Modifier.padding(Metrics.gutter))
             }
+        }
+    }
+    if (sessionActions != null) {
+        // The session as the list holds it now: its state and the act under way stay current under the sheet.
+        val current = held?.let { h -> state.sections.orEmpty().flatMap { it.rows }.firstOrNull { it.session.id == h.id }?.session ?: h }
+        ListSessionSheets(sessionActions, current, heldSheet) { next ->
+            heldSheet = next
+            if (next == null) held = null
         }
     }
     if (composing && composer != null && composerActions != null) {
@@ -456,7 +475,15 @@ private fun GroupHeader(section: SessionSectionView, onToggle: (String) -> Unit)
  * is dimmed and takes its tap only to say where it is used.
  */
 @Composable
-private fun SessionListRow(row: SessionRow, filteredTo: String?, now: Long, onOpen: (Session) -> Unit, onMacOnly: (Session) -> Unit) {
+private fun SessionListRow(
+    row: SessionRow,
+    filteredTo: String?,
+    now: Long,
+    onOpen: (Session) -> Unit,
+    onMacOnly: (Session) -> Unit,
+    onHold: ((Session) -> Unit)? = null,
+    busy: SessionBusy? = null,
+) {
     val c = Clave.colors
     val s = row.session
     val chat = s.transport == Transport.Events
@@ -471,11 +498,14 @@ private fun SessionListRow(row: SessionRow, filteredTo: String?, now: Long, onOp
         },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.space(2))) {
-                StatusWord(row.status)
+                if (busy != null) SmallSpinner() else StatusWord(row.status)
                 if (chat) Icon(ClaveIcon.ChevronRight, contentDescription = null, tint = c.theme.textTertiary)
             }
         },
         onClick = { if (chat) onOpen(s) else onMacOnly(s) },
+        // A long press is the row's menu: close it, switch its account; a terminal's too.
+        onLongClick = onHold?.let { hold -> { hold(s) } },
+        longClickLabel = "Session actions",
     )
 }
 
