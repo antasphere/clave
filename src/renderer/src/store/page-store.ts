@@ -134,6 +134,22 @@ export const usePageStore = create<PageStoreState>((set, get) => ({
   }
 }))
 
+/**
+ * A tab the person just launched takes the pane from a page on screen
+ * (PRDCT-6340): the launcher sits beside a toolbar's pages, and a tab just
+ * asked for must not open behind the page. Called by the launch itself, never
+ * read off the focus: a server's tab is heard of before its launch answers, an
+ * agent's own tabs and the focus left by a closed tab are no launch. A tab
+ * that took no focus (its workspace is not on screen) leaves the page up, and
+ * so does a group's own view. The page stays kept.
+ */
+export function leavePageFor(sessionId: string): void {
+  const sessions = useSessionStore.getState()
+  const { shown, hide } = usePageStore.getState()
+  if (!shown || sessions.focusedSessionId !== sessionId) return
+  if (sessions.activeGroupViewId === shown.groupId) hide()
+}
+
 /** What a click on a group opens over the pane: its view (a terminal's
  *  served page or its own `view`), else its first page; nothing else. */
 export function openGroupLanding(group: {

@@ -12,6 +12,7 @@ import type { PageStateData } from '../../../preload/index.d'
 import {
   KEPT_PAGES,
   isToolbarOwner,
+  leavePageFor,
   pageId,
   toolbarOwner,
   usePageStore,
@@ -99,6 +100,44 @@ describe('a toolbar page under its workspace’s toolbar', () => {
     usePageStore.getState().show(owner, tasks)
     useSessionStore.getState().setActiveGroupView('group-x')
     usePageStore.getState().hide()
+    expect(useSessionStore.getState().activeGroupViewId).toBe('group-x')
+  })
+})
+
+describe('a tab launched while a page is on screen (PRDCT-6340)', () => {
+  const tab = (id: string): Session => ({ id, name: id, workspaceId: 'ws-a' }) as Session
+
+  it('takes the pane from a toolbar page and from a row page, and the page stays kept', () => {
+    const board = page('tasks/acme/board')
+    for (const owner of [toolbarOwner('ws-a'), 'group-x']) {
+      usePageStore.getState().show(owner, board)
+      const id = `new-under-${owner}`
+      // A server's tab is heard of first, unfocused; its launch then places it.
+      useSessionStore.setState({ sessions: [...useSessionStore.getState().sessions, tab(id)] })
+      useSessionStore.getState().addSessionInGroup(tab(id), null)
+      expect(useSessionStore.getState().activeGroupViewId).toBe(owner)
+      leavePageFor(id)
+      expect(useSessionStore.getState().focusedSessionId).toBe(id)
+      expect(useSessionStore.getState().activeGroupViewId).toBeNull()
+      expect(usePageStore.getState().shown).toBeNull()
+      expect(usePageStore.getState().kept.kept).toEqual([pageId('local', board.key)])
+    }
+  })
+
+  it('leaves the page up for a tab that took no focus: its workspace is not on screen', () => {
+    const owner = toolbarOwner('ws-a')
+    usePageStore.getState().show(owner, page('tasks/acme/board'))
+    useSessionStore.getState().addSessionInGroup({ ...tab('elsewhere'), workspaceId: 'ws-b' }, null)
+    leavePageFor('elsewhere')
+    expect(useSessionStore.getState().activeGroupViewId).toBe(owner)
+    expect(usePageStore.getState().shown).not.toBeNull()
+  })
+
+  it('leaves a group’s own view alone: only a page gives the pane', () => {
+    usePageStore.getState().show('group-y', page('tasks/acme/board'))
+    useSessionStore.getState().setActiveGroupView('group-x')
+    useSessionStore.getState().addSessionInGroup(tab('new-under-a-view'), null)
+    leavePageFor('new-under-a-view')
     expect(useSessionStore.getState().activeGroupViewId).toBe('group-x')
   })
 })
