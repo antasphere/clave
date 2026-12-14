@@ -39,7 +39,18 @@ sealed interface Entry : Block {
         val clientMessageId: String? = null,
     ) : Entry
 
-    data class Assistant(val text: String, val final: Boolean, override val at: Long) : Entry
+    data class Assistant(
+        val text: String,
+        val final: Boolean,
+        override val at: Long,
+        /** The status the message ended on, taken out of [text] ([readStatusCard], PRDCT-5166):
+         *  drawn as a card under the words. */
+        val card: StatusCard? = null,
+        /** The end of a message still being written that may be its status block, kept out of
+         *  [text] until the message is final ([holdStatusTail]), so the block never shows as
+         *  code on its way in. */
+        val held: String? = null,
+    ) : Entry
 
     data class Tool(
         val id: String,
@@ -105,7 +116,22 @@ data class Conversation(
     val waiting: List<WaitingMessage> = emptyList(),
     /** When the waiting messages go: after the turn or at the next step; null until said. */
     val takes: WaitingTakes? = null,
+    /**
+     * Each subagent's own conversation (PRDCT-6332), by the call that started it (the event's
+     * `parent`: Claude names the call, Codex the agent's thread), reduced by this same reducer
+     * so the view of an agent reads exactly as the transcript would. Never the transcript's: a
+     * subagent's hundred calls do not count into the run the conversation is on. Bounded: the
+     * last [SUBAGENT_ENTRIES] entries of each, the [SUBAGENTS_KEPT] agents that spoke last.
+     */
+    val subagents: Map<String, Conversation> = emptyMap(),
 )
+
+/** How many entries of one subagent's conversation the phone keeps: its newest. */
+const val SUBAGENT_ENTRIES: Int = 500
+
+/** How many subagents' conversations the phone keeps (the desktop's `KEPT`); the oldest goes
+ *  once more have spoken. A wave's coordinator launches a handful; a long session more. */
+const val SUBAGENTS_KEPT: Int = 24
 
 val emptyConversation: Conversation = Conversation()
 
@@ -119,10 +145,37 @@ sealed interface Action {
     data object Withdraw : Action
 }
 
+/** Whether an answer is something to draw: words, or a status card. A message that is a card
+ *  alone has an empty `text` and is still the agent's message: the one rule every reader of an
+ *  answer asks, never `text` alone. */
+fun hasContent(entry: Entry.Assistant): Boolean = entry.text.trim() != "" || entry.card != null
+
 /** Whether anything but an empty assistant turn followed the reader's last message. */
 fun answeredSince(entries: List<Entry>): Boolean {
     val last = entries.indexOfLast { it is Entry.User }
-    return entries.drop(last + 1).any { it !is Entry.User && (it !is Entry.Assistant || it.text.trim() != "") }
+    return entries.drop(last + 1).any { it !is Entry.User && (it !is Entry.Assistant || hasContent(it)) }
+}
+
+/** An answer still being written, with [full] its whole text so far: the words to show now and
+ *  the tail held back while it may be the status block. */
+private fun streamAnswer(answer: Entry.Assistant, full: String): Entry.Assistant {
+    val (body, held) = holdStatusTail(full)
+    return answer.copy(text = body, final = false, held = held.ifEmpty { null })
+}
+
+/** An answer once nothing more of it will come, with [full] its whole text: its card taken out
+ *  when it ends on one, and otherwise every word it wrote, what was held included. */
+private fun settleAnswer(answer: Entry.Assistant, full: String = answer.text + answer.held.orEmpty()): Entry.Assistant {
+    val (body, card) = readStatusCard(full)
+    return if (card != null) answer.copy(text = body, card = card, final = true, held = null)
+    else answer.copy(text = full, final = true, held = null)
+}
+
+/** The entries with every answer that still holds a tail read as it stands: the stream ended
+ *  under it without the frame that finishes it. The same list when none holds anything. */
+private fun settleHeld(entries: List<Entry>): List<Entry> {
+    if (entries.none { it is Entry.Assistant && it.held != null }) return entries
+    return entries.map { if (it is Entry.Assistant && it.held != null) settleAnswer(it) else it }
 }
 
 private fun reduceItem(state: Conversation, item: HistoryItem, clock: Clock): Conversation =
@@ -143,7 +196,12 @@ private fun parentOf(event: SessionEvent): String? = when (event) {
 fun reduceConversation(state: Conversation, action: Action, clock: Clock = SystemClock): Conversation {
     when (action) {
         // Nothing waits for a process that is gone.
-        is Action.Exit -> return state.copy(state = AgentState.Ended, exitCode = action.code, waiting = emptyList())
+        is Action.Exit -> return state.copy(
+            entries = settleHeld(state.entries),
+            state = AgentState.Ended,
+            exitCode = action.code,
+            waiting = emptyList(),
+        )
         is Action.Withdraw -> {
             if (answeredSince(state.entries)) return state
             val last = state.entries.indexOfLast { it is Entry.User }
@@ -154,7 +212,7 @@ fun reduceConversation(state: Conversation, action: Action, clock: Clock = Syste
         }
         is Action.Sync -> {
             if (action.items.isEmpty()) return state
-            return action.items.fold(state.copy(entries = emptyList(), first = 0)) { s, i -> reduceItem(s, i, clock) }
+            return action.items.fold(state.copy(entries = emptyList(), first = 0, subagents = emptyMap())) { s, i -> reduceItem(s, i, clock) }
         }
         is Action.Prepend -> {
             if (action.items.isEmpty()) return state
@@ -165,6 +223,7 @@ fun reduceConversation(state: Conversation, action: Action, clock: Clock = Syste
                 first = state.first - past.size,
                 // A reading of a request on the earlier page is that page's; a newer one here wins.
                 explained = earlier.explained + state.explained,
+                subagents = earlierSubagents(earlier.subagents, state.subagents),
             )
         }
         is Action.Answer -> {
@@ -183,7 +242,12 @@ fun reduceConversation(state: Conversation, action: Action, clock: Clock = Syste
     }
 }
 
-private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long): Conversation {
+/**
+ * One event into the conversation. [nested]: the conversation is a subagent's own, which takes
+ * the events its parent names as its own; the main conversation sets them aside, each into its
+ * agent's conversation.
+ */
+private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long, nested: Boolean = false): Conversation {
     // A member a newer server added, or one this phone could not read: nobody reads it.
     if (event is SessionEvent.Unknown) return state
     if (event is SessionEvent.PermissionExplained) return state.copy(explained = state.explained + (event.id to event))
@@ -205,9 +269,12 @@ private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long): Con
         }
         // Nothing waits for a process that is gone (PRDCT-4566).
         val waiting = if (event.state == AgentState.Ended) emptyList() else state.waiting
-        if (state.entries.none(touches)) return state.copy(state = event.state, waiting = waiting)
+        // The turn ended: an answer the stream left holding a tail is read as it stands.
+        val ended = event.state == AgentState.Idle || event.state == AgentState.Done || event.state == AgentState.Ended
+        val closed = if (ended) settleHeld(state.entries) else state.entries
+        if (closed.none(touches)) return state.copy(entries = closed, state = event.state, waiting = waiting)
         return state.copy(
-            entries = state.entries.map { e ->
+            entries = closed.map { e ->
                 if (touches(e)) (e as Entry.Permission).copy(answeredElsewhere = marks) else e
             },
             state = event.state,
@@ -226,8 +293,9 @@ private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long): Con
             )
         } else state
     }
-    // These events belong to the subagent's transcript, as on desktop.
-    if (!parentOf(event).isNullOrEmpty()) return state
+    // These events belong to the subagent's transcript, as on desktop: kept there, never here.
+    val parent = parentOf(event)
+    if (!nested && !parent.isNullOrEmpty()) return keepSubagent(state, parent, event, at)
     val entries = state.entries.toMutableList()
     when (event) {
         is SessionEvent.UserMessage -> {
@@ -248,12 +316,17 @@ private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long): Con
         }
         is SessionEvent.AssistantText -> {
             val last = entries.lastOrNull()
+            // The status block (PRDCT-5166) is taken out here and nowhere else, so every reader
+            // of an answer reads its words alone: while the message is written its possible block
+            // is held back, and once it is final the block it ends on becomes its card.
             if (last is Entry.Assistant && !last.final) {
-                entries[entries.size - 1] = last.copy(text = last.text + event.delta, final = event.final)
+                val full = last.text + last.held.orEmpty() + event.delta
+                entries[entries.size - 1] = if (event.final) settleAnswer(last, full) else streamAnswer(last, full)
             } else if (event.delta == "" && event.final) {
                 closeOpenAnswer(entries)
             } else {
-                entries.add(Entry.Assistant(event.delta, event.final, at))
+                val answer = Entry.Assistant("", final = false, at = at)
+                entries.add(if (event.final) settleAnswer(answer, event.delta) else streamAnswer(answer, event.delta))
             }
         }
         is SessionEvent.ToolCall, is SessionEvent.ToolResult -> {
@@ -298,10 +371,49 @@ private fun reduceEvent(state: Conversation, event: SessionEvent, at: Long): Con
     return state.copy(entries = entries)
 }
 
+/** A subagent's event, into its own conversation. Its model is its card's, never its log's. */
+private fun keepSubagent(state: Conversation, parent: String, event: SessionEvent, at: Long): Conversation {
+    if (event is SessionEvent.SubagentModel) return state
+    val current = state.subagents[parent] ?: emptyConversation
+    val next = reduceEvent(current, event, at, nested = true)
+    if (next === current) return state
+    return state.copy(subagents = keptSubagents(state.subagents + (parent to boundedSubagent(next))))
+}
+
+/** A subagent's conversation cut to its newest [SUBAGENT_ENTRIES]; `first` moves with the cut,
+ *  so no entry kept changes ordinal. */
+private fun boundedSubagent(log: Conversation): Conversation {
+    val over = log.entries.size - SUBAGENT_ENTRIES
+    return if (over <= 0) log else log.copy(entries = log.entries.drop(over), first = log.first + over)
+}
+
+/** The [SUBAGENTS_KEPT] agents that spoke last; a map keeps its keys in the order they first spoke. */
+private fun keptSubagents(logs: Map<String, Conversation>): Map<String, Conversation> =
+    if (logs.size <= SUBAGENTS_KEPT) logs else logs.entries.drop(logs.size - SUBAGENTS_KEPT).associate { it.key to it.value }
+
+/** A page of the past's subagents in front of what is here: each agent's earlier entries before
+ *  its later ones, the agents of the past first, so the oldest go first past the bound. */
+private fun earlierSubagents(earlier: Map<String, Conversation>, later: Map<String, Conversation>): Map<String, Conversation> {
+    if (earlier.isEmpty()) return later
+    val merged = LinkedHashMap<String, Conversation>()
+    for ((id, past) in earlier) {
+        val now = later[id]
+        merged[id] = if (now == null) past else boundedSubagent(
+            now.copy(
+                entries = past.entries + now.entries,
+                first = now.first - past.entries.size,
+                explained = past.explained + now.explained,
+            ),
+        )
+    }
+    for ((id, now) in later) if (id !in merged) merged[id] = now
+    return keptSubagents(merged)
+}
+
 private fun closeOpenAnswer(entries: MutableList<Entry>) {
     val open = entries.indexOfLast { it is Entry.Assistant && !it.final }
     val answer = entries.getOrNull(open)
-    if (answer is Entry.Assistant) entries[open] = answer.copy(final = true)
+    if (answer is Entry.Assistant) entries[open] = settleAnswer(answer)
 }
 
 /**

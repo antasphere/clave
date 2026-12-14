@@ -30,10 +30,11 @@ sealed interface Block {
     data class DeliveryGroup(val messages: List<Entry.User>) : Block
 }
 
-/** An assistant turn that said nothing renders nowhere, so it may not end a run either;
- *  every view filters through THIS, so all break a run in the same place. */
+/** An assistant turn that said nothing (no words and no status card, [hasContent]) renders
+ *  nowhere, so it may not end a run either; every view filters through THIS, so all break a
+ *  run in the same place. */
 fun visibleEntries(entries: List<Entry>): List<Entry> =
-    entries.filter { e -> (e !is Entry.Assistant || e.text.trim() != "") && !(e is Entry.User && e.withdrawn) }
+    entries.filter { e -> (e !is Entry.Assistant || hasContent(e)) && !(e is Entry.User && e.withdrawn) }
 
 /** Messages from other tabs stack in one deck while they follow one another; approvals the
  *  reader allowed fold into one run; a MESSAGE ends a run of tools, a permission card or an
