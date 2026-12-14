@@ -227,19 +227,19 @@ class SessionLifecycleUxTest {
 
     @Test
     fun theWaitingStackCountsTakesBackAndOpensARowWhole() {
-        show(base().copy(waiting = WaitingStackView("2 messages waiting: sent after this turn", rows(2))))
-        rule.onNodeWithText("2 messages waiting: sent after this turn").assertIsDisplayed()
+        show(base().copy(waiting = WaitingStackView("2 messages waiting · Sent when this turn ends", rows(2))))
+        rule.onNodeWithText("2 messages waiting · Sent when this turn ends").assertIsDisplayed()
         rule.onNodeWithText("Message 2").performClick()
         rule.onNodeWithText("Message 2\nwith its second line").assertIsDisplayed()
-        rule.onAllNodesWithText("Take back")[1].performClick()
+        rule.onAllNodesWithText("Withdraw")[1].performClick()
         rule.runOnIdle { assertEquals(listOf("w2"), takenBack) }
-        rule.onAllNodesWithText("Take back")[0].performClick()
+        rule.onAllNodesWithText("Withdraw")[0].performClick()
         rule.runOnIdle { assertEquals(listOf("w2", "w1"), takenBack) }
     }
 
     @Test
     fun pastFourRowsTheStackScrollsInsideAndStaysUnderAThird() {
-        show(base().copy(waiting = WaitingStackView("7 messages waiting: sent after this turn", rows(7))))
+        show(base().copy(waiting = WaitingStackView("7 messages waiting · Sent when this turn ends", rows(7))))
         val list = rule.onNodeWithTag(WAITING_LIST)
         val height = list.getBoundsInRoot().let { it.bottom - it.top }
         assertTrue("four rows at most are shown at once: $height", height <= 44.dp * 4 + 1.dp)
@@ -247,7 +247,7 @@ class SessionLifecycleUxTest {
         rule.onNodeWithText("Message 7").assertIsNotDisplayed()
         list.performScrollToNode(hasText("Message 7"))
         rule.onNodeWithText("Message 7").assertIsDisplayed()
-        rule.onNodeWithText("7 messages waiting: sent after this turn").assertIsDisplayed()
+        rule.onNodeWithText("7 messages waiting · Sent when this turn ends").assertIsDisplayed()
     }
 
     private fun listed(id: String, title: String, state: AgentState = AgentState.Idle, transport: Transport = Transport.Events) = Session(

@@ -348,7 +348,7 @@ const val WAITING_LIST: String = "waiting-list"
 /**
  * The messages that wait for the agent (PRDCT-4566), docked directly above the composer, as the
  * desktop's `WaitingStack` draws them: the count line, then one row per message in the order
- * written, its first line and, on a tap, the whole of it; "Take back" on each. Past
+ * written, its first line and, on a tap, the whole of it; "Withdraw" on each, the desktop's word. Past
  * [WAITING_ROWS_SHOWN] rows the list scrolls inside, the count line staying in view, and the
  * stack never takes more than about a third of the screen. A row leaves as the agent takes its
  * message, which is then drawn in the transcript.
@@ -403,7 +403,7 @@ internal fun WaitingStack(view: WaitingStackView, onTakeBack: (String) -> Unit) 
                         )
                     }
                     ClaveButton(
-                        "Take back",
+                        "Withdraw",
                         onClick = { onTakeBack(row.id) },
                         kind = ButtonKind.Ghost,
                         busy = row.takingBack,

@@ -145,14 +145,14 @@ class SessionLifecycleEvidenceTest {
         shot("lifecycle-$t-resuming")
         state = chat(working = false).copy(limit = LimitNoticeView("Work hit its limit", "Fable limit · Back in 2 h 05"))
         shot("lifecycle-$t-limit")
-        state = chat().copy(waiting = WaitingStackView("2 messages waiting: sent after this turn", waitingRows(2)))
+        state = chat().copy(waiting = WaitingStackView("2 messages waiting · Sent when this turn ends", waitingRows(2)))
         shot("lifecycle-$t-waiting")
-        state = chat().copy(waiting = WaitingStackView("6 messages waiting: sent at the next step", waitingRows(6).mapIndexed { i, r -> if (i == 1) r.copy(takingBack = true) else r }))
+        state = chat().copy(waiting = WaitingStackView("6 messages waiting · Pi takes it at its next step", waitingRows(6).mapIndexed { i, r -> if (i == 1) r.copy(takingBack = true) else r }))
         shot("lifecycle-$t-waiting-long")
         state = chat(working = false).copy(
             composer = ChatComposerState(text = "And update the CHANGELOG with the fix\n\nalso the README", attachments = emptyList(), sending = false, deliveryMark = null),
-            notice = ComposerNoticeView("Taken back before the agent read it.", info = true),
-            waiting = WaitingStackView("1 message waiting: sent after this turn", waitingRows(1)),
+            notice = ComposerNoticeView("Withdrawn before the agent read it.", info = true),
+            waiting = WaitingStackView("1 message waiting · Sent when this turn ends", waitingRows(1)),
         )
         shot("lifecycle-$t-taken-back")
     }
