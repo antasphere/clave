@@ -46,6 +46,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
@@ -339,11 +341,21 @@ fun ToolRow(
             // The red is the dot's, the count's words the readable ink.
             if (failures > 0) StatusWord("$failures failed", c.shared.destructive)
             if (onOpen != null) {
+                // The glyph is the row's small one; the box that takes the tap is the full
+                // [Metrics.touchTarget] square around it. The row keeps its own line: the box is
+                // laid out the row's height and reaches above and below it, so an Agent row is
+                // as tall as any other and still a full target.
                 ClaveIconButton(
                     ClaveIcon.Eye,
                     onClick = onOpen,
                     contentDescription = "Show its work",
-                    size = Metrics.controlXsHeight,
+                    size = Metrics.touchTarget,
+                    modifier = Modifier.layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        val line = Metrics.controlXsHeight.roundToPx()
+                        layout(placeable.width, line) { placeable.place(0, (line - placeable.height) / 2) }
+                    },
+                    glyph = Metrics.controlSmIcon,
                 )
             }
             Icon(

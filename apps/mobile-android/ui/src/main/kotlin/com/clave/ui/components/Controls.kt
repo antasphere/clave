@@ -162,6 +162,8 @@ fun ClaveIconButton(
     active: Boolean = false,
     enabled: Boolean = true,
     tint: Color? = null,
+    /** The glyph's size, when it is drawn smaller than its box (a row's affordance in a full touch target). */
+    glyph: Dp? = null,
 ) {
     val t = Clave.colors.theme
     val small = size < Metrics.controlHeight
@@ -195,8 +197,8 @@ fun ClaveIconButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(size).clip(shape).background(fill), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = ink, size = if (small) Metrics.controlSmIcon else Metrics.controlIcon)
+        Box(Modifier.size(if (glyph != null) Metrics.controlXsHeight else size).clip(shape).background(fill), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = ink, size = glyph ?: if (small) Metrics.controlSmIcon else Metrics.controlIcon)
         }
     }
 }

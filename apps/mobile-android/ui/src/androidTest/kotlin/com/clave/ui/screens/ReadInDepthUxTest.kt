@@ -3,6 +3,12 @@ package com.clave.ui.screens
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -193,6 +199,18 @@ class ReadInDepthUxTest {
         // Its card above the composer, once opened.
         rule.onNodeWithText("Audit the parser tests").performClick()
         rule.onNodeWithText("Show its work").performClick()
+        rule.runOnIdle { assertEquals(listOf("call-a", "call-a"), opened) }
+    }
+
+    @Test
+    fun theEyeOnASubagentsRowIsAFullTouchTargetToItsEdges() {
+        show(ReadSamples.chat(ReadSamples.agentChat).copy(working = true, status = SessionStatus.Working))
+        val eye = rule.onNodeWithContentDescription("Show its work")
+        eye.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        // A tap near the box's top edge, outside the small glyph and the row's own line, still opens it.
+        eye.performTouchInput { click(Offset(centerX, 3f)) }
+        rule.runOnIdle { assertEquals(listOf("call-a"), opened) }
+        eye.performTouchInput { click(Offset(centerX, height - 3f)) }
         rule.runOnIdle { assertEquals(listOf("call-a", "call-a"), opened) }
     }
 
