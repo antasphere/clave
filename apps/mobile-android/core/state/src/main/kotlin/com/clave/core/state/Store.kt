@@ -22,6 +22,8 @@ import com.clave.core.chat.mergeBufferedHistory
 import com.clave.core.chat.reduceConversation
 import com.clave.core.chat.sendMessage
 import com.clave.core.chat.shouldLoadOlder
+import com.clave.core.contract.AccountOverride
+import com.clave.core.contract.AgentState
 import com.clave.core.contract.Attachment
 import com.clave.core.contract.FileText
 import com.clave.core.contract.HistoryItem
@@ -30,18 +32,22 @@ import com.clave.core.contract.Interrupt
 import com.clave.core.contract.LaunchProfilePreferencesView
 import com.clave.core.contract.LaunchProfileView
 import com.clave.core.contract.LauncherFamily
+import com.clave.core.contract.LimitScope
 import com.clave.core.contract.PermissionResponse
 import com.clave.core.contract.RequestResponse
 import com.clave.core.contract.RequestSnapshot
 import com.clave.core.contract.ResolveOutcome
+import com.clave.core.contract.ReturnedMessages
 import com.clave.core.contract.ServerEvent
 import com.clave.core.contract.ServerEventEnvelope
 import com.clave.core.contract.Session
+import com.clave.core.contract.SessionEvent
 import com.clave.core.contract.SessionInfo
 import com.clave.core.contract.SessionPosition
 import com.clave.core.contract.SessionStream
 import com.clave.core.contract.SpawnOptions
 import com.clave.core.contract.StartSessionInput
+import com.clave.core.contract.WithdrawMessage
 import com.clave.core.contract.WorkspaceView
 import com.clave.core.devices.AddressListing
 import com.clave.core.devices.Machine
@@ -56,6 +62,7 @@ import com.clave.core.transport.messageOf
 import java.text.Collator
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -133,6 +140,25 @@ public const val CHOICE_NOT_SAVED: String = "The phone could not save that choic
 /** The outcome of an answer or an interrupt written into a session. */
 public data class ActionOutcome(val ok: Boolean, val error: String? = null)
 
+/**
+ * A session's account limit, as its CLI reported it and no served turn has closed yet: the cap
+ * it hit, when it comes back, and the account it ran on when the phone knew it ([accountLabel]),
+ * taken at the report so a later switch does not rename what hit the limit.
+ */
+public data class LimitReport(val scope: LimitScope, val resetsAt: Long? = null, val accountLabel: String? = null)
+
+/** What a restart of a session came to. */
+public sealed interface RestartOutcome {
+    /** The session runs again under its id; [resumed] false: it started fresh, without its conversation. */
+    public data class Restarted(val resumed: Boolean) : RestartOutcome
+
+    /** A Resume the server refused because the session runs after all: its live [state], read again. */
+    public data class Running(val state: AgentState) : RestartOutcome
+
+    /** Refused or not reached, in the server's or the transport's words. */
+    public data class Failed(val message: String) : RestartOutcome
+}
+
 public fun conversationKey(machineId: String, sessionId: String): String = "$machineId\u0000$sessionId"
 
 public data class StoreState(
@@ -158,6 +184,13 @@ public data class StoreState(
     val requests: Map<String, RequestsState> = emptyMap(),
     val profiles: Map<String, LaunchProfilePreferencesView?> = emptyMap(),
     val profilesError: Map<String, String?> = emptyMap(),
+    /** machine id → session id → the limit report still open, as the server's events said it. */
+    val limits: Map<String, Map<String, LimitReport>> = emptyMap(),
+    /**
+     * machine id → session id → the account the session runs on, as far as this phone heard:
+     * the server's list does not carry it, a restart's event does. Absent: not known here.
+     */
+    val accounts: Map<String, Map<String, AccountOverride>> = emptyMap(),
 )
 
 private fun familyOptions(family: LauncherFamily): SpawnOptions = when (family) {
@@ -296,7 +329,47 @@ public class ClaveStore(private val services: Services) {
             is ServerEvent.RequestsChanged -> scope.launch { loadRequests(machineId) }
             is ServerEvent.WorkspacesStateChanged ->
                 _state.update { it.copy(workspaces = it.workspaces + (machineId to event.workspaces.toList())) }
+            // The report names the account the phone knew the session on, at the moment it was made.
+            is ServerEvent.SessionLimitReported -> _state.update { s ->
+                val label = s.accounts[machineId]?.get(event.id)?.label
+                val mine = s.limits[machineId].orEmpty() + (event.id to LimitReport(event.scope, event.resetsAt, label))
+                s.copy(limits = s.limits + (machineId to mine))
+            }
+            is ServerEvent.SessionLimitCleared -> _state.update { s ->
+                val mine = s.limits[machineId] ?: return@update s
+                if (event.id !in mine) s else s.copy(limits = s.limits + (machineId to (mine - event.id)))
+            }
+            // A Resume names no account: the session keeps the one it had, known here or not.
+            is ServerEvent.SessionRestarted -> if (!event.account.isEmpty) rememberAccount(machineId, event.id, event.account)
             is ServerEvent.Unknown -> Unit
+        }
+    }
+
+    private fun rememberAccount(machineId: String, sessionId: String, account: AccountOverride) = _state.update { s ->
+        s.copy(accounts = s.accounts + (machineId to (s.accounts[machineId].orEmpty() + (sessionId to account))))
+    }
+
+    /** Who hears the messages a session hands back, by conversation key. */
+    private val returnListeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(ReturnedMessages) -> Unit>>()
+
+    /**
+     * Calls [listener] with the messages [sessionId] hands back unsent (taken back, stopped,
+     * ended, refused), once per hand-back, as its open conversation hears it live; never from a
+     * page of the past, which does not hold them. Answers the way to stop listening.
+     */
+    public fun onReturned(machineId: String, sessionId: String, listener: (ReturnedMessages) -> Unit): () -> Unit {
+        val list = returnListeners.computeIfAbsent(conversationKey(machineId, sessionId)) { CopyOnWriteArrayList() }
+        list += listener
+        return { list -= listener }
+    }
+
+    private fun handBack(key: String, returned: ReturnedMessages) {
+        for (listener in returnListeners[key].orEmpty()) {
+            try {
+                listener(returned)
+            } catch (e: Exception) {
+                log.event("store.returned_listener_failed", mapOf("error" to e::class.simpleName))
+            }
         }
     }
 
@@ -585,7 +658,14 @@ public class ClaveStore(private val services: Services) {
                         if (!active) return
                         try {
                             val joined = mergeBufferedHistory(page, buffered)
-                            val applied = applyFirstPage(emptyConversation, joined)
+                            val first = applyFirstPage(emptyConversation, joined)
+                            // The waiting list is live state, never in a page: a snapshot taken without
+                            // a new subscription keeps the list last told, until the next one replaces it.
+                            val told = joined.items.any { it.event is SessionEvent.WaitingMessages }
+                            val before = conversationOf(_state.value, key).conversation
+                            val applied = if (told) first else first.copy(
+                                conversation = first.conversation.copy(waiting = before.waiting, takes = before.takes),
+                            )
                             watermark = buffered.fold(page.cursor) { position, item ->
                                 val at = item.position
                                 if (at != null && at.sequence > position.sequence) at else position
@@ -620,6 +700,12 @@ public class ClaveStore(private val services: Services) {
             }
         }
 
+        /** A positioned frame at or below the watermark is one already applied. */
+        private fun seenBefore(position: SessionPosition?): Boolean {
+            val mark = watermark ?: return false
+            return !buffering && position != null && position.generation == mark.generation && position.sequence <= mark.sequence
+        }
+
         fun onStream(stream: SessionStream) {
             synchronized(lock) { receive(stream) }
         }
@@ -628,6 +714,10 @@ public class ClaveStore(private val services: Services) {
             if (!active || stream !is SessionStream.Event) return
             val item = BufferedItem(stream.event, services.clock.now(), stream.position)
             val position = item.position
+            // Messages handed back are said the moment they are heard, buffered or not: they are
+            // live state, never in the page the buffer is joined to, so this is their only time.
+            val event = stream.event
+            if (event is SessionEvent.WaitingMessages && event.returned != null && !seenBefore(position)) handBack(key, event.returned!!)
             if (buffering) {
                 val latest = buffered.lastOrNull { it.position != null }?.position
                 if (latest != null && position != null && latest.generation != position.generation) buffered = mutableListOf()
@@ -896,6 +986,103 @@ public class ClaveStore(private val services: Services) {
         throw e
     } catch (e: Exception) {
         ActionOutcome(ok = false, error = fail(e))
+    }
+
+    /**
+     * Takes a waiting message back before the agent reads it (`withdraw_message`, one write).
+     * The session then hands it back unsent, which [onReturned] says; nothing is put back here.
+     */
+    public suspend fun withdrawMessage(machineId: String, sessionId: String, messageId: String): ActionOutcome = try {
+        connect(machineId).client.sessions.write(sessionId, WithdrawMessage(messageId))
+        ActionOutcome(ok = true)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ActionOutcome(ok = false, error = fail(e))
+    }
+
+    // ── a session's life ──
+
+    /** The restarts this phone asked for, by the request id it sent: their `session.restarted` is its own. */
+    private val ownRestarts = ConcurrentHashMap.newKeySet<String>()
+
+    /** Whether a `session.restarted` answers a restart this phone asked for. */
+    public fun isOwnRestart(requestId: String?): Boolean = requestId != null && requestId in ownRestarts
+
+    /**
+     * Closes [sessionId] on its machine (`POST /sessions/stop`): the agent stops there and its tab
+     * closes. On success the session list is read again before this answers, so the session
+     * leaves the lists by the server's own word, never hidden here before it.
+     */
+    public suspend fun stopSession(machineId: String, sessionId: String): ActionOutcome {
+        try {
+            connect(machineId).client.sessions.stop(sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ActionOutcome(ok = false, error = fail(e))
+        }
+        loadSessions(machineId)
+        return ActionOutcome(ok = true)
+    }
+
+    /**
+     * Restarts [sessionId] under its id (`POST /sessions/restart`): on [account] (empty keeps its
+     * own), as a Resume refused while it runs ([onlyIfStopped]), sending again the message a
+     * limit rejected ([resendRejected]). A Resume refused because the session runs after all is
+     * no failure: the session is read again and [RestartOutcome.Running] carries its live state.
+     * The account switched to is remembered; the session list is read again either way.
+     */
+    public suspend fun restartSession(
+        machineId: String,
+        sessionId: String,
+        account: AccountOverride = AccountOverride(),
+        onlyIfStopped: Boolean = false,
+        resendRejected: Boolean = false,
+    ): RestartOutcome {
+        val client = try {
+            connect(machineId).client
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return RestartOutcome.Failed(fail(e))
+        }
+        val requestId = "restart-${services.mintMessageId()}"
+        ownRestarts += requestId
+        val answer = try {
+            client.sessions.restart(
+                sessionId,
+                account,
+                requestId = requestId,
+                onlyIfStopped = onlyIfStopped.takeIf { it },
+                resendRejected = resendRejected.takeIf { it },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ownRestarts -= requestId
+            val running = if (onlyIfStopped && e is ServerError && e.kind == ServerError.Kind.Refused) liveState(client, machineId, sessionId) else null
+            return if (running != null && running != AgentState.Ended) RestartOutcome.Running(running) else RestartOutcome.Failed(fail(e))
+        }
+        if (!account.isEmpty) rememberAccount(machineId, sessionId, account)
+        loadSessions(machineId)
+        return RestartOutcome.Restarted(answer.resumed)
+    }
+
+    /** The session's state as the server says it now, written into the list; null when it cannot say. */
+    private suspend fun liveState(client: ClaveServerClient, machineId: String, sessionId: String): AgentState? {
+        val session = try {
+            client.sessions.get(sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        _state.update { s ->
+            val sessions = s.sessions[machineId] ?: return@update s
+            s.copy(sessions = s.sessions + (machineId to sessions.map { if (it.id == sessionId) session else it }))
+        }
+        return session.state
     }
 
     // ── requests ──
