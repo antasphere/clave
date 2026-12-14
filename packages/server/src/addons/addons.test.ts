@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -207,6 +208,27 @@ describe('the store', () => {
     expect(
       new AddonStore(fileWorkspaceFilesStorage(dataDir)).get('tasks')?.file.workspace
     ).toBeUndefined()
+
+    // A written text this server refuses today (a rule added since) never loses the add-on: the read copy stands.
+    const refusedNow = addon({ workspace: 'tasks' })
+    const sha256Of = (text: string): string => createHash('sha256').update(text).digest('hex')
+    writeFileSync(
+      path,
+      JSON.stringify({ ...dropped, sha256: sha256Of(refusedNow), raw: refusedNow }, null, 2)
+    )
+    const kept = new AddonStore(fileWorkspaceFilesStorage(dataDir))
+    expect(kept.all().map((a) => a.id)).toEqual(['tasks'])
+    expect(kept.get('tasks')?.file.workspace).toBeUndefined()
+
+    // A written text that names another add-on is not this document's: the read copy stands.
+    const another = addon({ id: 'other', workspace: 'other.{{slug}}' })
+    writeFileSync(
+      path,
+      JSON.stringify({ ...dropped, sha256: sha256Of(another), raw: another }, null, 2)
+    )
+    const own = new AddonStore(fileWorkspaceFilesStorage(dataDir)).get('tasks')
+    expect(own?.file.id).toBe('tasks')
+    expect(own?.file.workspace).toBeUndefined()
   })
 
   it('keeps the add-ons on disk, under addons/<id>.json, across instances', () => {
