@@ -11,6 +11,9 @@
  * - `rejected`: the send leaves the ledger, the draft stays with the reason as its mark.
  * - `absent`: the same send is completed with the same id and bytes, once.
  * - `unknown`: nothing is sent; the send stays in the ledger, the draft stays, marked.
+ * - `pending` for a message the machine holds in its agent's waiting list (the entry marked
+ *   waiting, or the open conversation's list naming it): it waits there, unmarked, until the
+ *   agent takes it or hands it back.
  *
  * Every end (sent, rejected, the composer's own write refused, a discard) is recorded in the send's
  * ledger entry before its cleanup, and the entry leaves last ([finishEnd]); a recorded end is never
@@ -71,6 +74,8 @@ data class ReconnectPorts(
     val reconciled: ((UnknownSend) -> Unit)? = null,
     /** The pass settled this send with this outcome. */
     val settled: ((UnknownSend, SendOutcome) -> Unit)? = null,
+    /** Whether the open conversation's waiting list names this send now (beside its entry's own mark). */
+    val waits: (suspend (UnknownSend) -> Boolean)? = null,
 )
 
 data class ReconnectInput(
@@ -104,6 +109,7 @@ suspend fun reconnectPass(input: ReconnectInput, ports: ReconnectPorts, options:
                 override suspend fun discarded(clientMessageId: String): Boolean = ports.discarded?.invoke(send) ?: false
                 override suspend fun completionRefused(clientMessageId: String): Boolean =
                     ports.completionRefused?.invoke(send) ?: send.completionRefused
+                override suspend fun waits(clientMessageId: String): Boolean = send.waiting || ports.waits?.invoke(send) == true
             }
             try {
                 val outcome = reconcile(send.clientMessageId, sendPorts, options, mayRetry = true)
@@ -171,6 +177,11 @@ suspend fun settleSend(
             marks.set(send.machineId, send.sessionId, DeliveryMark(DeliveryMark.Kind.Unknown, send.clientMessageId, outcome.reason, now()))
         }
         is SendOutcome.Failed -> Unit
+        // The machine has it, in its agent's waiting list: marked so, its "not confirmed" mark gone.
+        is SendOutcome.Waiting -> {
+            sends.markWaiting(send.clientMessageId)
+            clearOwnMark(send, marks)
+        }
     }
 }
 
@@ -345,7 +356,7 @@ class DeliveryController(
      * reconciliation of that same id goes on.
      */
     suspend fun unsettled(machineId: String, sessionId: String): UnknownSend? =
-        sends.forSession(machineId, sessionId).firstOrNull()
+        sends.forSession(machineId, sessionId).firstOrNull { !it.waiting }
 
     /**
      * The conversation's notice of unknown delivery left without its send: a mark of kind Unknown
@@ -654,9 +665,21 @@ class DeliveryController(
                 is SendOutcome.Sent -> SendEnd(SendEnd.Kind.Sent, at = clock.now())
                 is SendOutcome.Rejected -> SendEnd(SendEnd.Kind.Rejected, outcome.reason, clock.now())
                 is SendOutcome.Failed -> SendEnd(SendEnd.Kind.Failed, outcome.reason, clock.now())
-                is SendOutcome.Unknown -> null
+                is SendOutcome.Unknown, is SendOutcome.Waiting -> null
             }
             if (end == null) {
+                if (outcome is SendOutcome.Waiting) {
+                    // Not recorded as waiting, the entry stays as begin left it, with its unknown mark:
+                    // the card and the person's choice, as for any send the store could not settle.
+                    try {
+                        settleSend(send, outcome, sends, marks, drafts, clock::now, clearAttachments, giveBackAttachments)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        return SendOutcome.Unknown(send.clientMessageId, END_NOT_SAVED)
+                    }
+                    return outcome
+                }
                 settleSend(send, outcome, sends, marks, drafts, clock::now, clearAttachments, giveBackAttachments)
                 return outcome
             }
@@ -675,6 +698,29 @@ class DeliveryController(
         }
     }
 
+    /**
+     * The message the machine held in its agent's waiting list left it: the agent took it
+     * ([SendOutcome.Sent]: it is the conversation's), or the session handed it back unsent
+     * ([SendOutcome.Rejected]: it never reached the agent, so its own end gives what it carried back
+     * to the composer's stores, its text ahead of the draft, once, and marks why). Recorded in its
+     * entry first, as every end is, so a process that ends midway finishes it on the next start.
+     * Answers the entry as ended, or null when the ledger holds no waiting send of that id (still in
+     * flight, already settled, or never this phone's): then nothing is done here.
+     */
+    suspend fun settleWaiting(machineId: String, sessionId: String, clientMessageId: String, outcome: SendOutcome): UnknownSend? {
+        val end = when (outcome) {
+            is SendOutcome.Sent -> SendEnd(SendEnd.Kind.Sent, at = clock.now())
+            is SendOutcome.Rejected -> SendEnd(SendEnd.Kind.Rejected, outcome.reason, clock.now())
+            else -> return null
+        }
+        val entry = sends.forSession(machineId, sessionId).firstOrNull { it.clientMessageId == clientMessageId && it.waiting && !it.decided } ?: return null
+        if (active.contains(clientMessageId)) return null
+        val recorded = sends.markEnded(clientMessageId, end) ?: return null
+        noteSettled(clientMessageId, outcome)
+        finishQuietly(recorded, sends, marks, drafts, clearAttachments, giveBackAttachments)
+        return recorded
+    }
+
     suspend fun reconnect(
         machineId: String,
         openConversations: List<String>,
@@ -682,6 +728,7 @@ class DeliveryController(
         status: suspend (UnknownSend) -> WriteStatus,
         refreshRequests: suspend (machineId: String) -> Unit,
         refreshHistory: suspend (machineId: String, sessionId: String) -> Unit,
+        waits: (suspend (UnknownSend) -> Boolean)? = null,
     ): ReconnectReport {
         val mine = CompletableDeferred<ReconnectReport>()
         val previous = synchronized(lock) {
@@ -715,6 +762,7 @@ class DeliveryController(
                     completionRefused = { send -> sends.list().any { it.clientMessageId == send.clientMessageId && it.completionRefused } },
                     reconciled = { decisions.remove(it.clientMessageId, Decision.Completing) },
                     settled = { send, outcome -> noteSettled(send.clientMessageId, outcome) },
+                    waits = waits,
                 ),
             )
             mine.complete(report)

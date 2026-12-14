@@ -11,6 +11,12 @@
  * - `unknown`: nothing is sent by itself. A server without the status route (404) cannot
  *   tell either: `unknown`.
  *
+ * A message the session holds in its agent's waiting list (PRDCT-4566) is answered `pending`
+ * until the agent takes it or hands it back, which may be minutes. The machine has it: once the
+ * conversation's waiting list names its id ([SendPorts.waits]), `pending` means it waits there,
+ * and the send ends [SendOutcome.Waiting] at once rather than running the budget down into
+ * `unknown`. Its taking or its hand-back settles it later (DeliveryController.settleWaiting).
+ *
  * Ported from `apps/mobile/src/chat/send.ts`; pure over its ports.
  */
 package com.clave.core.chat
@@ -71,6 +77,9 @@ interface SendPorts {
 
     /** Whether a same-id completion of this send was refused before: it is not sent again by itself. */
     suspend fun completionRefused(clientMessageId: String): Boolean = false
+
+    /** Whether the machine holds this message in its agent's waiting list: `pending` then means it waits there. */
+    suspend fun waits(clientMessageId: String): Boolean = false
 }
 
 /** Why a send whose same-id completion was refused before is not completed again by a pass. */
@@ -96,6 +105,13 @@ sealed interface SendOutcome {
     data class Unknown(override val clientMessageId: String, val reason: String, val completionRefused: Boolean = false) : SendOutcome
     /** Another kind of failure (the token refused, a policy refusal): the draft stays. */
     data class Failed(override val clientMessageId: String, val reason: String) : SendOutcome
+
+    /**
+     * The machine has the message and holds it in its agent's waiting list: delivered to the
+     * machine, not read by the agent yet. Not an end: its entry stays in the ledger, marked waiting,
+     * until the agent takes it (sent) or hands it back (rejected, given back by its own end).
+     */
+    data class Waiting(override val clientMessageId: String) : SendOutcome
 }
 
 data class SendOptions(
@@ -117,6 +133,8 @@ suspend fun sendMessage(clientMessageId: String, ports: SendPorts, options: Send
     try {
         val answer = ports.write(clientMessageId)
         if (answer.status == WriteAnswerStatus.Accepted) return SendOutcome.Sent(clientMessageId, reconciled = false)
+        // Pending and in the waiting list already: the machine holds it for its agent.
+        if (ports.waits(clientMessageId)) return SendOutcome.Waiting(clientMessageId)
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
@@ -202,6 +220,8 @@ suspend fun reconcile(
                 return reconcile(clientMessageId, ports, options, mayRetry = false)
             }
             WriteStatusKind.Pending -> {
+                // Pending because it waits in the agent's list: the machine has it, nothing runs out.
+                if (ports.waits(clientMessageId)) return SendOutcome.Waiting(clientMessageId)
                 if (ports.discarded(clientMessageId)) return SendOutcome.Unknown(clientMessageId, DISCARDED_FIRST)
                 if (ports.now() - started >= budget) {
                     return SendOutcome.Unknown(clientMessageId, "The server is still working on the message after a minute.")

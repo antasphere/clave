@@ -61,6 +61,13 @@ data class UnknownSend(
      * again, in this process or the next: the person decides (Send again, or Discard).
      */
     val completionRefused: Boolean = false,
+    /**
+     * The machine answered that it holds this message in its agent's waiting list (PRDCT-4566): it
+     * has it, so the send is no longer in doubt and no card asks the person about it, and the
+     * conversation takes new messages. Not an end either: the entry stays until the agent takes the
+     * message (sent) or hands it back unsent (rejected, its own end giving it back once).
+     */
+    val waiting: Boolean = false,
 ) {
     /** Discarded or ended: what is left is the cleanup, never a question to the server or a write. */
     val decided: Boolean get() = discarded || end != null
@@ -116,6 +123,7 @@ private fun encodeSend(send: UnknownSend): JsonObject = buildJsonObject {
         )
     }
     if (send.completionRefused) put("completionRefused", true)
+    if (send.waiting) put("waiting", true)
 }
 
 private fun flagOf(value: JsonElement?): Boolean = (value as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true
@@ -142,6 +150,7 @@ private fun decodeSend(value: JsonElement): UnknownSend? {
         choice = DiscardChoice.of(stringOf(o["choice"])),
         end = decodeEnd(o["end"]),
         completionRefused = flagOf(o["completionRefused"]),
+        waiting = flagOf(o["waiting"]),
     )
 }
 
@@ -201,6 +210,14 @@ class UnknownSends(private val store: KeyValueStore) {
         val ended = entry.copy(end = end)
         write(sends.map { if (it.clientMessageId == clientMessageId) ended else it })
         ended
+    }
+
+    /** Records that the machine holds this send in its agent's waiting list; false when it is decided or gone. */
+    suspend fun markWaiting(clientMessageId: String): Boolean = writing.withLock {
+        val sends = list()
+        val entry = sends.firstOrNull { it.clientMessageId == clientMessageId && !it.decided } ?: return@withLock false
+        if (!entry.waiting) write(sends.map { if (it.clientMessageId == clientMessageId) it.copy(waiting = true) else it })
+        true
     }
 
     /** Records that a same-id completion of this send was refused; false when it is no longer waiting. */
