@@ -47,6 +47,7 @@ import androidx.navigation.navDeepLink
 import com.clave.android.AppServices
 import com.clave.android.BuildConfig
 import com.clave.android.Development
+import com.clave.core.chat.FileLink
 import com.clave.core.chat.PickedKind
 import com.clave.core.chat.emptyConversation
 import com.clave.core.chat.transcriptOf
@@ -265,6 +266,31 @@ fun ClaveApp(services: AppServices, launchUrl: String?, viewModel: ClaveViewMode
                         navDeepLink { uriPattern = Routes.LINK_REQUEST },
                     ),
                 ) { entry -> RequestsRoute(nav, viewModel, entry.arg(Routes.MACHINE_ID)) }
+                composable(
+                    Routes.SUBAGENT,
+                    arguments = listOf(
+                        machineArg,
+                        navArgument(Routes.SESSION_ID) { type = NavType.StringType },
+                        navArgument(Routes.AGENT_ID) { type = NavType.StringType },
+                    ),
+                ) { entry ->
+                    SubagentRoute(nav, viewModel, entry.arg(Routes.MACHINE_ID), entry.arg(Routes.SESSION_ID), entry.arg(Routes.AGENT_ID))
+                }
+                composable(
+                    Routes.FILE,
+                    arguments = listOf(
+                        machineArg,
+                        navArgument(Routes.SESSION_ID) { type = NavType.StringType },
+                        optional(Routes.ROOT),
+                        optional(Routes.PATH),
+                        optional(Routes.SHOWN),
+                        optional(Routes.LINE),
+                    ),
+                ) { entry ->
+                    val path = entry.arg(Routes.PATH)
+                    val link = FileLink(entry.arg(Routes.ROOT), path, entry.optionalArg(Routes.SHOWN) ?: path, entry.optionalArg(Routes.LINE)?.toIntOrNull())
+                    FileRoute(nav, viewModel, entry.arg(Routes.MACHINE_ID), entry.arg(Routes.SESSION_ID), link)
+                }
                 composable(Routes.APPEARANCE) {
                     val current by viewModel.appearance.collectAsStateWithLifecycle()
                     AppearanceScreen(appearance = current, onAppearance = viewModel::setAppearance, onBack = { nav.popBackStack() })
@@ -565,6 +591,7 @@ private fun ChatRoute(
             controls = chatControlsView(screen.provider, conversation, controls),
             prompt = promptView(screen.provider, conversation, controls.answering),
             work = workCards(conversation),
+            subagentLogs = conversation.subagents.keys,
             slashCommands = slashCommands(chatState.draft, controls.commands),
             answeredHere = controls.answeredHere,
             answering = controls.answering,
@@ -593,6 +620,7 @@ private fun ChatRoute(
             onOpenAccounts = { viewModel.refreshLimits(machineId) },
             onSwitchAccount = { account, fromLimit -> viewModel.switchAccount(machineId, sessionId, provider, account, fromLimit, restarted) },
             onTakeBack = { chat?.takeBack(it) },
+            onOpenSubagent = { agentId -> nav.navigate(Routes.subagent(machineId, sessionId, agentId)) },
         ),
         onBack = { nav.popBackStack() },
         onRequests = { nav.navigate(Routes.requests(machineId)) },
@@ -614,6 +642,9 @@ private fun ChatRoute(
         onToggle = { chat?.toggle(it) },
         onResend = { chat?.resend() },
         onDiscard = { chat?.discard() },
-        onLink = { url -> openLink(context, url, viewModel::showNotice) },
+        // A file the agent names opens on the file screen, a relative path read from the session's working folder.
+        onLink = { url ->
+            openLink(context, url, viewModel::showNotice, folder = listed?.cwd, openFile = openFileRoute(nav, machineId, sessionId))
+        },
     )
 }

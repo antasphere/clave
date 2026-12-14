@@ -1,5 +1,8 @@
 package com.clave.android.ui
 
+import com.clave.core.chat.FileLink
+import com.clave.core.chat.PathTarget
+import com.clave.core.chat.resolveFile
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -20,11 +23,25 @@ class LinksTest {
     }
 
     @Test
-    fun aFileOfTheMacIsCopiedNotOpened() {
-        assertEquals(LinkTarget.Copy("src/Parser.kt"), linkTarget("src/Parser.kt"))
-        assertEquals(LinkTarget.Copy("/Users/ada/code/clave/README.md"), linkTarget("/Users/ada/code/clave/README.md"))
-        assertEquals(LinkTarget.Copy("file:///sdcard/secret.txt"), linkTarget("file:///sdcard/secret.txt"))
+    fun aFileOfTheMacOpensOnTheFileScreenNeverInAnotherApp() {
+        assertEquals(LinkTarget.File(PathTarget("src/Parser.kt")), linkTarget("src/Parser.kt"))
+        assertEquals(LinkTarget.File(PathTarget("src/Parser.kt", 42)), linkTarget("src/Parser.kt:42"))
+        assertEquals(LinkTarget.File(PathTarget("/Users/ada/code/clave/README.md")), linkTarget("/Users/ada/code/clave/README.md"))
+        // A file URL names a file of the machine, read through its server: never the phone's own file.
+        assertEquals(LinkTarget.File(PathTarget("/sdcard/secret.txt")), linkTarget("file:///sdcard/secret.txt"))
         assertEquals(LinkTarget.Copy("#section"), linkTarget("#section"))
+        assertEquals(LinkTarget.Copy("~/notes.md"), linkTarget("~/notes.md"))
+    }
+
+    @Test
+    fun aFileIsReadFromTheFolderItWasNamedIn() {
+        val target = (linkTarget("docs/plan.md#L3") as LinkTarget.File).target
+        assertEquals(FileLink("/Users/ada/code/clave", "docs/plan.md", "docs/plan.md", 3), resolveFile(target, "/Users/ada/code/clave"))
+        // A link inside a file reads from that file's folder.
+        val inside = FileLink("/Users/ada/code/clave", "docs/plan.md", "docs/plan.md")
+        assertEquals("/Users/ada/code/clave/docs", folderOf(inside))
+        assertEquals("/Users/ada/code/clave/docs/plan.md", absolutePath(inside))
+        assertEquals("/etc/hosts", absolutePath(FileLink("/etc", "/etc/hosts", "/etc/hosts")))
     }
 
     @Test

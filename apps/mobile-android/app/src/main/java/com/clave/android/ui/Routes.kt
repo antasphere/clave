@@ -23,6 +23,13 @@ object Routes {
     /** A conversation; `message`, when given, is sent once as the chat opens (the quick composer's). */
     const val CHAT = "chat/{machineId}/{sessionId}?title={title}&message={message}"
     const val REQUESTS = "requests/{machineId}?requestId={requestId}"
+
+    /** A subagent's own conversation, read-only, by the call that started it (PRDCT-6332). */
+    const val SUBAGENT = "subagent/{machineId}/{sessionId}/{agentId}"
+
+    /** A file of the machine a chat's link named, read-only: the folder the server reads it from, the
+     *  path in it, the path as the screen names it, the line it opens at (PRDCT-6332). */
+    const val FILE = "file/{machineId}/{sessionId}?root={root}&path={path}&shown={shown}&line={line}"
     const val SETTINGS = "settings/{machineId}"
     const val ACCOUNTS = "accounts/{machineId}"
     const val APPEARANCE = "appearance"
@@ -36,6 +43,11 @@ object Routes {
     const val TITLE = "title"
     const val MESSAGE = "message"
     const val REQUEST_ID = "requestId"
+    const val AGENT_ID = "agentId"
+    const val ROOT = "root"
+    const val PATH = "path"
+    const val SHOWN = "shown"
+    const val LINE = "line"
 
     /** The deep links the destinations declare, in the scheme the notifications use. */
     const val LINK_CHAT = "$DEEP_LINK_SCHEME://chat/{machineId}/{sessionId}?title={title}"
@@ -68,6 +80,13 @@ object Routes {
 
     fun requests(machineId: String, requestId: String? = null): String =
         "requests/${e(machineId)}" + if (!requestId.isNullOrEmpty()) "?requestId=${e(requestId)}" else ""
+
+    fun subagent(machineId: String, sessionId: String, agentId: String): String =
+        "subagent/${e(machineId)}/${e(sessionId)}/${e(agentId)}"
+
+    fun file(machineId: String, sessionId: String, root: String, path: String, shown: String, line: Int?): String =
+        "file/${e(machineId)}/${e(sessionId)}?root=${e(root)}&path=${e(path)}&shown=${e(shown)}" +
+            (line?.let { "&line=$it" } ?: "")
 
     fun settings(machineId: String): String = "settings/${e(machineId)}"
 

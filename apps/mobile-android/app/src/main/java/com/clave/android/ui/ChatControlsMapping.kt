@@ -151,6 +151,8 @@ fun workCards(conversation: Conversation): List<WorkCardView> = conversation.bac
         shell = shell,
         startedAt = task.startedAt,
         detail = if (shell) task.command else task.model?.let { model -> claudeModelName(model)?.let { "On $it" } },
+        // An agent's card opens its own conversation, held under the call that started it (PRDCT-6332).
+        logId = if (shell) null else subagentKey(task.toolUseId, task.id),
     )
 }
 

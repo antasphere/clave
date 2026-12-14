@@ -21,6 +21,7 @@ import com.clave.core.devices.PairingState
 import com.clave.core.notifications.PushCleanupResult
 import com.clave.core.notifications.TokenRegistration
 import com.clave.core.contract.AccountOverride
+import com.clave.core.contract.FileText
 import com.clave.core.state.LAST_MACHINE_KEY
 import com.clave.core.state.RestartOutcome
 import com.clave.core.state.conversationKey
@@ -668,6 +669,22 @@ class ClaveViewModel(private val services: AppServices) : ViewModel() {
     }
 
     // ── launch ──
+
+    /**
+     * Reads a file of [machineId] for the file screen (PRDCT-6332): its text, or why it could
+     * not be read in the machine's words (a refused path, a missing file), never a notice.
+     */
+    suspend fun readFile(machineId: String, root: String, path: String): Result<FileText> {
+        val owner = services.owner.value ?: return Result.failure(IllegalStateException("Sign in to read this file."))
+        return try {
+            ensureMachine(owner, machineId)
+            Result.success(owner.store.readFile(machineId, root, path))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     fun loadProfiles(source: String) = withOwner { owner ->
         ensureMachine(owner, source)
