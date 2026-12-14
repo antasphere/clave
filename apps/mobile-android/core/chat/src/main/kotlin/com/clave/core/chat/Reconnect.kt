@@ -617,13 +617,23 @@ class DeliveryController(
                 passLock(machineId).withLock {
                     val send = sends.forSession(machineId, sessionId).firstOrNull { it.clientMessageId == candidate.clientMessageId && it.waiting && !it.decided }
                         ?: return@withLock
+                    // A status route that could not be reached says nothing of the send: it stays waiting.
+                    var unasked = false
                     val ports = object : SendPorts {
                         override suspend fun write(clientMessageId: String): WriteAnswer = error("a waiting send is never written again")
-                        override suspend fun status(clientMessageId: String): WriteStatus = status(send)
+                        override suspend fun status(clientMessageId: String): WriteStatus = try {
+                            status(send)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            unasked = true
+                            throw error
+                        }
                         override suspend fun sleep(ms: Long) = this@DeliveryController.sleep(ms)
                         override fun now(): Long = clock.now()
                     }
                     val outcome = reconcile(send.clientMessageId, ports, SendOptions(), mayRetry = false)
+                    if (unasked) return@withLock
                     noteSettled(send.clientMessageId, outcome)
                     settleSend(send, outcome, sends, marks, drafts, clock::now, clearAttachments, giveBackAttachments)
                 }

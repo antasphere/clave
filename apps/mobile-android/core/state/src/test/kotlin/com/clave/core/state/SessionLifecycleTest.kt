@@ -354,4 +354,145 @@ class SessionLifecycleTest {
         store.restartSession(machineId, "s1", AccountOverride(claudeProfileId = "acct-play", claudeProfileLabel = "Play"), resendRejected = true)
         assertEquals(setOf("s2"), store.state.value.limits[machineId]!!.keys)
     }
+
+    /**
+     * A machine whose agent holds the phone's message in its list ([queueingMachine]'s), with the
+     * status route answering [status] and the timeline [timeline], both of which a test changes.
+     */
+    private class Queue(val h: Harness) {
+        @Volatile var status = """{"status":"pending"}"""
+        @Volatile var timeline = page("Hello")
+        @Volatile var stops = 0
+
+        init {
+            h.machine.handler = { call ->
+                when (call.line) {
+                    "GET /sessions/timeline" -> answer(200, timeline)
+                    "POST /sessions/write" -> {
+                        val id = json(call.body).jsonObject["input"]!!.jsonObject["clientMessageId"]!!.jsonPrimitive.content
+                        h.machine.broadcast(listFrame("""[{"id":"w1","text":"Also the tests","clientMessageId":"$id"}]"""))
+                        Thread.sleep(100)
+                        answer(200, """{"status":"pending"}""")
+                    }
+                    "GET /sessions/writes" -> answer(200, status)
+                    "POST /sessions/stop" -> {
+                        stops++
+                        answer(204, "")
+                    }
+                    "GET /sessions" -> answer(200, "[${sessionJson("s1")}]")
+                    else -> answer(404, "{}")
+                }
+            }
+        }
+
+        fun listFrame(messages: String) =
+            """{"_tag":"stream","sessionId":"s1","stream":{"kind":"event","event":{"type":"waiting_messages","takes":"turn","messages":$messages}}}"""
+
+        suspend fun sendWaiting(): String {
+            h.drafts.set(h.machineId, "s1", "Also the tests")
+            val outcome = h.store.send(h.machineId, "s1", "Also the tests")
+            assertTrue("waiting: $outcome", outcome is com.clave.core.chat.SendOutcome.Waiting)
+            return h.delivery!!.sends.list().single().clientMessageId
+        }
+    }
+
+    @Test
+    fun `a server that restarted and forgot its queue leaves the phone's message unknown, with its card`() = harness {
+        val q = Queue(this)
+        store.openChat(machineId, "s1")
+        q.sendWaiting()
+        q.status = """{"status":"unknown","reason":"the server stopped after the dispatch and before the provider answered"}"""
+        machine.closePeers(1012, "service restart")
+        until(what = "the waiting mark cleared") { runBlocking { delivery!!.sends.list().singleOrNull()?.waiting == false } }
+        assertEquals(com.clave.core.chat.DeliveryMark.Kind.Unknown, delivery!!.marks.get(machineId, "s1")!!.kind)
+        assertTrue("the card answers before the next message", delivery!!.unsettled(machineId, "s1") != null)
+        assertEquals("never written again", 1, machine.count("POST /sessions/write"))
+    }
+
+    @Test
+    fun `a hand-back the phone did not hear is found when the reopened chat's list no longer names it`() = harness {
+        val q = Queue(this)
+        val close = store.openChat(machineId, "s1")
+        q.sendWaiting()
+        close()
+        // The Mac withdraws it while nobody listens; the server's ledger says rejected from then on.
+        q.status = """{"status":"rejected","reason":"withdrawn before the agent read it"}"""
+        drafts.set(machineId, "s1", "typed since")
+        store.openChat(machineId, "s1")
+        // The new subscription's own word: nothing waits.
+        machine.broadcast(q.listFrame("[]"))
+        until(what = "the message given back") { runBlocking { delivery!!.sends.list().isEmpty() } }
+        assertEquals("Also the tests\n\ntyped since", drafts.get(machineId, "s1"))
+        assertEquals(1, machine.count("GET /sessions/writes"))
+        // Told again: nothing more is asked or given back.
+        machine.broadcast(q.listFrame("[]"))
+        Thread.sleep(300)
+        assertEquals("Also the tests\n\ntyped since", drafts.get(machineId, "s1"))
+    }
+
+    @Test
+    fun `a process that ends with no hand-back has its waiting message asked about and given back`() = harness {
+        val q = Queue(this)
+        store.openChat(machineId, "s1")
+        q.sendWaiting()
+        q.status = """{"status":"rejected","reason":"the session ended before the agent read it"}"""
+        machine.broadcast("""{"_tag":"exit","sessionId":"s1","code":0}""")
+        until(what = "the message given back") { runBlocking { delivery!!.sends.list().isEmpty() } }
+        assertEquals("Also the tests", drafts.get(machineId, "s1"))
+        assertNull(delivery!!.unsettled(machineId, "s1"))
+    }
+
+    @Test
+    fun `closing the session from the phone while its message waits gives the words back once`() = harness {
+        val q = Queue(this)
+        store.openChat(machineId, "s1")
+        q.sendWaiting()
+        q.status = """{"status":"rejected","reason":"stopped before the agent read it"}"""
+        assertTrue(store.stopSession(machineId, "s1").ok)
+        until(what = "the message given back") { runBlocking { delivery!!.sends.list().isEmpty() } }
+        assertEquals("Also the tests", drafts.get(machineId, "s1"))
+        assertEquals(1, q.stops)
+    }
+
+    @Test
+    fun `a message taken while the phone was away is the conversation's once the first page shows it`() = harness {
+        val q = Queue(this)
+        val close = store.openChat(machineId, "s1")
+        val id = q.sendWaiting()
+        close()
+        // Taken while nobody listened: the page now holds it under its id. The status route is not asked.
+        q.timeline = """{"items":[{"event":{"type":"user_message","text":"Also the tests","clientMessageId":"$id"},"position":{"generation":"g","sequence":1}}],"before":null,"cursor":{"generation":"g","sequence":1},"truncated":false}"""
+        store.openChat(machineId, "s1")
+        until(what = "the entry settled as taken") { runBlocking { delivery!!.sends.list().isEmpty() } }
+        assertEquals("", drafts.get(machineId, "s1"))
+        assertEquals(0, machine.count("GET /sessions/writes"))
+    }
+
+    @Test
+    fun `a hand-back heard before the waiting mark is written is settled by the send itself, once`() = harness {
+        val q = Queue(this)
+        q.status = """{"status":"rejected","reason":"withdrawn before the agent read it"}"""
+        val heard = CopyOnWriteArrayList<HandBack>()
+        store.onReturned(machineId, "s1") { heard += it }
+        store.openChat(machineId, "s1")
+        // The ledger write that marks the send waiting waits until the hand-back has been heard.
+        val handedBack = kotlinx.coroutines.CompletableDeferred<Unit>()
+        kv.beforeWrite = { key, value -> if (key == com.clave.core.chat.UNKNOWN_SENDS_KEY && "\"waiting\":true" in value) handedBack.await() }
+        drafts.set(machineId, "s1", "Also the tests")
+        val sending = scope.async { store.send(machineId, "s1", "Also the tests") }
+        until(what = "the list heard") { store.state.value.conversations[conversationKey(machineId, "s1")]?.conversation?.waiting?.size == 1 }
+        until(what = "the send's write answered") { machine.count("POST /sessions/write") == 1 }
+        Thread.sleep(200)
+        val id = runBlocking { delivery!!.sends.list().single().clientMessageId }
+        machine.broadcast(handBackFrame(null, id = "w1", clientMessageId = id))
+        until(what = "the hand-back heard") { heard.size == 1 }
+        assertTrue("left to the send: it was not marked waiting yet", heard.single().givenBack.isEmpty())
+        handedBack.complete(Unit)
+        // The list no longer named it once its mark was written: the send asked once and found it refused.
+        // Its own end gave it back: the send answers Waiting, so the composer gives nothing back a second time.
+        assertTrue(sending.await() is com.clave.core.chat.SendOutcome.Waiting)
+        until(what = "the send settled by its own ask") { runBlocking { delivery!!.sends.list().isEmpty() } }
+        assertEquals("Also the tests", drafts.get(machineId, "s1"))
+        assertEquals(1, machine.count("POST /sessions/write"))
+    }
 }

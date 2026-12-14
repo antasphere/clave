@@ -250,4 +250,13 @@ class WaitingSendTest {
         env.delivery.finish(send, SendOutcome.Rejected(send.clientMessageId, "withdrawn"))
         assertEquals("Also the tests", env.drafts.get("m", "s"))
     }
+
+    @Test
+    fun `a status route out of reach leaves the waiting send as it was`() = runTest {
+        val env = Env()
+        env.sendWaiting()
+        env.delivery.reconcileWaiting("m", "s", emptySet()) { throw SendFailure(SendFailure.Kind.Network, "unreachable") }
+        assertTrue(env.delivery.sends.list().single().waiting)
+        assertNull("no card over a message that may still wait", env.delivery.marks.get("m", "s"))
+    }
 }

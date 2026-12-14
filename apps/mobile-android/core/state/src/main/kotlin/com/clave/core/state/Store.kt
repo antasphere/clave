@@ -436,6 +436,22 @@ public class ClaveStore(private val services: Services) {
         }
     }
 
+    /**
+     * The session told what waits for its agent now ([named]: the ids its list holds and the ones it
+     * just handed back), or its process ended ([named] empty): the phone's waiting sends it no
+     * longer names are asked about once, after any hand-back heard before has been settled.
+     */
+    private fun listTold(machineId: String, sessionId: String, named: Set<String>) {
+        val delivery = services.delivery ?: return
+        settlements.trySend {
+            scope.launch {
+                delivery.reconcileWaiting(machineId, sessionId, named) { send ->
+                    asSendCall { connect(machineId).client.sessions.writeStatus(sessionId, send.clientMessageId) }
+                }
+            }
+        }
+    }
+
     /** Whether [sessionId]'s open conversation holds [clientMessageId] in its agent's waiting list now. */
     private fun waitsNow(machineId: String, sessionId: String, clientMessageId: String): Boolean =
         conversationOf(_state.value, conversationKey(machineId, sessionId)).conversation.waiting.any { it.clientMessageId == clientMessageId }
@@ -793,6 +809,12 @@ public class ClaveStore(private val services: Services) {
             if (event is SessionEvent.WaitingMessages && event.returned != null && !seenBefore(position)) handBack(machineId, sessionId, event.returned!!)
             // The agent took a message: one of the phone's that waited in its list is the conversation's.
             if (event is SessionEvent.UserMessage && event.parent.isNullOrEmpty() && !seenBefore(position)) event.clientMessageId?.let { taken(machineId, sessionId, listOf(it)) }
+            // What waits now, told whole (a subscription's first word included), or a process ended:
+            // a waiting send of the phone's the session no longer names left without being heard.
+            if (event is SessionEvent.WaitingMessages && !seenBefore(position)) {
+                listTold(machineId, sessionId, (event.messages + event.returned?.messages.orEmpty()).mapNotNull { it.clientMessageId }.toSet())
+            }
+            if (event is SessionEvent.StateChange && event.state == AgentState.Ended && !seenBefore(position)) listTold(machineId, sessionId, emptySet())
             if (buffering) {
                 val latest = buffered.lastOrNull { it.position != null }?.position
                 if (latest != null && position != null && latest.generation != position.generation) buffered = mutableListOf()
@@ -819,6 +841,8 @@ public class ClaveStore(private val services: Services) {
                 exitCode = code
                 publish(reduceConversation(conversationOf(_state.value, key).conversation, Action.Exit(code)))
             }
+            // Nothing waits for a process that is gone: a waiting send not handed back is asked about.
+            listTold(machineId, sessionId, emptySet())
         }
 
         fun close() {
@@ -987,9 +1011,16 @@ public class ClaveStore(private val services: Services) {
         if (outcome is SendOutcome.Failed) log.event("store.send_failed", mapOf("machine" to machineId))
         // What the controller could record: an end it failed to save is answered unknown, never settled.
         var reported = delivery?.finish(send, outcome) ?: outcome
+        // The machine has it either way: the conversation's, or held for its agent.
+        if ((reported is SendOutcome.Sent || reported is SendOutcome.Waiting) && services.drafts.get(machineId, sessionId) == text) {
+            services.drafts.clear(machineId, sessionId)
+        }
         if (reported is SendOutcome.Waiting && delivery != null && !waitsNow(machineId, sessionId, clientMessageId)) {
             // Taken or handed back between the list naming it and its mark: the hand-back heard
             // meanwhile left it to its own send, so the server says which, and that settles it.
+            // Handed back, its own end gives it back (to the draft store, and to an open field
+            // through onWaitingGivenBack), so the send still answers Waiting: nothing more of it
+            // goes back by the composer's road, which would give it back a second time.
             val again = try {
                 reconcile(clientMessageId, object : SendPorts by ports {
                     override suspend fun waits(clientMessageId: String): Boolean = false
@@ -1001,12 +1032,8 @@ public class ClaveStore(private val services: Services) {
             }
             if (again is SendOutcome.Sent || again is SendOutcome.Rejected) {
                 delivery.settleWaiting(machineId, sessionId, clientMessageId, again)
-                reported = again
+                if (again is SendOutcome.Sent) reported = again
             }
-        }
-        // The machine has it either way: the conversation's, or held for its agent.
-        if ((reported is SendOutcome.Sent || reported is SendOutcome.Waiting) && services.drafts.get(machineId, sessionId) == text) {
-            services.drafts.clear(machineId, sessionId)
         }
         return reported
     }
@@ -1117,6 +1144,8 @@ public class ClaveStore(private val services: Services) {
             return ActionOutcome(ok = false, error = fail(e))
         }
         loadSessions(machineId)
+        // Its process is gone, and the chat that might have heard the hand-back closes with it.
+        listTold(machineId, sessionId, emptySet())
         return ActionOutcome(ok = true)
     }
 

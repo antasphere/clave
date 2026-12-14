@@ -139,6 +139,13 @@ class ChatSession(
     private var offMarks: (() -> Unit)? = null
     private var offSends: (() -> Unit)? = null
     private var offReturned: (() -> Unit)? = null
+    private var offGivenBack: (() -> Unit)? = null
+
+    /** How many `session.restarted` of this session this chat has heard, and how many times it subscribed afresh: what a test counts. */
+    @Volatile internal var restartsHeard: Int = 0
+        private set
+    @Volatile internal var resubscribes: Int = 0
+        private set
     private var restarts: Job? = null
 
     /**
@@ -169,14 +176,21 @@ class ChatSession(
         offSends = delivery.sends.subscribe { scope.launch { readDelivery() } }
         // Messages the session hands back unsent come back to the field, ahead of what is typed.
         offReturned = store.onReturned(machineId, sessionId) { handBack -> scope.launch { giveBack(handBack) } }
+        // A message of this phone's that waited for the agent and ended handed back, whichever road
+        // ended it (the hand-back heard, the pass, a list that no longer names it, a start): its
+        // words are in the draft store, and the field takes them too.
+        offGivenBack = delivery.onWaitingGivenBack { send ->
+            if (send.machineId == machineId && send.sessionId == sessionId) scope.launch { takeOwnBack(send) }
+        }
         // The tab restarted under its id by someone else (the Mac moved it to another account): its
         // process is a new one, so the conversation is subscribed again. Its own restarts this
         // chat's caller resubscribes when they answer.
         restarts = scope.launch {
             store.events.collect { heard ->
                 val event = heard.envelope.event
-                if (heard.machineId == machineId && event is ServerEvent.SessionRestarted && event.id == sessionId && !store.isOwnRestart(event.requestId)) {
-                    resubscribe()
+                if (heard.machineId == machineId && event is ServerEvent.SessionRestarted && event.id == sessionId) {
+                    if (!store.isOwnRestart(event.requestId)) resubscribe()
+                    restartsHeard++
                 }
             }
         }
@@ -232,6 +246,7 @@ class ChatSession(
      */
     fun resubscribe() {
         if (closed) return
+        resubscribes++
         scope.launch {
             val previous = closeChat
             closeChat = null
@@ -271,8 +286,8 @@ class ChatSession(
      * Messages the session handed back unsent: their words go back in the field AHEAD of what is
      * typed, their files back on the chips, the way a send that did not land gives its own back,
      * and the stores hold what the field shows. This phone's own sends among them were ended by the
-     * delivery ledger first ([HandBack.givenBack]): their end gave them back to the draft store once,
-     * and the field takes the same words (idempotently, so never twice). Another client's message
+     * delivery ledger first ([HandBack.givenBack]): their end gave them back, and [takeOwnBack]
+     * puts them in the field, so they are left out here. Another client's message
      * comes back here when the turn stopped, the session ended or the agent refused it, and when
      * withdrawn only if this chat withdrew it; another tab's never, it is not the person's to edit.
      */
@@ -282,17 +297,28 @@ class ChatSession(
         val asked = synchronized(withdrawnHere) { withdrawnHere.toSet() }
         var given = false
         _state.update {
-            val mine = composerAfterOwnReturned(handBack.givenBack, it.draft, it.attachments)
-            val after = composerAfterReturned(handBack.returned, own, mine.first, mine.second, asked)
-            given = after != null || mine.first != it.draft || mine.second != it.attachments
-            when {
-                after != null -> it.copy(draft = after.draft, attachments = after.attachments, error = after.error, errorRetry = false, infoText = after.error)
-                given -> it.copy(draft = mine.first, attachments = mine.second)
-                else -> it
-            }
+            val after = composerAfterReturned(handBack.returned, own, it.draft, it.attachments, asked) ?: return@update it
+            given = true
+            it.copy(draft = after.draft, attachments = after.attachments, error = after.error, errorRetry = false, infoText = after.error)
         }
         withdrawnHere -= handBack.returned.messages.map { it.id }.toSet()
         if (given) storeComposer()
+    }
+
+    /**
+     * This phone's own waiting message ended handed back: its words ahead of what the field holds,
+     * its files ahead of the chips, as its end put them in the stores. Idempotent, so a second road
+     * that reports the same end changes nothing, and words typed since stay where they are.
+     */
+    private suspend fun takeOwnBack(send: UnknownSend) {
+        if (closed) return
+        var changed = false
+        _state.update {
+            val (draft, files) = composerAfterOwnReturned(listOf(send), it.draft, it.attachments)
+            changed = draft != it.draft || files != it.attachments
+            if (changed) it.copy(draft = draft, attachments = files) else it
+        }
+        if (changed) storeComposer()
     }
 
     /**
@@ -315,6 +341,7 @@ class ChatSession(
         offMarks?.invoke()
         offSends?.invoke()
         offReturned?.invoke()
+        offGivenBack?.invoke()
         restarts?.cancel()
         closeChat?.invoke()
         closeChat = null
