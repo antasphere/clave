@@ -18,9 +18,12 @@ data class PathTarget(val path: String, val line: Int? = null)
 
 /** What the server reads for a [PathTarget]: [root] the folder, [path] the file in it, [shown] the
  *  path as the screen names it (from the working folder when it is inside it). */
-data class FileLink(val root: String, val path: String, val shown: String, val line: Int? = null) {
+data class FileLink(val root: String, val path: String, val shown: String, val line: Int? = null, val inside: Boolean = false) {
     /** The file's name, its last segment. */
     val name: String get() = shown.substringAfterLast('/').ifEmpty { shown }
+
+    /** The file's whole path on the machine. */
+    val absolute: String get() = if (path.startsWith("/")) path else "${root.trimEnd('/')}/$path"
 }
 
 private val SCHEME = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", RegexOption.DOT_MATCHES_ALL)
@@ -110,24 +113,38 @@ fun normalizePath(path: String): String {
 }
 
 /**
- * What the server reads for [target], from a session whose working folder is [cwd]: null when
- * the path is relative and the folder is not known yet (the session is not listed).
+ * What the server reads for [target]: a relative path from [folder] (the session's working
+ * folder, or the folder of the file the link was in), null when that folder is not known; and
+ * whether the file is [FileLink.inside] the session's working folder [cwd].
+ *
+ * Why inside matters (Valentin's decision of 14 December 2026): a link is words an agent wrote,
+ * and an agent can be led by what it read to name any file of the machine (a key, a token, a
+ * mail). A file of the session's own folder is the work, so it opens on a tap; any other file
+ * first asks the person, with its whole path, before a byte is read. The decision is taken on
+ * the normalised absolute path (`.` and `..` resolved), never on the string as written:
+ * `docs/../../x` is outside, `/a/project` is not inside `/a/proj`.
+ *
+ * Inside, the file is read from the working folder; outside, from its own folder, as the
+ * desktop's shell peek reads an output file, so a file the person agreed to open is not
+ * refused for lying above the folder.
  */
-fun resolveFile(target: PathTarget, cwd: String?): FileLink? {
-    val folder = cwd?.trim()?.takeIf { it.startsWith("/") }?.let(::normalizePath)
-    if (target.path.startsWith("/")) {
-        val absolute = normalizePath(target.path)
-        if (folder != null && folder != "/" && absolute.startsWith("$folder/")) {
-            val inside = absolute.removePrefix("$folder/")
-            return FileLink(folder, inside, inside, target.line)
-        }
-        val parent = absolute.substringBeforeLast('/').ifEmpty { "/" }
-        return FileLink(parent, absolute, absolute, target.line)
+fun resolveFile(target: PathTarget, folder: String?, cwd: String? = folder): FileLink? {
+    val absolute = if (target.path.startsWith("/")) {
+        normalizePath(target.path)
+    } else {
+        val base = folder?.trim()?.takeIf { it.startsWith("/") } ?: return null
+        normalizePath("$base/${target.path}")
     }
-    if (folder == null) return null
-    val relative = normalizePath(target.path)
-    if (relative.isEmpty()) return null
-    return FileLink(folder, relative, relative, target.line)
+    if (absolute == "/") return null
+    val session = cwd?.trim()?.takeIf { it.startsWith("/") }?.let(::normalizePath)
+    // Strictly under the folder, by whole segments: the folder itself is not a file in it.
+    val prefix = if (session == "/") "/" else "$session/"
+    if (session != null && absolute.startsWith(prefix) && absolute.length > prefix.length) {
+        val inside = absolute.removePrefix(prefix)
+        return FileLink(session, inside, inside, target.line, inside = true)
+    }
+    val parent = absolute.substringBeforeLast('/').ifEmpty { "/" }
+    return FileLink(parent, absolute, absolute, target.line, inside = false)
 }
 
 private val MARKDOWN = setOf("md", "markdown", "mdx")
