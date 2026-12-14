@@ -119,6 +119,22 @@ class ReadInDepthFlowTest {
     }
 
     @Test
+    fun aLinkInsideAFileIsJudgedAgainstTheSessionsFolderNotTheFiles() {
+        server.serveFile("docs/plan.md", "# The plan\n\nSee [the parser](../src/Parser.kt) first.\n")
+        server.serveFile("src/Parser.kt", "fun parse() = Unit\n")
+        openChatFromHome()
+        server.say("Read [the plan](docs/plan.md).")
+        openLink("the plan")
+        waitForText("plan.md")
+        // From docs/, ../src/Parser.kt climbs out of the file's folder but stays in the session's: it opens.
+        openLink("the parser")
+        waitForText("fun parse() = Unit", substring = true)
+        rule.waitForIdle()
+        assertTrue("no question for a file of the session's folder", !shown("Open this file from", substring = true))
+        assertEquals(2, reads().size)
+    }
+
+    @Test
     fun aRefusedReadSaysTheMachinesSentenceAndOffersThePath() {
         server.refuseFiles = "File is outside the requested directory."
         openChatFromHome()
