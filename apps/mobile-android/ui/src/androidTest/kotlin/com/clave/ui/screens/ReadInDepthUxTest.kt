@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -215,6 +216,24 @@ class ReadInDepthUxTest {
         rule.onNodeWithText(SUBAGENT_EMPTY).assertIsDisplayed()
         rule.onNodeWithContentDescription("Back").performClick()
         rule.runOnIdle { assertEquals(1, backsHere) }
+    }
+
+    @Test
+    fun aMarkdownFileFetchesNoRemoteImageAndOffersItsAddressAsALink() {
+        val opened = mutableListOf<String>()
+        val file = ReadSamples.file(
+            ReadSamples.text("# The plan\n\n![The plan's diagram](https://example.com/plan.png)\n\nInline ![a badge](https://example.com/badge.svg) too.", markdown = true),
+            name = "plan.md",
+            path = "docs/plan.md",
+        )
+        rule.setContent { ClaveTheme(ThemeName.Dark) { FileScreen(file, onBack = {}, onCopyPath = {}, onLink = { opened += it }) } }
+        // No image is drawn, nor its loading place: nothing is fetched until the person asks.
+        rule.onAllNodesWithContentDescription("The plan's diagram").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("a badge").assertCountEquals(0)
+        rule.onNodeWithText("The plan's diagram", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("https://example.com/plan.png", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("https://example.com/plan.png", substring = true).performClick()
+        rule.runOnIdle { assertEquals(listOf("https://example.com/plan.png"), opened) }
     }
 
     @Test

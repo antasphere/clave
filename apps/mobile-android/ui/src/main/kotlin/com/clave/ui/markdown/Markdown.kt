@@ -19,6 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,12 +91,25 @@ fun Markdown(
     onLink: ((String) -> Unit)? = null,
     /** The words a search marks, counted across the whole text. */
     marks: SearchMarks? = null,
+    /**
+     * Whether an image by URL is fetched and drawn. False draws each image as its alt and its
+     * address, a link that goes through [onLink] like any other: a file read from the machine
+     * fetches nothing from elsewhere until the person asks (PRDCT-6332).
+     */
+    remoteImages: Boolean = true,
 ) {
     val blocks = remember(text) { parseMarkdown(text) }
     SelectionContainer(modifier) {
-        Blocks(blocks, Clave.colors.theme.textPrimary, onLink, marks = marks)
+        CompositionLocalProvider(LocalImagesAsLinks provides if (remoteImages) null else ImagesAsLinks(onLink)) {
+            Blocks(blocks, Clave.colors.theme.textPrimary, onLink, marks = marks)
+        }
     }
 }
+
+/** Images drawn as links rather than fetched, the links going through [onLink]; null fetches them. */
+private class ImagesAsLinks(val onLink: ((String) -> Unit)?)
+
+private val LocalImagesAsLinks = staticCompositionLocalOf<ImagesAsLinks?> { null }
 
 /**
  * One block of an answer, drawn alone. The transcript gives each block of an answer its own
@@ -487,6 +503,11 @@ private fun TableView(table: MdBlock.Table, onLink: ((String) -> Unit)?, marks: 
  */
 @Composable
 private fun MarkdownImage(url: String, alt: String) {
+    val asLink = LocalImagesAsLinks.current
+    if (asLink != null) {
+        ImageAsLink(url, alt, asLink.onLink)
+        return
+    }
     SubcomposeAsyncImage(
         model = url,
         contentDescription = alt.ifEmpty { null },
@@ -528,6 +549,29 @@ private fun ImagePlaceholder(alt: String) {
                 style = ClaveTypography.type(Metrics.textXs).copy(color = t.textTertiary, textAlign = TextAlign.Center),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * An image that is not fetched: the photo glyph, its alt in the secondary ink, and its address
+ * in the link's accent on the line under it. A tap on the address goes where a link goes.
+ */
+@Composable
+private fun ImageAsLink(url: String, alt: String, onLink: ((String) -> Unit)?) {
+    val t = Clave.colors.theme
+    Row(horizontalArrangement = Arrangement.spacedBy(Metrics.space(2)), verticalAlignment = Alignment.Top) {
+        Icon(ClaveIcon.Photo, contentDescription = null, tint = t.textTertiary, size = Metrics.chatGlyph)
+        Column(verticalArrangement = Arrangement.spacedBy(Metrics.space(0.5f))) {
+            BasicText(
+                text = alt.ifEmpty { "Image" },
+                style = ClaveTypography.type(Metrics.textXs).copy(color = t.textSecondary),
+            )
+            BasicText(
+                text = url,
+                modifier = if (onLink != null) Modifier.clickable(role = Role.Button, onClickLabel = "Open") { onLink(url) } else Modifier,
+                style = ClaveTypography.type(Metrics.textXs).copy(color = t.accent, textDecoration = TextDecoration.Underline),
             )
         }
     }

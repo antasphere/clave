@@ -107,6 +107,13 @@ class ReadInDepthEvidenceTest {
         shot("read-$t-file-markdown")
         rule.onNodeWithText("Source").performClick()
         shot("read-$t-file-markdown-source")
+        file = ReadSamples.file(
+            ReadSamples.text("# The plan\n\n![The plan's diagram](https://example.com/plan.png)\n\nWhat is left after the parser fix.", markdown = true),
+            name = "plan.md",
+            path = "docs/plan.md",
+        )
+        rule.onNodeWithText("Rendered").performClick()
+        shot("read-$t-file-markdown-image")
         file = ReadSamples.file(ReadSamples.text(ReadSamples.kotlinFile, cut = true, lines = 60))
         shot("read-$t-file-cut")
         file = ReadSamples.file(FileContent.Binary, name = "logo.png", path = "assets/logo.png")

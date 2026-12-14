@@ -131,7 +131,8 @@ fun FileScreen(
                     }
                     if (content.markdown && !source) {
                         Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Metrics.gutter).testTag(FILE_TEXT)) {
-                            Markdown(content.excerpt.text, onLink = onLink)
+                            // A file is the machine's: its images are named, never fetched, until the person taps one.
+                            Markdown(content.excerpt.text, onLink = onLink, remoteImages = false)
                         }
                     } else {
                         SourceText(content.excerpt.text, state.line)
