@@ -431,7 +431,7 @@ export interface ClaveFileGroupData {
   /** The group's pages (PRDCT-6246): its own and its add-ons' (`source`), each with its server `key`. */
   pages?: ClaveFilePageData[]
   /** The add-ons the server applied to the group (PRDCT-6246). */
-  addons?: Array<{ id: string; slug: string; recordPath: string }>
+  addons?: Array<{ id: string; slug: string; recordPath: string; workspace?: string }>
 }
 
 /** A page of a group (PRDCT-6246); mirrors `ClavePage` of the contract. */
@@ -447,6 +447,8 @@ export interface ClaveFilePageData {
   key?: string
   /** `addon:<id>` for an add-on's page; never written. */
   source?: string
+  /** An add-on's page declared for its workspace's toolbar (PRDCT-6340); never written. */
+  placement?: 'toolbar'
 }
 
 /** A routine as the file carries it (ADR 0004), its paths absolute once read. */

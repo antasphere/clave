@@ -52,8 +52,15 @@ import { GitDiffPreview } from '../git/GitDiffPreview'
 import { GitJourneyPanel } from '../git/GitJourneyPanel'
 import { Bars3BottomLeftIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
 import { cn } from '@clave/ui/components'
-import { usePinnedStore, initClaveFileWatchers, livePagesOf } from '../../store/pinned-store'
-import { listenToPages } from '../../store/page-store'
+import {
+  usePinnedStore,
+  initClaveFileWatchers,
+  livePagesOf,
+  toGroupPages
+} from '../../store/pinned-store'
+import { listenToPages, toolbarOwner } from '../../store/page-store'
+import { toolbarPagesOf, toolbarPinShown } from '../../lib/page-placement'
+import { darken } from '../../lib/darken'
 import { PageButtons } from '../session/PageButtons'
 import {
   allWorkspaces,
@@ -1289,26 +1296,23 @@ function DissolveConfirmDialog(): React.JSX.Element {
 function ToolbarQuickActions(): React.JSX.Element | null {
   const pinnedGroups = usePinnedStore((s) => s.pinnedGroups)
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId)
+  // The key of the workspace on screen (PRDCT-6340): an add-on naming it puts
+  // its toolbar pages here, and a discovered project's toolbar group too.
+  const workspaceKey = useWorkspaceStore((s) => findWorkspace(s, s.activeWorkspaceId)?.key)
   const [openId, setOpenId] = useState<string | null>(null)
 
   // Toolbar buttons of the ACTIVE workspace only — hidden workspaces' dev
   // servers keep running (their sessions live in the registry), the buttons
   // just come back when switching back.
-  const toolbarPins = pinnedGroups.filter(
-    (pg) => pg.toolbar && inActiveWorkspace(pg, activeWorkspaceId)
-  )
-  if (toolbarPins.length === 0) return null
-
-  // Darken color for better toolbar contrast
-  const darken = (hex: string | undefined): string | undefined => {
-    if (!hex) return undefined
-    // Mix with black at 30% to darken
-    const r = parseInt(hex.slice(1, 3), 16)
-    const g = parseInt(hex.slice(3, 5), 16)
-    const b = parseInt(hex.slice(5, 7), 16)
-    const f = 0.7
-    return `rgb(${Math.round(r * f)}, ${Math.round(g * f)}, ${Math.round(b * f)})`
-  }
+  const workspacePins = pinnedGroups.filter((pg) => inActiveWorkspace(pg, activeWorkspaceId))
+  // A discovered project's toolbar group shows on the toolbar of the
+  // workspace that IS that project, not of every workspace holding it.
+  const toolbarPins = workspacePins.filter((pg) => pg.toolbar && toolbarPinShown(pg, workspaceKey))
+  // The add-ons' toolbar pages of this workspace, once each (PRDCT-6340).
+  const toolbarPages = toGroupPages(toolbarPagesOf(workspacePins, workspaceKey), activeWorkspaceId)
+  if (toolbarPins.length === 0 && toolbarPages.length === 0) return null
+  // Every page drawn on the toolbar is shown under the toolbar's owner.
+  const owner = toolbarOwner(activeWorkspaceId)
 
   return (
     <>
@@ -1389,11 +1393,21 @@ function ToolbarQuickActions(): React.JSX.Element | null {
               </ToolbarTerminalPopover>
             )
           })}
-          {/* The group's pages (PRDCT-6246): shown over the pane like a
-              sidebar group's, under the pin's live group when it runs. */}
-          <PageButtons groupId={pg.activeGroupId ?? `pin:${pg.id}`} pages={livePagesOf(pg)} />
+          {/* The group's pages (PRDCT-6246), shown under the toolbar's owner
+              like every page drawn here (PRDCT-6340). */}
+          <PageButtons
+            groupId={owner}
+            pages={livePagesOf(pg).filter((p) => !toolbarPages.some((t) => t.key === p.key))}
+            variant="toolbar"
+          />
         </div>
       ))}
+      {toolbarPages.length > 0 && (
+        <div className="flex items-center gap-0.5 flex-shrink-0" data-toolbar-pages>
+          {toolbarPins.length > 0 && <div className="w-px h-3.5 bg-border-subtle mx-0.5" />}
+          <PageButtons groupId={owner} pages={toolbarPages} variant="toolbar" />
+        </div>
+      )}
       <div className="w-px h-3.5 bg-border-subtle mx-0.5 flex-shrink-0" />
     </>
   )

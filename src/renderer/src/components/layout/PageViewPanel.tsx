@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowPathIcon } from '@heroicons/react/24/outline'
+import { ArrowPathIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { IconButton } from '@clave/ui/components'
 import { startHoldLoop } from '../../lib/artefact-hold'
 import { pageId, usePageStore } from '../../store/page-store'
 import type { GroupPage } from '../../store/session-types'
@@ -17,13 +18,25 @@ const LOG_TAIL = 40
  * server that read the group's `.clave` builds it (its first open builds it,
  * a change of what it watches builds it again) and serves its folder through
  * the artefacts' preview, which reloads the frame when the folder changes.
- * The header names the page and keeps the way back to the sessions; its
- * reload builds the page again. While a build runs the last render stays (or
- * "Building…" with the log's last lines when there is none yet); a failed
- * build shows its log and a retry. A page has no versions: the view carries
- * no version chip, and the frame hides Slideless's own bar (`PageFrame`).
+ * Its bar is the artefact panel's (PRDCT-6340): the page's icon and title,
+ * the build's state as the meta text, then « Build again » and « Hide page »,
+ * the close last. While a build runs the last render stays (or "Building…"
+ * with the log's last lines when there is none yet); a failed build shows its
+ * log and a retry. A page has no versions: the view carries no version chip,
+ * and the frame hides Slideless's own bar (`PageFrame`).
+ *
+ * The panel stays mounted while the page is kept and not on screen
+ * (`active` false, TerminalGrid): its hold goes on, and nothing about being
+ * hidden changes the frame's `key`, so the way back reloads nothing.
  */
-export function PageViewPanel({ page }: { page: GroupPage }): React.JSX.Element {
+export function PageViewPanel({
+  page,
+  active = true
+}: {
+  page: GroupPage
+  /** Whether the page is on screen; a kept page hidden is mounted all the same. */
+  active?: boolean
+}): React.JSX.Element {
   const id = pageId(page.serverId, page.key)
   const state = usePageStore((s) => s.states[id])
   const hide = usePageStore((s) => s.hide)
@@ -32,7 +45,8 @@ export function PageViewPanel({ page }: { page: GroupPage }): React.JSX.Element 
   const [reloads, setReloads] = useState(0)
   const wake = useRef<(() => void) | null>(null)
 
-  // Keyed by its page in the pane: a page of its own starts from nothing.
+  // Keyed by its page in the pane: a page of its own starts from nothing. The
+  // hold runs whether the page is on screen or not: that is what keeps it.
   useEffect(() => {
     // The artefacts' hold loop: one hold call at a time, renewed at a third
     // of its time, released when the page leaves the pane.
@@ -73,43 +87,45 @@ export function PageViewPanel({ page }: { page: GroupPage }): React.JSX.Element 
   const tail = (state?.log ?? []).slice(-LOG_TAIL)
 
   return (
-    <div className="h-full flex flex-col floating-card overflow-hidden" data-testid="page-view">
-      <div className="flex items-center gap-2 px-4 py-2 border-b border-border-subtle flex-shrink-0 bg-surface-0">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          <span className="flex-shrink-0 flex items-center w-4 h-4" style={{ color }}>
-            <Icon className="w-4 h-4" />
-          </span>
-          <span
-            className="text-sm font-medium text-text-primary truncate"
-            data-testid="page-view-title"
-          >
+    <div
+      className="h-full flex flex-col floating-card overflow-hidden"
+      data-testid="page-view"
+      data-active={active ? 'true' : 'false'}
+    >
+      {/* The artefact panel's bar (ArtefactPanel): lead on the left, the
+          actions on the right, the close last. */}
+      <header className="pane-header">
+        <div className="pane-header-lead" title={page.title}>
+          <Icon className="w-4 h-4 flex-shrink-0" style={{ color }} />
+          <span className="pane-header-title" data-testid="page-view-title">
             {page.title}
           </span>
-          {building && (
-            <span className="text-[11px] text-text-tertiary flex-shrink-0">Building…</span>
-          )}
-          {failed && url && (
-            <span className="text-[11px] text-red-400 flex-shrink-0">Last build failed</span>
-          )}
+          {building && <span className="pane-header-meta">Building…</span>}
+          {failed && url && <span className="pane-header-meta">Last build failed</span>}
         </div>
-        <div className="segmented flex-shrink-0">
-          <button className="segmented-item" data-active={true}>
-            Page
-          </button>
-          <button className="segmented-item" onClick={hide} data-testid="page-view-back">
-            Sessions
-          </button>
+        <div className="pane-header-actions">
+          <IconButton
+            className="panel-icon-btn"
+            tooltip="Build again"
+            aria-label="Build again"
+            onClick={rebuild}
+            data-testid="page-view-rebuild"
+          >
+            <ArrowPathIcon className="w-4 h-4" />
+          </IconButton>
+          <IconButton
+            className="panel-icon-btn"
+            tooltip="Hide page"
+            aria-label="Hide page"
+            onClick={hide}
+            data-testid="page-view-back"
+          >
+            <XMarkIcon className="w-4 h-4" />
+          </IconButton>
         </div>
-        <button
-          onClick={rebuild}
-          className="btn-icon flex-shrink-0"
-          title="Build again"
-          data-testid="page-view-rebuild"
-        >
-          <ArrowPathIcon className="w-4 h-4" />
-        </button>
-      </div>
-      <div className="flex-1 min-h-0 relative">
+      </header>
+      {/* The artefact's body: the frame fills it, the build's log scrolls in it. */}
+      <div className="linked-document-content relative">
         {refused ? (
           <div className="px-4 py-8 text-center text-sm text-text-tertiary">
             This page cannot be shown

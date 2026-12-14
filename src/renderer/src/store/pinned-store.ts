@@ -31,6 +31,7 @@ import type {
 } from './session-types'
 import { resolveGroupDefaults, resolveGroupLaunchCwd } from './group-defaults'
 import { resolveDeclaredGroupView } from '../../../shared/group-view'
+import { rowPagesOf } from '../lib/page-placement'
 import { useSessionStore } from './session-store'
 import { getActiveWorkspaceId, getWorkspaceById, workspaceServer } from './workspace-store'
 import type { ClaveFileWriteData } from '../../../preload/index.d'
@@ -444,11 +445,23 @@ export function ownPages(pages: PinnedGroupPage[] | undefined): PinnedGroupPage[
     }))
 }
 
-/** A live group's page buttons from its pin: every page the server named,
- *  served by the server the pin's workspace lives on. */
-export function livePagesOf(pg: Pick<PinnedGroup, 'pages' | 'workspaceId'>): GroupPage[] {
-  const serverId = workspaceServer(pg.workspaceId) ?? LOCAL_SERVER_ID
-  return (pg.pages ?? []).flatMap((page) =>
+/** A live group's page buttons from its pin: the pages its row draws
+ *  (`rowPagesOf`, PRDCT-6340: never one on the toolbar of the pin's
+ *  workspace), served by the server the pin's workspace lives on. */
+export function livePagesOf(
+  pg: Pick<PinnedGroup, 'pages' | 'workspaceId' | 'addons'>
+): GroupPage[] {
+  return toGroupPages(rowPagesOf(pg, getWorkspaceById(pg.workspaceId)?.key), pg.workspaceId)
+}
+
+/** A pin's pages as buttons, served by the server of the workspace `workspaceId`
+ *  (a page the server has not keyed yet has no button). */
+export function toGroupPages(
+  pages: ReadonlyArray<PinnedGroupPage>,
+  workspaceId: string | null | undefined
+): GroupPage[] {
+  const serverId = workspaceServer(workspaceId) ?? LOCAL_SERVER_ID
+  return pages.flatMap((page) =>
     page.key
       ? [
           {
@@ -458,6 +471,7 @@ export function livePagesOf(pg: Pick<PinnedGroup, 'pages' | 'workspaceId'>): Gro
             ...(page.icon ? { icon: page.icon } : {}),
             ...(page.color ? { color: page.color } : {}),
             ...(page.source ? { source: page.source } : {}),
+            ...(page.placement ? { placement: page.placement } : {}),
             serverId
           }
         ]

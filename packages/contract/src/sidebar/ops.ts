@@ -78,6 +78,7 @@ export interface NormalizedPage {
   color?: string
   serverId: string
   source?: string
+  placement?: 'toolbar'
 }
 
 const normalizePages = (x: unknown): NormalizedPage[] =>
@@ -95,6 +96,7 @@ const normalizePages = (x: unknown): NormalizedPage[] =>
       const value = raw[field]
       if (typeof value === 'string') page[field] = value
     }
+    if (raw.placement === 'toolbar') page.placement = 'toolbar'
     return [page]
   })
 

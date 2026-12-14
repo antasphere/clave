@@ -361,29 +361,37 @@ export async function resolveRoutines(
     const resolved = addonRoutineAsFileRoutine(routine, tokens, base)
     const key = addonRoutineKey(stored.id, slug, resolved.name)
     if (addonKeys.has(key)) return
-    addonKeys.add(key)
     // A routine placed on a workspace takes that workspace's context (its
     // account, the workspace its tab opens in), never that of whichever
     // workspace read the record first; when no workspace here holds the key
-    // it does not run here, and the reader's stays only to list it.
+    // it does not run here.
     const placement = placementOf(resolved)
     const holder =
       placement.kind === 'workspace' ? workspaces.find((w) => w.key === placement.key) : undefined
-    declarations.push(
-      declare(resolved, {
-        ...context,
-        ...(holder ? { workspace: holder } : {}),
-        template,
-        ...(identity ? { identity } : {}),
-        workspaceKeys,
-        addon: {
-          key,
-          source: `addon:${stored.id}`,
-          paused: routine.paused,
-          defaultTemplate: options.defaultTemplate ?? ''
-        }
-      })
-    )
+    const declaration = declare(resolved, {
+      ...context,
+      ...(holder ? { workspace: holder } : {}),
+      template,
+      ...(identity ? { identity } : {}),
+      workspaceKeys,
+      addon: {
+        key,
+        source: `addon:${stored.id}`,
+        paused: routine.paused,
+        defaultTemplate: options.defaultTemplate ?? ''
+      }
+    })
+    // An add-on's routine is listed only by the server that runs it
+    // (PRDCT-6340): a server holding the add-on reads every project it has,
+    // and listed each one's routine « placed elsewhere » beside the server
+    // that runs it. A window connected to that server sees it in that
+    // server's section. Its key stays free, so a later reading that runs it
+    // here still declares it. A `.clave` file's routine placed
+    // elsewhere is untouched: a person wrote it in that file. Without an
+    // identity nothing is decided here, as before.
+    if (identity && declaration.runsHere === false) return
+    addonKeys.add(key)
+    declarations.push(declaration)
   }
   for (const workspace of workspaces) {
     let entries: Array<{ path: string; rootDir: string }>
