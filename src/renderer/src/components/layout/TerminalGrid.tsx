@@ -12,8 +12,7 @@ import {
   isFileTabId,
   inActiveWorkspace
 } from '../../store/session-store'
-import { useWorkspaceStore, workspaceServer } from '../../store/workspace-store'
-import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
+import { useWorkspaceStore } from '../../store/workspace-store'
 import { RegisteredSessionView } from '../../views/registry'
 import { useViewPaneIds } from '../../views/pane-kind'
 import { RemoteTerminalPanel } from '../terminal/RemoteTerminalPanel'
@@ -23,7 +22,7 @@ import { DiffViewer } from '../files/DiffViewer'
 import { NewSessionButton } from '../session/NewSessionButton'
 import { PaneEmpty } from './PaneEmpty'
 import { GroupViewPanel } from './GroupViewPanel'
-import { PageViewPanel } from './PageViewPanel'
+import { KeptPagesLayer } from './KeptPagesLayer'
 import { isToolbarOwner, pageId, toolbarOwner, usePageStore } from '../../store/page-store'
 import { usePinnedStore } from '../../store/pinned-store'
 import { SessionViewPanel } from './SessionViewPanel'
@@ -176,18 +175,6 @@ export function TerminalGrid(): React.JSX.Element {
         groups.some((g) => g.id === shownPage.groupId && inActiveWorkspace(g, activeWorkspaceId))))
       ? shownPage
       : null
-  // A kept page lives while some pin still carries a page with its key for
-  // its server (its add-on removed, its file or its server's workspace gone
-  // drops it). A change of workspace drops none: page-store.ts says why.
-  useEffect(() => {
-    const carried = new Set(
-      pinnedGroups.flatMap((pg) => {
-        const serverId = workspaceServer(pg.workspaceId) ?? LOCAL_SERVER_ID
-        return (pg.pages ?? []).flatMap((p) => (p.key ? [pageId(serverId, p.key)] : []))
-      })
-    )
-    usePageStore.getState().prune(({ page }) => carried.has(pageId(page.serverId, page.key)))
-  }, [pinnedGroups])
   const shownPageId = pageGroup ? pageId(pageGroup.page.serverId, pageGroup.page.key) : null
   const viewGroup =
     (!pageGroup &&
@@ -300,25 +287,8 @@ export function TerminalGrid(): React.JSX.Element {
   )
 
   // The pages (PRDCT-6246) in the group-view layer, every one kept mounted
-  // (PRDCT-6340, page-store `kept`): the one on screen shows, the others hide
-  // as the views do, so leaving a page and coming back loads nothing again.
-  // Drawn in the order first shown, never reordered: a moved iframe reloads.
-  const pagesLayer = keptPages.kept.map((id) => {
-    const kept = keptPages.pages[id]
-    if (!kept) return null
-    const showing = id === shownPageId
-    return (
-      <div
-        key={id}
-        className="absolute inset-0"
-        style={showing ? undefined : { visibility: 'hidden', pointerEvents: 'none' }}
-        aria-hidden={showing ? undefined : true}
-        data-kept-page={kept.page.key}
-      >
-        <PageViewPanel page={kept.page} active={showing} />
-      </div>
-    )
-  })
+  // (PRDCT-6340): KeptPagesLayer draws them and drops those no pin carries.
+  const pagesLayer = <KeptPagesLayer kept={keptPages} shownId={shownPageId} pins={pinnedGroups} />
 
   // No tab and no file: the pane's empty state. The pages stay mounted in it,
   // in the same place of the tree as below (the third child), so a toolbar

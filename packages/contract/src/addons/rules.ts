@@ -313,11 +313,16 @@ function checkPage(
 }
 
 /** Why an add-on's `workspace` cannot name the matched project's workspace,
- *  or null: `{{slug}}` its one token, and, with the slug put in, a workspace
- *  key (the rule a `workspace:<key>` placement reads). */
+ *  or null: `{{slug}}` its one token, which it must hold (a constant would
+ *  name one workspace for every project the add-on matches, and put every
+ *  project's pages on that one toolbar), and, with the slug put in, a
+ *  workspace key (the rule a `workspace:<key>` placement reads). */
 export function addonWorkspaceProblem(value: string): string | null {
-  for (const name of tokensIn(value))
+  const tokens = tokensIn(value)
+  for (const name of tokens)
     if (name !== 'slug') return `{{${name}}} is not a token here ({{slug}})`
+  if (tokens.length === 0)
+    return 'must hold {{slug}}, such as "tasks.{{slug}}": one workspace per project'
   const sample = substituteTokens(value, { slug: 'a' })
   if (workspacePlacementKey(`${WORKSPACE_PLACEMENT_PREFIX}${sample}`) !== sample)
     return 'must be a workspace key, such as "tasks.{{slug}}"'

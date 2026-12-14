@@ -1168,6 +1168,63 @@ it('moves the saved pin and its tab when Re-sync meets a group that moved and ke
   expect(pinOf().sessions).toMatchObject([{ name: 'Clave', cwd: '/repo/moved' }])
 })
 
+it("draws a toolbar page on no row of the project's own workspace, and on the row everywhere else (PRDCT-6340)", () => {
+  workspace.useWorkspaceStore.setState({
+    activeWorkspaceId: 'ws-project',
+    workspaces: [
+      {
+        id: 'ws-project',
+        name: 'Acme',
+        rootDir: '/work/acme',
+        profileFile: null,
+        createdAt: 1,
+        key: 'tasks.acme'
+      },
+      {
+        id: 'ws-other-key',
+        name: 'Beta',
+        rootDir: '/work/beta',
+        profileFile: null,
+        createdAt: 1,
+        key: 'tasks.beta'
+      },
+      { id: 'ws-many', name: 'Many', rootDir: '/work', profileFile: null, createdAt: 1 }
+    ],
+    serverWorkspaces: {}
+  })
+  const pin = (workspaceId: string): PinnedGroup => ({
+    id: `pin-${workspaceId}`,
+    name: 'Acme',
+    cwd: '/work/acme',
+    color: null,
+    sessions: [],
+    terminals: [],
+    pages: [
+      {
+        id: 'board',
+        title: 'Board',
+        folder: '/out/board',
+        key: 'tasks/acme/board',
+        source: 'addon:tasks',
+        placement: 'toolbar'
+      },
+      { id: 'notes', title: 'Notes', folder: '/out/notes', key: 'tasks/acme/notes' }
+    ],
+    addons: [{ id: 'tasks', slug: 'acme', recordPath: '/work/acme', workspace: 'tasks.acme' }],
+    createdAt: 0,
+    activeGroupId: null,
+    visible: true,
+    workspaceId
+  })
+  const rowKeys = (workspaceId: string): string[] =>
+    pinned.livePagesOf(pin(workspaceId)).map((p) => p.key)
+  // The project's own workspace: the Board is on its toolbar, so not on the row.
+  expect(rowKeys('ws-project')).toEqual(['tasks/acme/notes'])
+  // Another key, or none (many projects in one workspace): both on the row.
+  expect(rowKeys('ws-other-key')).toEqual(['tasks/acme/board', 'tasks/acme/notes'])
+  expect(rowKeys('ws-many')).toEqual(['tasks/acme/board', 'tasks/acme/notes'])
+})
+
 it("writes a group's own pages back to its file, never an add-on's nor the server's key (PRDCT-6246)", async () => {
   useLocalWorkspace()
   const pg: PinnedGroup = {

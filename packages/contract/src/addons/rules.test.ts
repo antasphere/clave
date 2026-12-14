@@ -405,9 +405,7 @@ describe("where an add-on's pages go (PRDCT-6340)", () => {
     expect(parsed.file.workspace).toBe('tasks.{{slug}}')
     expect(parsed.file.pages[0]!.placement).toBe('toolbar')
     expect(Schema.decodeUnknownSync(AddonFile)(parsed.file)).toEqual(parsed.file)
-    // A key without a token is a key too; `group` is the row, said aloud.
-    const plain = parse(toolbarFile({ workspace: 'tasks' }))
-    expect(plain.ok && plain.file.workspace).toBe('tasks')
+    // `group` is the row, said aloud.
     const group = parse({ ...EXAMPLE, pages: [{ ...EXAMPLE.pages[0], placement: 'group' }] })
     expect(group.ok && group.file.pages[0]!.placement).toBe('group')
   })
@@ -417,6 +415,10 @@ describe("where an add-on's pages go (PRDCT-6340)", () => {
       'workspace: must be a workspace key, such as "tasks.{{slug}}"'
     )
     expect(refusedAt(toolbarFile({ workspace: '-{{slug}}' }))).toBe('workspace')
+    // A constant would name one workspace for every project: fifty pairs on one toolbar.
+    expect(reasonOf(toolbarFile({ workspace: 'tasks' }))).toBe(
+      'workspace: must hold {{slug}}, such as "tasks.{{slug}}": one workspace per project'
+    )
     expect(refusedAt(toolbarFile({ workspace: 'workspace:tasks.{{slug}}' }))).toBe('workspace')
     expect(refusedAt(toolbarFile({ workspace: '' }))).toBe('workspace')
     expect(refusedAt(toolbarFile({ workspace: 3 }))).toBe('workspace')
