@@ -267,7 +267,12 @@ class SessionLifecycleFlowTest {
 
     @Test
     fun twoTapsOnOneActAreOneCallOnTheMachine() {
-        val vm = ClaveViewModel(app)
+        // A view model of the test's own, cleared at the end: one left alive would go on reading the
+        // machines on every owner change of the later tests in this process.
+        val models = androidx.lifecycle.ViewModelStore()
+        val vm = rule.runOnUiThread<ClaveViewModel> {
+            androidx.lifecycle.ViewModelProvider(models, ClaveViewModel.factory(app))[ClaveViewModel::class.java]
+        }
         val hold = java.util.concurrent.CountDownLatch(1)
         server.holdLifecycle = hold
         waitForText("Echo chat")
@@ -283,9 +288,13 @@ class SessionLifecycleFlowTest {
         } finally {
             hold.countDown()
         }
-        rule.waitUntil("the close settled", SHELL_WAIT_MS) { vm.sessionOps.value.isEmpty() }
-        assertEquals("one stop for two taps", 1, calls("POST /sessions/stop").size)
-        assertTrue("no restart beside it", calls("POST /sessions/restart").isEmpty())
+        try {
+            rule.waitUntil("the close settled", SHELL_WAIT_MS) { vm.sessionOps.value.isEmpty() }
+            assertEquals("one stop for two taps", 1, calls("POST /sessions/stop").size)
+            assertTrue("no restart beside it", calls("POST /sessions/restart").isEmpty())
+        } finally {
+            rule.runOnUiThread { models.clear() }
+        }
     }
 
     @Test
