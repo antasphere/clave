@@ -176,6 +176,19 @@ class SessionLifecycleFlowTest {
     }
 
     @Test
+    fun aRestartMadeOnTheMacSubscribesTheOpenChatAgainAndSendsNothing() {
+        openChatFromHome()
+        val before = server.subscribes.get()
+        // The Mac moved the tab to another account: a restart this phone did not ask for.
+        server.publish("""{"_tag":"session.restarted","id":"${FakeMachineServer.SESSION_ID}","requestId":"desktop-1","resumed":true,"account":{"claudeProfileId":"acct-play","claudeProfileLabel":"Play"}}""")
+        rule.waitUntil("the chat subscribed again", SHELL_WAIT_MS) { server.subscribes.get() > before }
+        waitForText("Hello back.")
+        rule.waitForIdle()
+        assertTrue("the phone restarted nothing itself", calls("POST /sessions/restart").isEmpty())
+        assertTrue("nor wrote anything", calls("POST /sessions/write").isEmpty())
+    }
+
+    @Test
     fun aWaitingMessageTakenBackIsOneWithdrawAndComesBackAheadOfTheFieldAndIntoTheDraft() {
         openChatFromHome()
         rule.onNodeWithContentDescription("Message").performTextInput("typed since")
