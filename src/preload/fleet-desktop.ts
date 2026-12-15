@@ -1946,6 +1946,12 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         : ((await (await backing(serverId)).api.addons.pageState(key)) as Awaited<
             ReturnType<PagesAPI['state']>
           >),
+    variants: async (serverId, key) =>
+      serverId === LOCAL_SERVER_ID
+        ? local.pages.variants(serverId, key)
+        : ((await (await backing(serverId)).api.addons.pageVariants(key)) as Awaited<
+            ReturnType<PagesAPI['variants']>
+          >),
     onChanged: (cb) =>
       both(
         local.pages.onChanged(cb),

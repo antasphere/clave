@@ -5,7 +5,13 @@
  * `AddonRefused` (with the field), a page the server will not serve as
  * `PageRefused`, a server without pages as `CapabilityUnavailable`.
  */
-import type { AddonAdded, AddonSummary, PageHold, PageState } from '@clave/contract/addons/model'
+import type {
+  AddonAdded,
+  AddonSummary,
+  PageHold,
+  PageState,
+  PageVariants
+} from '@clave/contract/addons/model'
 import type { Call } from './call'
 
 export interface AddonsClient {
@@ -16,6 +22,8 @@ export interface AddonsClient {
   readonly releasePage: (key: string, holdId: string) => Promise<void>
   readonly rebuildPage: (key: string) => Promise<PageState>
   readonly pageState: (key: string) => Promise<PageState>
+  /** The variants a page offers (PRDCT-6489), its list run now. */
+  readonly pageVariants: (key: string) => Promise<PageVariants>
 }
 
 export const addonsClient = (call: Call): AddonsClient => ({
@@ -27,5 +35,6 @@ export const addonsClient = (call: Call): AddonsClient => ({
   releasePage: (key, holdId) =>
     call((c) => c.addons.releasePage({ payload: { key, holdId } })).then(() => undefined),
   rebuildPage: (key) => call((c) => c.addons.rebuildPage({ payload: { key } })),
-  pageState: (key) => call((c) => c.addons.pageState({ payload: { key } }))
+  pageState: (key) => call((c) => c.addons.pageState({ payload: { key } })),
+  pageVariants: (key) => call((c) => c.addons.pageVariants({ payload: { key } }))
 })
