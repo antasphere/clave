@@ -10,6 +10,9 @@
  * - `substituteTokens`, `tokensIn`: the `{{name}}` tokens of an add-on.
  * - `pageProblem`: a page's own checks, shared by the add-on file and by a
  *   `.clave` group's `pages`.
+ * - `variantKey`, `splitVariantKey`, `parsePageVariants`: a page's variants
+ *   (PRDCT-6489), each a page of its own whose key is the page's, a `~` and
+ *   the variant's id; the list a page's `variants` command prints, read.
  */
 import type { AddonFile, AddonPage } from './model'
 import { RUNS_EVERYWHERE, WORKSPACE_PLACEMENT_PREFIX, workspacePlacementKey } from '../server-name'
@@ -56,6 +59,69 @@ export const PAGE_ID_PATTERN = ADDON_ID_PATTERN
 /** What a `match` must read for a project to match: a slug. */
 export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
 export const ADDON_SCHEMA = 'clave-addon/1.0'
+
+/** A variant's id, as a page's `variants` command prints it (PRDCT-6489). */
+export const VARIANT_ID_PATTERN = /^[a-z0-9][a-z0-9.-]{0,62}$/
+/** What stands between a page's key and its variant's id in a variant's key. */
+export const VARIANT_SEPARATOR = '~'
+
+/** The key of a page's variant: the page's key, `~`, the variant's id. */
+export function variantKey(pageKey: string, id: string): string {
+  return `${pageKey}${VARIANT_SEPARATOR}${id}`
+}
+
+/** A key read as a page's and a variant's, split at the first `~`; a key
+ *  with none is the page itself (`variant: null`). */
+export function splitVariantKey(key: string): { page: string; variant: string | null } {
+  const at = key.indexOf(VARIANT_SEPARATOR)
+  return at < 0
+    ? { page: key, variant: null }
+    : { page: key.slice(0, at), variant: key.slice(at + VARIANT_SEPARATOR.length) }
+}
+
+/** How many variants a list keeps, and how long a label stays. */
+const VARIANTS_KEPT = 200
+const VARIANT_LABEL_LENGTH = 120
+
+export type PageVariantsParse =
+  | {
+      readonly ok: true
+      readonly variants: { id: string; label: string }[]
+      readonly current: string | null
+    }
+  | { readonly ok: false; readonly reason: string }
+
+/** What a page's `variants` command printed, read: `{ "variants": [{ "id",
+ *  "label" }], "current"? }`. An entry with a bad id or a blank label is
+ *  dropped, and so is an id seen before; the label is trimmed and cut at
+ *  120 characters, the list at 200 entries, in the order given. `current`
+ *  is kept when it names a kept entry, else null. */
+export function parsePageVariants(stdout: string): PageVariantsParse {
+  const refused = {
+    ok: false as const,
+    reason: 'The list is not JSON of the shape { "variants": [{ "id", "label" }] }.'
+  }
+  let raw: unknown
+  try {
+    raw = JSON.parse(stdout.trim())
+  } catch {
+    return refused
+  }
+  if (!isObject(raw) || !Array.isArray(raw.variants)) return refused
+  const variants: { id: string; label: string }[] = []
+  const seen = new Set<string>()
+  for (const entry of raw.variants) {
+    if (variants.length >= VARIANTS_KEPT) break
+    if (!isObject(entry)) continue
+    const { id, label } = entry
+    if (typeof id !== 'string' || !VARIANT_ID_PATTERN.test(id) || seen.has(id)) continue
+    if (typeof label !== 'string' || !label.trim()) continue
+    seen.add(id)
+    variants.push({ id, label: label.trim().slice(0, VARIANT_LABEL_LENGTH) })
+  }
+  const current = typeof raw.current === 'string' && seen.has(raw.current) ? raw.current : null
+  return { ok: true, variants, current }
+}
 
 /** The tokens an add-on applied to a project substitutes. `page_dir` is a
  *  page's `build` only; a `for: "machine"` routine takes none. */
@@ -242,8 +308,9 @@ export const isPageIcon = (value: string): boolean =>
 export function pageProblem(raw: unknown): { field: string; reason: string } | null {
   try {
     // A `.clave` group's own page has no `placement` (the group's `toolbar`
-    // flag is its placement): one written there is not read, never refused.
-    checkPage(raw, '', { placement: false })
+    // flag is its placement) and no `variants`: one written there is not
+    // read, never refused.
+    checkPage(raw, '', { placement: false, variants: false })
     return null
   } catch (error) {
     if (error instanceof Refusal) return { field: error.field, reason: error.reason }
@@ -254,7 +321,7 @@ export function pageProblem(raw: unknown): { field: string; reason: string } | n
 function checkPage(
   raw: unknown,
   at: string,
-  options: { placement: boolean; workspace?: boolean }
+  options: { placement: boolean; variants: boolean; workspace?: boolean }
 ): AddonPage {
   if (!isObject(raw)) throw new Refusal(at || 'page', 'must be an object')
   const field = (name: string): string => (at ? `${at}.${name}` : name)
@@ -273,12 +340,13 @@ function checkPage(
     )
   const build = text(raw.build, field('build'), { optional: true })
   const folder = text(raw.folder, field('folder'), { optional: true })
-  const quoted = build !== undefined ? quotedToken(build) : null
-  if (quoted !== null)
-    throw new Refusal(
-      field('build'),
-      `{{${quoted}}} is inside quotes, or beside an escaped quote: Clave puts every value in as one quoted word itself, so write the token bare`
+  const quotedRefusal = (name: string, token: string): Refusal =>
+    new Refusal(
+      field(name),
+      `{{${token}}} is inside quotes, or beside an escaped quote: Clave puts every value in as one quoted word itself, so write the token bare`
     )
+  const quoted = build !== undefined ? quotedToken(build) : null
+  if (quoted !== null) throw quotedRefusal('build', quoted)
   if ((build === undefined) === (folder === undefined))
     throw new Refusal(
       at || 'page',
@@ -300,6 +368,17 @@ function checkPage(
       )
     placement = raw.placement
   }
+  // A page's variants (PRDCT-6489): a command that prints the list, built
+  // each by the page's own `build`. An add-on's page alone; on a `.clave`
+  // group's own page it is not read, never refused.
+  let variants: string | undefined
+  if (options.variants && raw.variants !== undefined) {
+    variants = text(raw.variants, field('variants'))!
+    if (build === undefined)
+      throw new Refusal(field('variants'), "needs build: a variant is built by the page's own command")
+    const quotedInList = quotedToken(variants)
+    if (quotedInList !== null) throw quotedRefusal('variants', quotedInList)
+  }
   return {
     id,
     title,
@@ -308,7 +387,8 @@ function checkPage(
     ...(build !== undefined && { build }),
     ...(folder !== undefined && { folder }),
     ...(watch !== undefined && { watch }),
-    ...(placement !== undefined && { placement })
+    ...(placement !== undefined && { placement }),
+    ...(variants !== undefined && { variants })
   }
 }
 
@@ -516,7 +596,11 @@ export function parseAddon(content: string): AddonParse {
       return value
     }
     const pages = list('pages').map((p, i) =>
-      checkPage(p, `pages[${i}]`, { placement: true, workspace: workspace !== undefined })
+      checkPage(p, `pages[${i}]`, {
+        placement: true,
+        variants: true,
+        workspace: workspace !== undefined
+      })
     )
     const pageIds = new Set<string>()
     pages.forEach((p, i) => {
@@ -534,14 +618,23 @@ export function parseAddon(content: string): AddonParse {
 
     // The tokens: the project's in the prompt, the pages and the project
     // routines, `page_dir` in a build alone, none in a machine routine (a
-    // routine's own params stay its `{{param}}`).
+    // routine's own params stay its `{{param}}`). A page's `variants` takes
+    // the project's and never `page_dir`: a list is printed, not built.
     const project = new Set<string>(PROJECT_TOKENS)
     if (prompt) eachString(prompt, 'prompt', (s, at) => checkTokens(s, project, at))
     pages.forEach((p, i) => {
-      const { build, ...rest } = p
+      const { build, variants, ...rest } = p
       eachString(rest, `pages[${i}]`, (s, at) => checkTokens(s, project, at))
       if (build !== undefined)
         checkTokens(build, new Set([...project, PAGE_DIR_TOKEN]), `pages[${i}].build`)
+      if (variants !== undefined) {
+        if (tokensIn(variants).includes(PAGE_DIR_TOKEN))
+          throw new Refusal(
+            `pages[${i}].variants`,
+            `{{${PAGE_DIR_TOKEN}}}: a list is printed, it has no folder`
+          )
+        checkTokens(variants, project, `pages[${i}].variants`)
+      }
     })
     routines.forEach((r, i) => {
       const own = Object.keys(r.params ?? {})

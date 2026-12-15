@@ -123,7 +123,11 @@ export const ClavePage = Schema.Struct({
    *  (PRDCT-6340): it shows on the toolbar of the workspace the add-on names
    *  (`AppliedAddon.workspace`). Never written to a file: a `.clave` group's
    *  own page has none (the group's `toolbar` flag is its placement). */
-  placement: Schema.optional(Schema.Literal('toolbar'))
+  placement: Schema.optional(Schema.Literal('toolbar')),
+  /** Set by the read for an add-on's page that offers variants (PRDCT-6489):
+   *  the window draws an arrow beside its button. The command itself stays
+   *  on the server: it is never sent to a window, never written to a file. */
+  variants: Schema.optional(Schema.Boolean)
 })
 export type ClavePage = typeof ClavePage.Type
 

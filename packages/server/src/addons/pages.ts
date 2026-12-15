@@ -9,9 +9,15 @@
  * a short hash of the .clave path and the group>/<page id>`. Each definition is also written beside its folder
  * (`<key>.json`), so a server that restarts serves a page a window still
  * holds before any file is read again; the build's log is `<key>.log`.
+ *
+ * A page with `variants` (PRDCT-6489) is registered with the function that
+ * makes a variant's definition: a variant is a page of its own whose key is
+ * the page's, `~` and the variant's id (`<key>~<id>`, its own folder), made
+ * the first time it is asked for and made again whenever its page changes.
  * Imports nothing of Effect.
  */
 import * as path from 'node:path'
+import { VARIANT_ID_PATTERN, splitVariantKey } from '@clave/contract/addons/rules'
 import type { AddonStorage } from './store'
 
 export const PAGES_DIR = 'pages'
@@ -31,14 +37,27 @@ export interface PageDefinition {
   readonly dir: string
   /** Files or folders whose change rebuilds the page (a `folder` page watches `dir` too). */
   readonly watch: ReadonlyArray<string>
+  /** The command that prints the page's variants (PRDCT-6489), its tokens
+   *  put in as shell words; never on a variant's own definition. */
+  readonly variants?: string
+  /** Why the list is never run, as `refused` is for `build`. */
+  readonly variantsRefused?: string
+  /** On a variant's own definition: its id (`PAGE_VARIANT` of its build). */
+  readonly variant?: string
 }
 
-const KEY = /^[a-z0-9-]{1,63}\/[a-z0-9-]{1,63}\/[a-z][a-z0-9-]{0,62}$/
+/** What makes the definition of a page's variant from its id. */
+export type VariantMaker = (id: string) => PageDefinition
+
+const KEY =
+  /^[a-z0-9-]{1,63}\/[a-z0-9-]{1,63}\/[a-z][a-z0-9-]{0,62}(~[a-z0-9][a-z0-9.-]{0,62})?$/
 
 export const isPageKey = (value: string): boolean => KEY.test(value)
 
 export class PageRegistry {
   private readonly known = new Map<string, PageDefinition>()
+  /** By page key: what makes a variant of a page that offers some, this run. */
+  private readonly makers = new Map<string, VariantMaker>()
   private readonly listeners = new Set<(definition: PageDefinition) => void>()
 
   constructor(
@@ -57,12 +76,38 @@ export class PageRegistry {
     return `${this.dirOf(key)}.log`
   }
 
-  /** Remember a page a read resolved; written beside its folder when it changed. */
-  register(definition: PageDefinition): void {
+  /** Remember a page a read resolved; written beside its folder when it
+   *  changed. A page that offers variants comes with `variantOf`; when it
+   *  changed, each of its variants known this run is made again from it, and
+   *  forgotten when the page no longer offers any. */
+  register(definition: PageDefinition, variantOf?: VariantMaker): void {
     if (!isPageKey(definition.key)) return
+    const isPage = splitVariantKey(definition.key).variant === null
+    if (isPage) {
+      if (variantOf) this.makers.set(definition.key, variantOf)
+      else this.makers.delete(definition.key)
+    }
     const before = this.known.get(definition.key)
     this.known.set(definition.key, definition)
     if (before && JSON.stringify(before) === JSON.stringify(definition)) return
+    this.recordChange(definition)
+    if (isPage) this.remakeVariants(definition.key)
+  }
+
+  /** The variants of a page known this run, made again from its function,
+   *  or forgotten when it has none. */
+  private remakeVariants(pageKey: string): void {
+    const maker = this.makers.get(pageKey)
+    for (const key of [...this.known.keys()]) {
+      const { page, variant } = splitVariantKey(key)
+      if (page !== pageKey || variant === null) continue
+      if (maker) this.register(maker(variant))
+      else this.known.delete(key)
+    }
+  }
+
+  /** Tell the listeners, and write the definition beside its folder. */
+  private recordChange(definition: PageDefinition): void {
     for (const listener of [...this.listeners]) {
       try {
         listener(definition)
@@ -90,11 +135,26 @@ export class PageRegistry {
     return [...this.known.values()]
   }
 
-  /** The page a key names, from this run's reads or the last one's. */
+  /** The page a key names, from this run's reads or the last one's. A
+   *  variant's key whose page this run knows with its function is the
+   *  variant made from it; a page this run knows without one has none. */
   get(key: string): PageDefinition | undefined {
     if (!isPageKey(key)) return undefined
+    const { page, variant } = splitVariantKey(key)
+    if (variant !== null && !VARIANT_ID_PATTERN.test(variant)) return undefined
     const known = this.known.get(key)
     if (known) return known
+    if (variant !== null) {
+      const maker = this.makers.get(page)
+      if (maker) {
+        const made = maker(variant)
+        if (made.key !== key) return undefined
+        this.register(made)
+        return this.known.get(key)
+      }
+      // The page this run read offers no variants any more.
+      if (this.known.has(page)) return undefined
+    }
     const text = this.storage.read(`${PAGES_DIR}/${key}.json`)
     if (!text) return undefined
     try {

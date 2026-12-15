@@ -7,13 +7,16 @@ import {
   PAGE_ICONS,
   pageProblem,
   parseAddon,
+  parsePageVariants,
   readTopLevelScalar,
   runsOnProblem,
   shellQuote,
   substituteShellTokens,
   unquotableCharacter,
   substituteTokens,
-  tokensIn
+  splitVariantKey,
+  tokensIn,
+  variantKey
 } from './rules'
 import { AddonFile, PageChanged } from './model'
 import { workspacePlacementKey } from '../server-name'
@@ -490,5 +493,104 @@ describe("where an add-on's pages go (PRDCT-6340)", () => {
     const own = { ...EXAMPLE.pages[0], placement: 'toolbar' }
     expect(pageProblem(own)).toBeNull()
     expect(pageProblem({ ...EXAMPLE.pages[0], placement: 'anywhere' })).toBeNull()
+  })
+})
+
+describe("a page's variants (PRDCT-6489)", () => {
+  const LIST = 'tasks cycles {{slug}} --record {{record_path}}'
+  const reasonOf = (value: unknown): string => {
+    const parsed = parse(value)
+    if (parsed.ok) throw new Error('expected a refusal')
+    return `${parsed.field}: ${parsed.reason}`
+  }
+
+  it('takes variants on an add-on page with build, and keeps it on the page', () => {
+    const parsed = parse(withPage({ variants: LIST }))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.file.pages[0]!.variants).toBe(LIST)
+    expect(Schema.decodeUnknownSync(AddonFile)(parsed.file)).toEqual(parsed.file)
+  })
+
+  it('refuses variants on a folder page', () => {
+    expect(reasonOf(withPage({ build: undefined, folder: 'out', variants: LIST }))).toBe(
+      "pages[0].variants: needs build: a variant is built by the page's own command"
+    )
+  })
+
+  it('refuses a token the list quotes itself, with the sentence build gets', () => {
+    expect(reasonOf(withPage({ variants: 'tasks cycles "{{slug}}"' }))).toBe(
+      'pages[0].variants: {{slug}} is inside quotes, or beside an escaped quote: Clave puts every value in as one quoted word itself, so write the token bare'
+    )
+  })
+
+  it('refuses {{page_dir}} and an unknown token in the list', () => {
+    expect(reasonOf(withPage({ variants: 'tasks cycles --out {{page_dir}}' }))).toBe(
+      'pages[0].variants: {{page_dir}}: a list is printed, it has no folder'
+    )
+    expect(refusedAt(withPage({ variants: 'tasks cycles {{nope}}' }))).toBe('pages[0].variants')
+    expect(refusedAt(withPage({ variants: '  ' }))).toBe('pages[0].variants')
+  })
+
+  it("is neither read nor refused on a .clave group's own page", () => {
+    expect(pageProblem({ ...EXAMPLE.pages[0], variants: LIST })).toBeNull()
+    expect(pageProblem({ ...EXAMPLE.pages[0], variants: 'x {{page_dir}}' })).toBeNull()
+    expect(
+      pageProblem({ id: 'p', title: 'P', icon: 'eye', color: 'blue', folder: 'out', variants: 3 })
+    ).toBeNull()
+  })
+
+  it('reads the list a command printed', () => {
+    const ok = (stdout: string): Extract<ReturnType<typeof parsePageVariants>, { ok: true }> => {
+      const parsed = parsePageVariants(stdout)
+      if (!parsed.ok) throw new Error(parsed.reason)
+      return parsed
+    }
+    expect(
+      ok(
+        '\n{ "variants": [{ "id": "02", "label": " Cycle 02 · at the gate " }, { "id": "01", "label": "Cycle 01 · closed" }], "current": "02" }\n'
+      )
+    ).toEqual({
+      ok: true,
+      variants: [
+        { id: '02', label: 'Cycle 02 · at the gate' },
+        { id: '01', label: 'Cycle 01 · closed' }
+      ],
+      current: '02'
+    })
+    const shape = 'The list is not JSON of the shape { "variants": [{ "id", "label" }] }.'
+    expect(parsePageVariants('cycle 02')).toEqual({ ok: false, reason: shape })
+    expect(parsePageVariants('[]')).toEqual({ ok: false, reason: shape })
+    expect(parsePageVariants('{ "variants": {} }')).toEqual({ ok: false, reason: shape })
+    const list = (variants: unknown[], current?: unknown): string =>
+      JSON.stringify({ variants, ...(current !== undefined && { current }) })
+    expect(
+      ok(list([{ id: 'A', label: 'a' }, { id: 'b c', label: 'b' }, 'x', { id: 'ok', label: 'k' }]))
+        .variants
+    ).toEqual([{ id: 'ok', label: 'k' }])
+    expect(ok(list([{ id: 'a', label: '  ' }, { id: 'b', label: 3 }])).variants).toEqual([])
+    expect(
+      ok(list([{ id: 'a', label: 'first' }, { id: 'a', label: 'second' }])).variants
+    ).toEqual([{ id: 'a', label: 'first' }])
+    const many = Array.from({ length: 250 }, (_, i) => ({ id: `v${i}`, label: `V ${i}` }))
+    const kept = ok(list(many)).variants
+    expect(kept).toHaveLength(200)
+    expect(kept[199]!.id).toBe('v199')
+    expect(ok(list([{ id: 'a', label: 'x'.repeat(300) }])).variants[0]!.label).toHaveLength(120)
+    expect(ok(list([{ id: 'a', label: 'A' }], 'a')).current).toBe('a')
+    expect(ok(list([{ id: 'a', label: 'A' }], 'z')).current).toBeNull()
+    expect(ok(list([{ id: 'a', label: 'A' }], 1)).current).toBeNull()
+    expect(ok(list([{ id: 'a', label: 'A' }])).current).toBeNull()
+  })
+
+  it("makes a variant's key and splits it back", () => {
+    const key = variantKey('acme/tasks-os/sync', '02')
+    expect(key).toBe('acme/tasks-os/sync~02')
+    expect(splitVariantKey(key)).toEqual({ page: 'acme/tasks-os/sync', variant: '02' })
+    expect(splitVariantKey('acme/tasks-os/sync')).toEqual({
+      page: 'acme/tasks-os/sync',
+      variant: null
+    })
+    expect(splitVariantKey('a/b/c~x~y')).toEqual({ page: 'a/b/c', variant: 'x~y' })
   })
 })

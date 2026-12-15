@@ -8,7 +8,12 @@
  */
 import { Context, Layer } from 'effect'
 import { CapabilityUnavailable } from '@clave/contract/errors'
-import type { PageChanged, PageHold, PageState } from '@clave/contract/addons/model'
+import type {
+  PageChanged,
+  PageHold,
+  PageState,
+  PageVariants
+} from '@clave/contract/addons/model'
 
 /** The implementation's "no" with the sentence for the person, recognised by
  *  its name as well as its class (the implementation may define its own copy). */
@@ -27,6 +32,9 @@ export interface PagesService {
   /** Build the page again now. */
   readonly rebuild: (key: string) => Promise<PageState>
   readonly state: (key: string) => Promise<PageState>
+  /** The variants a page offers (PRDCT-6489), its list command run now;
+   *  nothing is built. */
+  readonly variants: (key: string) => Promise<PageVariants>
   readonly subscribe: (listener: (event: PageChanged) => void) => () => void
 }
 
@@ -45,6 +53,7 @@ export class PagesPort extends Context.Tag('@clave/server/Pages')<PagesPort, Pag
     release: refuse,
     rebuild: refuse,
     state: refuse,
+    variants: refuse,
     subscribe: () => () => {}
   }
 }

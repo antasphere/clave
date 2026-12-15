@@ -679,3 +679,117 @@ describe('a page build on Windows (verifier round 2, finding 3)', () => {
     }
   })
 })
+
+describe('a page’s variants (PRDCT-6489)', () => {
+  const LIST = 'tasks cycles {{slug}} --record {{record_path}}'
+  const withVariants = (build = 'tasks page build {{slug}} --out {{page_dir}}'): string =>
+    addon({
+      pages: [
+        { id: 'sync', title: 'Sync', icon: 'bolt', color: 'purple', build, variants: LIST }
+      ]
+    })
+  const keyOfSync = (): string => `tasks/${recordPagePart('acme', join(root, 'acme'))}/sync`
+
+  it('reads back variants: true, and the definition holds the list with each value one quoted word', async () => {
+    files.addAddon(withVariants(), 'x')
+    const group = single(await files.read(repo('acme', 'project: acme\n')))
+    expect(group.pages?.[0]).toMatchObject({ id: 'sync', variants: true })
+    expect(group.pages?.[0]?.variants).toBe(true)
+    expect(files.pages.get(keyOfSync())).toMatchObject({
+      variants: `tasks cycles 'acme' --record '${join(root, 'acme')}'`
+    })
+    expect(files.pages.get(keyOfSync())?.variantsRefused).toBeUndefined()
+  })
+
+  it('carries none on a .clave group’s own page that writes one', async () => {
+    const group = single(
+      await files.read(
+        repo('own', null, {
+          pages: [
+            { id: 'gen', title: 'Gen', icon: 'bolt', color: 'red', build: 'make {{page_dir}}', variants: 'ls' }
+          ]
+        })
+      )
+    )
+    expect(group.pages?.map((p) => p.id)).toEqual(['gen'])
+    expect(group.pages?.[0]).not.toHaveProperty('variants')
+    expect(files.pages.get(group.pages![0]!.key!)).not.toHaveProperty('variants')
+  })
+
+  it('makes a variant: its own key and folder, the same build into that folder, no variants', async () => {
+    files.addAddon(withVariants(), 'x')
+    await files.read(repo('acme', 'project: acme\n'))
+    const page = keyOfSync()
+    const variant = files.pages.get(`${page}~02`)
+    const ownDir = files.pages.dirOf(`${page}~02`)
+    expect(ownDir).toBe(join(dataDir, 'pages', ...page.split('/').slice(0, -1), 'sync~02'))
+    expect(variant).toEqual({
+      key: `${page}~02`,
+      title: 'Sync',
+      build: `tasks page build 'acme' --out '${ownDir}'`,
+      cwd: join(root, 'acme'),
+      dir: ownDir,
+      watch: [],
+      variant: '02'
+    })
+    // Into its own folder, never the page's.
+    expect(variant?.build).not.toContain(`'${files.pages.dirOf(page)}'`)
+    expect(variant).not.toHaveProperty('variants')
+    expect(variant).not.toHaveProperty('variantsRefused')
+  })
+
+  it('makes a known variant again when its page changes, and forgets it when the page stops offering any', async () => {
+    files.addAddon(withVariants(), 'x')
+    const file = repo('acme', 'project: acme\n')
+    await files.read(file)
+    const page = keyOfSync()
+    expect(files.pages.get(`${page}~02`)?.build).toContain('tasks page build')
+    const moved: string[] = []
+    files.pages.onChange((definition) => moved.push(definition.key))
+    files.addAddon(withVariants('tasks page render {{slug}} --out {{page_dir}}'), 'x')
+    await files.read(file)
+    expect(moved).toEqual([page, `${page}~02`])
+    expect(files.pages.get(`${page}~02`)?.build).toBe(
+      `tasks page render 'acme' --out '${files.pages.dirOf(`${page}~02`)}'`
+    )
+    // The page loses its variants: the variant is forgotten, never read back from its file.
+    files.addAddon(
+      addon({
+        pages: [
+          {
+            id: 'sync',
+            title: 'Sync',
+            icon: 'bolt',
+            color: 'purple',
+            build: 'tasks page render {{slug}} --out {{page_dir}}'
+          }
+        ]
+      }),
+      'x'
+    )
+    await files.read(file)
+    expect(files.pages.get(page)).toBeDefined()
+    expect(files.pages.get(`${page}~02`)).toBeUndefined()
+  })
+
+  it('has no variant of an unknown page, of a page with no variants, or with a bad id', async () => {
+    files.addAddon(addon(), 'x')
+    await files.read(repo('acme', 'project: acme\n'))
+    const board = `tasks/${recordPagePart('acme', join(root, 'acme'))}/board`
+    expect(files.pages.get(board)).toBeDefined()
+    expect(files.pages.get(`${board}~02`)).toBeUndefined()
+    expect(files.pages.get('tasks/nowhere-00000000/sync~02')).toBeUndefined()
+    files.addAddon(withVariants(), 'x')
+    await files.read(repo('acme', 'project: acme\n'))
+    expect(files.pages.get(`${keyOfSync()}~Bad`)).toBeUndefined()
+    expect(files.pages.get(`${keyOfSync()}~`)).toBeUndefined()
+  })
+
+  it('takes a variant in a key, and refuses an empty, an upper-case or a second one', () => {
+    expect(isPageKey('a/b/c~02')).toBe(true)
+    expect(isPageKey('a/b/c~cycle-01.2')).toBe(true)
+    expect(isPageKey('a/b/c~')).toBe(false)
+    expect(isPageKey('a/b/c~A')).toBe(false)
+    expect(isPageKey('a/b/c~x~y')).toBe(false)
+  })
+})

@@ -16,6 +16,11 @@
  * line), and the root session's `launchPrompt` (the add-ons' `before`, the
  * session's prompt, their `after`, joined by blank lines). Every page is
  * registered with its key. Nothing is ever written into a project folder.
+ *
+ * An add-on's page with `variants` (PRDCT-6489) is registered with the
+ * function that makes a variant: the page's definition under the variant's
+ * key and folder, built by the page's same command into that folder. The read
+ * carries `variants: true` on the page, never the command.
  */
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
@@ -32,7 +37,8 @@ import {
   SLUG_PATTERN,
   readTopLevelScalar,
   substituteShellTokens,
-  substituteTokens
+  substituteTokens,
+  variantKey
 } from '@clave/contract/addons/rules'
 import type { PageDefinition, PageRegistry } from './pages'
 
@@ -216,14 +222,50 @@ function applyToGroup(
       const built =
         page.build !== undefined ? buildOf(page.build, own, context.platform) : undefined
       const build = built?.build
-      registry.register({
+      // The list command takes the project's tokens, no `{{page_dir}}`: a
+      // list is printed, it has no folder.
+      const list =
+        page.variants !== undefined
+          ? substituteShellTokens(page.variants, tokens, context.platform)
+          : undefined
+      const definition: PageDefinition = {
         key,
         title: substituteTokens(page.title, tokens),
         ...built,
         cwd: repoRoot,
         dir: folder ?? pageDir,
-        watch
-      })
+        watch,
+        ...(list !== undefined &&
+          (list.ok
+            ? { variants: list.command }
+            : { variants: page.variants, variantsRefused: list.reason }))
+      }
+      // A variant: the page under its own key and folder, built by the same
+      // command into that folder; a variant has no variants.
+      const variantOf =
+        list !== undefined && page.build !== undefined
+          ? (id: string): PageDefinition => {
+              const {
+                variants: _variants,
+                variantsRefused: _variantsRefused,
+                refused: _refused,
+                ...base
+              } = definition
+              void _variants
+              void _variantsRefused
+              void _refused
+              const ownKey = variantKey(key, id)
+              const ownDir = registry.dirOf(ownKey)
+              return {
+                ...base,
+                key: ownKey,
+                dir: ownDir,
+                ...buildOf(page.build!, { ...tokens, [PAGE_DIR_TOKEN]: ownDir }, context.platform),
+                variant: id
+              }
+            }
+          : undefined
+      registry.register(definition, variantOf)
       pages.push({
         id: page.id,
         title: substituteTokens(page.title, tokens),
@@ -235,7 +277,9 @@ function applyToGroup(
         key,
         source: `addon:${addon.id}`,
         // Carried as declared: the window decides where it shows (PRDCT-6340).
-        ...(page.placement === 'toolbar' && { placement: 'toolbar' as const })
+        ...(page.placement === 'toolbar' && { placement: 'toolbar' as const }),
+        // The window draws the arrow; the command stays here (PRDCT-6489).
+        ...(page.variants !== undefined && { variants: true })
       })
       taken.set(page.id, `add-on ${addon.id}`)
     }
