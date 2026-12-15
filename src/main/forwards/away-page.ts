@@ -23,14 +23,26 @@ const LINES: Record<AwayReason, string> = {
 const escape = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&#39;')
 
-export const awayPage = (reason: AwayReason): string => {
-  const refresh = reason === 'refused' ? '' : '<meta http-equiv="refresh" content="3">'
+export const awayPage = (reason: AwayReason): string =>
+  page(TITLES[reason], LINES[reason], reason !== 'refused')
+
+/** A server's page asked for a loopback port no page of that server names
+ *  (PRDCT-4500). No reload: only the agent can make it a page. */
+export const notAPageTitle = (label: string): string =>
+  `This address is not a page of ${label}.`
+export const notAPageLine = (label: string): string =>
+  `Only an address a tab or a group of ${label} has as its page shows here. Ask the agent to attach it, or to name the port in its page's ports.`
+export const notAPage = (label: string): string =>
+  page(notAPageTitle(label), notAPageLine(label), false)
+
+const page = (title: string, line: string, reload: boolean): string => {
+  const refresh = reload ? '<meta http-equiv="refresh" content="3">' : ''
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 ${refresh}
-<title>${escape(TITLES[reason])}</title>
+<title>${escape(title)}</title>
 <style>
   :root { color-scheme: light dark; background: Canvas; color: CanvasText; }
   html, body { height: 100%; margin: 0; }
@@ -44,8 +56,8 @@ ${refresh}
 </style>
 </head>
 <body>
-<h1>${escape(TITLES[reason])}</h1>
-<p>${escape(LINES[reason])}</p>
+<h1>${escape(title)}</h1>
+<p>${escape(line)}</p>
 </body>
 </html>
 `
