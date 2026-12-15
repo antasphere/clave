@@ -18,6 +18,80 @@ export const FORWARD_SELF_ORIGIN = 'self'
 export const FORWARD_REFUSED_HEADER = 'x-clave-forward'
 export const FORWARD_REFUSED = 'refused'
 
+// ── PRDCT-4500: a web page on a server's own loopback ──
+// A lease registered for a web page (a tab's page, a group's view) is relayed
+// in PAGE mode: the app behind it must see the request its own browser would
+// send, so nothing is rewritten. What cannot ride under its own name between
+// the two hops (the hop's `Host` is the server's, its `Authorization` the
+// server's bearer, and no cookie of a page may reach the server's own API)
+// rides under the names below, written by the Mac's hop and by nothing else.
+
+/** The page's `Host`, as its browser sent it (`localhost:3000`). */
+export const FORWARD_HOST_HEADER = 'x-clave-forward-host'
+/** The page's own `Cookie` header. */
+export const FORWARD_COOKIE_HEADER = 'x-clave-forward-cookie'
+/** The page's own `Authorization` header, when it sent one. */
+export const FORWARD_AUTHORIZATION_HEADER = 'x-clave-forward-authorization'
+/** On the answer, the app's `Set-Cookie` lines: `encodeSetCookies`, since a
+ *  header bag that joins repeated names would merge them into one bad line. */
+export const FORWARD_SET_COOKIE_HEADER = 'x-clave-forward-set-cookie'
+
+/** The `Set-Cookie` lines of an answer as one header value: the JSON array,
+ *  percent-encoded so it is plain ASCII whatever a cookie holds. */
+export const encodeSetCookies = (lines: readonly string[]): string =>
+  encodeURIComponent(JSON.stringify(lines))
+
+/** The lines `encodeSetCookies` wrote; none when the value is not one of its own. */
+export const decodeSetCookies = (value: string): string[] => {
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(value))
+    return Array.isArray(parsed) ? parsed.filter((l): l is string => typeof l === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/
+const LOOPBACK_V6 = /^\[?(?:::1|::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4})\]?$/
+
+/**
+ * A host name that means "this machine", by ADDRESS and never by name shape:
+ * the canonical hostname a URL parser hands back (`0x7f000001` arrives as
+ * `127.0.0.1`), the whole 127/8 block, the IPv6 loopback with or without its
+ * brackets, `localhost` and its subdomains (RFC 6761), and `0.0.0.0`. A
+ * public name that merely starts with `127.` is NOT local. The one rule for
+ * the view's link policy (`src/shared/view-navigation.ts`) and for what a
+ * server forwards.
+ */
+export const isLoopbackHost = (hostname: string): boolean => {
+  const h = hostname.toLowerCase().replace(/\.$/, '')
+  return (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h === '0.0.0.0' ||
+    LOOPBACK_V4.test(h) ||
+    LOOPBACK_V6.test(h)
+  )
+}
+
+/**
+ * The loopback port an address names, when a server can forward it: a plain
+ * `http:` URL on a loopback host. `https:` on a loopback is not carried (the
+ * two hops relay HTTP, not a TLS tunnel), and any other host is never a
+ * server's own.
+ */
+export const loopbackPortOf = (value: string): number | undefined => {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== 'http:' || !isLoopbackHost(url.hostname)) return undefined
+  const port = url.port === '' ? 80 : Number(url.port)
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined
+}
+
 /** A lease: 32 lowercase hex characters. */
 export const isForwardLease = (value: string): boolean => /^[0-9a-f]{32}$/.test(value)
 
