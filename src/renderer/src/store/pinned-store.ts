@@ -472,6 +472,7 @@ export function toGroupPages(
             ...(page.color ? { color: page.color } : {}),
             ...(page.source ? { source: page.source } : {}),
             ...(page.placement ? { placement: page.placement } : {}),
+            ...(page.variants ? { variants: true } : {}),
             serverId
           }
         ]

@@ -449,6 +449,8 @@ export interface ClaveFilePageData {
   source?: string
   /** An add-on's page declared for its workspace's toolbar (PRDCT-6340); never written. */
   placement?: 'toolbar'
+  /** An add-on's page that offers variants (PRDCT-6489); never written. */
+  variants?: boolean
 }
 
 /** A routine as the file carries it (ADR 0004), its paths absolute once read. */
