@@ -8,12 +8,7 @@
  */
 import { Context, Layer } from 'effect'
 import { CapabilityUnavailable } from '@clave/contract/errors'
-import type {
-  PageChanged,
-  PageHold,
-  PageState,
-  PageVariants
-} from '@clave/contract/addons/model'
+import type { PageChanged, PageHold, PageState, PageVariants } from '@clave/contract/addons/model'
 
 /** The implementation's "no" with the sentence for the person, recognised by
  *  its name as well as its class (the implementation may define its own copy). */

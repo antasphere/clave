@@ -49,8 +49,7 @@ export interface PageDefinition {
 /** What makes the definition of a page's variant from its id. */
 export type VariantMaker = (id: string) => PageDefinition
 
-const KEY =
-  /^[a-z0-9-]{1,63}\/[a-z0-9-]{1,63}\/[a-z][a-z0-9-]{0,62}(~[a-z0-9][a-z0-9.-]{0,62})?$/
+const KEY = /^[a-z0-9-]{1,63}\/[a-z0-9-]{1,63}\/[a-z][a-z0-9-]{0,62}(~[a-z0-9][a-z0-9.-]{0,62})?$/
 
 export const isPageKey = (value: string): boolean => KEY.test(value)
 

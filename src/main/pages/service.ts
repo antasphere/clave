@@ -56,12 +56,7 @@ import {
   type FSWatcher
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type {
-  PageChanged,
-  PageHold,
-  PageState,
-  PageVariants
-} from '@clave/contract/addons/model'
+import type { PageChanged, PageHold, PageState, PageVariants } from '@clave/contract/addons/model'
 import { parsePageVariants, splitVariantKey, variantKey } from '@clave/contract/addons/rules'
 import type { PageDefinition, PageRegistry, PagesService } from '@clave/server'
 import { PageRefusal } from '@clave/server'
@@ -390,11 +385,7 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
   /** A page's list of variants, its command run now: nothing built, nothing held. */
   const listVariants = (definition: PageDefinition, command: string): Promise<PageVariants> =>
     new Promise((resolve, reject) => {
-      const {
-        PAGE_DIR: _dir,
-        PAGE_VARIANT: _variant,
-        ...env
-      } = deps.env ?? process.env
+      const { PAGE_DIR: _dir, PAGE_VARIANT: _variant, ...env } = deps.env ?? process.env
       void _dir
       void _variant
       const refuse = (detail: string): void =>

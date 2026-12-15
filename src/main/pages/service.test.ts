@@ -653,13 +653,13 @@ describe('a page’s variants (PRDCT-6489)', () => {
     await vi.advanceTimersByTimeAsync(0)
     s.children[0]!.child.stderr!.emit('data', Buffer.from('warming up\nno record here\n\n'))
     s.children[0]!.close(2)
-    await expect(first).rejects.toThrow(
-      'The list of « Board » could not be read: no record here'
-    )
+    await expect(first).rejects.toThrow('The list of « Board » could not be read: no record here')
     const second = s.service.variants(s.key)
     await vi.advanceTimersByTimeAsync(0)
     s.children[1]!.close(3)
-    await expect(second).rejects.toThrow('The list of « Board » could not be read: it exited with 3')
+    await expect(second).rejects.toThrow(
+      'The list of « Board » could not be read: it exited with 3'
+    )
     await expect(second).rejects.toMatchObject({ name: 'PageRefusal' })
   })
 

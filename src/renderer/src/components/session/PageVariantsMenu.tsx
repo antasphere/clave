@@ -22,7 +22,7 @@ export type PageVariantsAsk =
  * opens and never before (PRDCT-6489): nothing is kept between two opens, and
  * an answer that comes after the menu closed (or opened again) is dropped.
  */
-export function usePageVariants(
+function usePageVariants(
   serverId: string,
   key: string
 ): { ask: PageVariantsAsk | null; open: boolean; setOpen: (open: boolean) => void } {

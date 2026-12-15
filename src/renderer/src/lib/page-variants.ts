@@ -3,11 +3,7 @@
  * own whose key is its page's key, `~` and the variant's id: shown, kept and
  * built like any page, under the page's button.
  */
-import {
-  VARIANT_ID_PATTERN,
-  splitVariantKey,
-  variantKey
-} from '@clave/contract/addons/rules'
+import { VARIANT_ID_PATTERN, splitVariantKey, variantKey } from '@clave/contract/addons/rules'
 import type { GroupPage } from '../store/session-types'
 import { pageId } from './page-dots'
 

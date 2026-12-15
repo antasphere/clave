@@ -375,7 +375,10 @@ function checkPage(
   if (options.variants && raw.variants !== undefined) {
     variants = text(raw.variants, field('variants'))!
     if (build === undefined)
-      throw new Refusal(field('variants'), "needs build: a variant is built by the page's own command")
+      throw new Refusal(
+        field('variants'),
+        "needs build: a variant is built by the page's own command"
+      )
     const quotedInList = quotedToken(variants)
     if (quotedInList !== null) throw quotedRefusal('variants', quotedInList)
   }

@@ -74,7 +74,6 @@ const props = (node: FakeNode): Record<string, unknown> =>
     unknown
   >
 
-
 describe('the menu of a page’s variants', () => {
   it('asks nothing before a click, shows Loading… then the rows, marks the current and the one on screen, and a row chosen shows it', async () => {
     await withFakeDom(async (document) => {
@@ -120,7 +119,9 @@ describe('the menu of a page’s variants', () => {
       expect(items().map((n) => n.attributes['aria-current'])).toEqual(['true', undefined])
       expect(items().map((n) => n.attributes['data-selected'])).toEqual([undefined, 'true'])
 
-      const row = items()[1]!.all().find((n) => 'data-row' in n.attributes)!
+      const row = items()[1]!
+        .all()
+        .find((n) => 'data-row' in n.attributes)!
       await act(async () => (props(row).onClick as () => void)())
       expect(chosen).toEqual([LIST.variants[1]])
       expect(items()).toEqual([])

@@ -684,9 +684,7 @@ describe('a page’s variants (PRDCT-6489)', () => {
   const LIST = 'tasks cycles {{slug}} --record {{record_path}}'
   const withVariants = (build = 'tasks page build {{slug}} --out {{page_dir}}'): string =>
     addon({
-      pages: [
-        { id: 'sync', title: 'Sync', icon: 'bolt', color: 'purple', build, variants: LIST }
-      ]
+      pages: [{ id: 'sync', title: 'Sync', icon: 'bolt', color: 'purple', build, variants: LIST }]
     })
   const keyOfSync = (): string => `tasks/${recordPagePart('acme', join(root, 'acme'))}/sync`
 
@@ -706,7 +704,14 @@ describe('a page’s variants (PRDCT-6489)', () => {
       await files.read(
         repo('own', null, {
           pages: [
-            { id: 'gen', title: 'Gen', icon: 'bolt', color: 'red', build: 'make {{page_dir}}', variants: 'ls' }
+            {
+              id: 'gen',
+              title: 'Gen',
+              icon: 'bolt',
+              color: 'red',
+              build: 'make {{page_dir}}',
+              variants: 'ls'
+            }
           ]
         })
       )

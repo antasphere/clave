@@ -568,9 +568,21 @@ describe("a page's variants (PRDCT-6489)", () => {
       ok(list([{ id: 'A', label: 'a' }, { id: 'b c', label: 'b' }, 'x', { id: 'ok', label: 'k' }]))
         .variants
     ).toEqual([{ id: 'ok', label: 'k' }])
-    expect(ok(list([{ id: 'a', label: '  ' }, { id: 'b', label: 3 }])).variants).toEqual([])
     expect(
-      ok(list([{ id: 'a', label: 'first' }, { id: 'a', label: 'second' }])).variants
+      ok(
+        list([
+          { id: 'a', label: '  ' },
+          { id: 'b', label: 3 }
+        ])
+      ).variants
+    ).toEqual([])
+    expect(
+      ok(
+        list([
+          { id: 'a', label: 'first' },
+          { id: 'a', label: 'second' }
+        ])
+      ).variants
     ).toEqual([{ id: 'a', label: 'first' }])
     const many = Array.from({ length: 250 }, (_, i) => ({ id: `v${i}`, label: `V ${i}` }))
     const kept = ok(list(many)).variants

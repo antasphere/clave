@@ -99,7 +99,9 @@ describe('the page buttons with variants', () => {
         usePageStore.setState({ unread: { [pageId('local', cycle01.key)]: true } })
       )
       expect(button('sync').attributes['data-unread']).toBeUndefined()
-      await act(async () => usePageStore.setState({ unread: { [pageId('local', sync.key)]: true } }))
+      await act(async () =>
+        usePageStore.setState({ unread: { [pageId('local', sync.key)]: true } })
+      )
       expect(button('sync').attributes['data-unread']).toBe('true')
       await act(async () => root.unmount())
     })
