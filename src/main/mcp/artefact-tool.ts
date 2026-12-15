@@ -25,17 +25,25 @@ const SEVERAL_SENTENCE =
 const PRESENT_SENTENCE =
   ' To "present it" or "open it in its own window": pass present: true (opening it again is fine for this): the deck also opens alone in a window of its own, a plain window on the display of Clave\'s window, never full screen by itself (the window\'s green button makes it full screen); Esc closes it. The answer says the presentation was requested: the Mac showing your session puts it up.'
 
+/** What the workspace's brand adds to both descriptions (PRDCT-6496): a page a person reads
+ *  takes the look their workspace chose, and the brand's own AGENT.md names the formats.
+ *  The brand and the formats are Slideless references; Clave holds neither, it points. */
+export const BRAND_SENTENCE =
+  " BEFORE you make a page a person will read, where the slideless CLI is installed: run `slideless brand pull` (no name: the workspace's default brand) and read its AGENT.md: the fonts, the colours, the voice, and which format to start from (`slideless template list`; `slideless template start <name> <dir>` copies one, and its AGENT.md says how to fill it). Take the page's look from the brand, never from your own taste. No CLI, or no brand in the workspace: make the page as you would."
+
 /** The standalone server's description: its sessions are shown on every Mac attached to it. */
 export const OPEN_ARTEFACT_DESCRIPTION_SERVER =
   'THE tool for "show me the page", "open the deck", "let me see the report", "open the preview": shows an HTML page, document or deck you made beside YOUR session, on every Mac attached to this server. Pass an absolute path of this server: a FOLDER holding a self-contained index.html (inline style and script, its assets beside it), or one .html file. It is shown through Slideless, which this server runs: the page reloads on every edit you make to its files and a version is saved when each of your turns ends, so open it ONCE and keep editing; never open it again to refresh.' +
   SEVERAL_SENTENCE +
-  PRESENT_SENTENCE
+  PRESENT_SENTENCE +
+  BRAND_SENTENCE
 
 /** The desktop's description: the same, on this Mac. */
 export const OPEN_ARTEFACT_DESCRIPTION_DESKTOP =
   'THE tool for "show me the page", "open the deck", "let me see the report", "open the preview": shows an HTML page, document or deck you made beside YOUR session. Pass an absolute path of this Mac: a FOLDER holding a self-contained index.html (inline style and script, its assets beside it), or one .html file. It is shown through Slideless, which this Mac runs: the page reloads on every edit you make to its files and a version is saved when each of your turns ends, so open it ONCE and keep editing; never open it again to refresh.' +
   SEVERAL_SENTENCE +
-  PRESENT_SENTENCE
+  PRESENT_SENTENCE +
+  BRAND_SENTENCE
 
 /** What the tool answers once the artefact is open, and, asked to present it, that the
  *  windows were asked: a window of a Mac that shows the session puts it up, none can say so here. */

@@ -95,6 +95,24 @@ describe('clave_open_artefact', () => {
     }
   })
 
+  it("sends a page's look to the workspace's brand, on both roads (PRDCT-6496)", () => {
+    // Clave holds no brand: it points at the workspace's default one in
+    // Slideless, whose AGENT.md names the formats. The condition stays in the
+    // sentence: a machine without the CLI, a workspace without a brand.
+    for (const description of [
+      OPEN_ARTEFACT_DESCRIPTION_DESKTOP,
+      OPEN_ARTEFACT_DESCRIPTION_SERVER
+    ]) {
+      expect(description).toContain('BEFORE you make a page a person will read')
+      expect(description).toContain('`slideless brand pull`')
+      expect(description).toContain('`slideless template list`')
+      expect(description).toContain('never from your own taste')
+      expect(description).toContain(
+        'No CLI, or no brand in the workspace: make the page as you would.'
+      )
+    }
+  })
+
   it('passes present on in the standalone server too', () => {
     const src = readFileSync(join(__dirname, 'standalone-mcp.ts'), 'utf8')
     expect(src).toMatch(/async \(\{ path, present \}\)/)
