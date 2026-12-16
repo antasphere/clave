@@ -10,6 +10,7 @@ import type { LayoutSnapshot } from '@clave/contract/sidebar/layout'
 import type { FleetPendingRequest as PendingRequest } from '../../../preload/fleet-types'
 import type { FleetSnapshot } from '../../../preload/fleet-types'
 import { forgetLiveWords, liveWordAt, useSessionStore, type LiveWord } from './session-store'
+import { useArtefactStore } from './artefact-store'
 import type { Session, SessionGroup } from './session-types'
 import type { WorkAssignment } from '@clave/contract/work-rules'
 import { reportFromWire } from '../../../shared/limit-report'
@@ -257,6 +258,12 @@ export function applyFleetSnapshot(
       (id) => !closingTabs.has(id) && !toolbar.has(id)
     )
   )
+  // The page each known tab had (PRDCT-6508): an agent attaching one shows it
+  // beside the chat, as the local road does; a tab seen for the first time
+  // (a start, a reconnect) brings its page back without un-hiding it.
+  const pagesBefore = new Map(
+    useSessionStore.getState().sessions.map((s) => [s.id, s.view?.url ?? null] as const)
+  )
   useSessionStore.setState((state) => {
     const previous = new Map<string, Session>(state.sessions.map((s) => [s.id, s] as const))
     const sessions: Session[] = [...ids].map((id) => {
@@ -393,6 +400,14 @@ export function applyFleetSnapshot(
           : state.focusedSessionId
     }
   })
+  if (!cached)
+    for (const id of ids) {
+      if (!pagesBefore.has(id)) continue
+      const was = pagesBefore.get(id)
+      const now = records.get(id)?.view?.url ?? null
+      if (now && now !== was) useArtefactStore.getState().showPage(id)
+      else if (!now && was) useArtefactStore.getState().forgetPage(id)
+    }
   const p = pipeline(serverId)
   if (!bases.has(serverId)) {
     p.setRevision(snapshot.layout.revision)

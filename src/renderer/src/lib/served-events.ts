@@ -13,6 +13,7 @@
  * on (PRDCT-5179), and the tab it answers as its opener (PRDCT-5678).
  */
 import { useSessionStore } from '../store/session-store'
+import { useArtefactStore } from '../store/artefact-store'
 import { usePinnedStore } from '../store/pinned-store'
 import { useWorkspaceStore } from '../store/workspace-store'
 import { adoptServerStartedTerminals } from './adopt-record'
@@ -48,7 +49,12 @@ export function initServedToolsEvents(): void {
   })
   api.onSessionPageChanged?.(({ id, page, servingSessionId }) => {
     const store = useSessionStore.getState()
-    if (!store.sessions.some((s) => s.id === id)) return
+    const tab = store.sessions.find((s) => s.id === id)
+    if (!tab) return
+    // PRDCT-6508: a page attached shows beside the tab's chat, at once when
+    // the tab is on screen; a page detached takes its records with it.
+    if (page && page.url !== tab.view?.url) useArtefactStore.getState().showPage(id)
+    else if (!page) useArtefactStore.getState().forgetPage(id)
     store.applyServedPage(
       id,
       page
