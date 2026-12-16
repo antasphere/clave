@@ -254,7 +254,10 @@ export const PORTS_NOT_LOCAL_REFUSAL = "ports applies to a page on this server's
  */
 export function serverPageAddress(value: string): string {
   const url = value.trim()
-  if (url.startsWith('/')) throw new Error(FILE_ON_SERVER_REFUSAL)
+  // A path however it is written (absolute, from the home folder, relative,
+  // a file: address), or anything without a scheme that ends as a page file.
+  if (/^(\/|~|\.{1,2}\/|file:)/i.test(url) || (!url.includes('://') && /\.html?$/i.test(url)))
+    throw new Error(FILE_ON_SERVER_REFUSAL)
   let parsed: URL
   try {
     parsed = new URL(url)

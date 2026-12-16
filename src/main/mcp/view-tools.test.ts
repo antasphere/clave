@@ -27,6 +27,9 @@ describe('serverPageAddress (PRDCT-4513)', () => {
   it('refuses a file path with the words that name the artefact tool', () => {
     expect(() => serverPageAddress('/srv/app/index.html')).toThrow(FILE_ON_SERVER_REFUSAL)
     expect(() => serverPageAddress('/srv/app')).toThrow(FILE_ON_SERVER_REFUSAL)
+    for (const path of ['~/app/index.html', './out/index.html', '../index.htm', 'out/page.html'])
+      expect(() => serverPageAddress(path)).toThrow(FILE_ON_SERVER_REFUSAL)
+    expect(() => serverPageAddress('file:///srv/app/index.html')).toThrow(FILE_ON_SERVER_REFUSAL)
     expect(FILE_ON_SERVER_REFUSAL).toContain('clave_open_artefact')
   })
 
@@ -41,7 +44,6 @@ describe('serverPageAddress (PRDCT-4513)', () => {
 
   it.each([
     'ftp://example.test/file',
-    'file:///srv/app/index.html',
     'localhost:3000',
     'not a url',
     ''
