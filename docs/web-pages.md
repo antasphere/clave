@@ -25,7 +25,7 @@ The pane is a browser for the page it was given, and one rule decides each navig
 - **A redirect is followed in the pane**, wherever it leads, as a browser follows it. A sign-in that passes through another site and comes back therefore works, and its cookies land in the pane's own profile. So does a home that answers with a redirect: http to https, a short address to the real one.
 - **The site a redirect led to is browsed like the home:** a link to one of its own pages stays in the pane, and so does a link back to the page's own site.
 - **Opens the system browser:** a link to any other site than the one the pane is on, and anything a page opens in a new window. That is where the reader's bookmarks and sign-ins are. A redirect therefore takes the pane to one more site, never to the whole web.
-- **Goes nowhere:** any address that is not http(s), a file of another folder, https on a server's loopback, and a new window a page that is not the server's asks for on the server's own address.
+- **Goes nowhere:** any address that is not http(s), a file of another folder, https on a server's loopback, and a new window asked for on the server's own address while the pane is on a page that is not the server's.
 
 The pane's home is the address it was mounted on, noted when the guest attaches. It was once read from the guest's history, which a first load does not have: a page on another host whose first answer was a redirect went to the system browser and the pane waited for ever. When the home answers with a redirect, the address it lands on is home too: Home in the menu is greyed there, and loads the declared address again from anywhere else.
 

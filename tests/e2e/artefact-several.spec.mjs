@@ -259,7 +259,14 @@ export async function run(t, server = 'in-process') {
       const pagePanel = win.locator('[data-testid="web-page-panel"]:visible')
       const attach = () =>
         client.call('clave_set_session_view', { sessionId: 'mine', url: SITE, title: 'Site' })
+      // A pick closes its menu, and the menu takes 100 ms to leave. The page's
+      // bar and the artefact's bar each carry the picker, so a second one
+      // opened before the first has left finds two menus: wait for it to go,
+      // which also proves a menu whose panel went behind does not stay open.
+      const menus = win.locator('[aria-label="Artefacts"]')
+      const menuGone = () => until(async () => ((await menus.count()) === 0 ? true : null), 50)
       const pick = async (selector) => {
+        await menuGone()
         await picker.click()
         await win.locator(`[aria-label="Artefacts"] [role="menuitem"]${selector}`).click()
       }
@@ -289,6 +296,10 @@ export async function run(t, server = 'in-process') {
         'second deck'
       )
       t.equal('and the page leaves the slot', await pagePanel.count(), 0)
+      t.check(
+        "and the picker opened from the page's bar has closed, its panel behind",
+        !!(await menuGone())
+      )
       await pick('[data-page="true"]')
       await pagePanel.waitFor({ state: 'visible', timeout: 10000 })
       t.check('the page picked comes back in front', true)

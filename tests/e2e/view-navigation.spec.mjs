@@ -671,6 +671,7 @@ export async function run(t) {
       // one's `/out/` sends its visitor: a home that answers with a redirect
       // to ANOTHER site, as http to https or a short address does.
       let FAR = ''
+      let outs = 0
       const link = (href, id) => `<a id="${id}" href="${href}">${id}</a>`
       const near = http.createServer((req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/html' })
@@ -690,7 +691,10 @@ export async function run(t) {
           return res.end()
         }
         if (req.url.startsWith('/out/')) {
-          res.writeHead(302, { Location: `${NEAR}/landed` })
+          // The second visit lands elsewhere: a home's redirect may change
+          // (signed out, then signed in), and Home greys where THIS load landed.
+          outs += 1
+          res.writeHead(302, { Location: outs > 1 ? `${NEAR}/landed?again=1` : `${NEAR}/landed` })
           return res.end()
         }
         if (req.url.startsWith('/pass')) {
@@ -771,9 +775,13 @@ export async function run(t) {
         t.equal('a link back to the declared site stays in the pane', h.url, `${FAR}/home`)
         t.equal('and opens nothing more', (await external()).length, afterThird.length)
         await goHome(win)
-        h = await untilAt(win, '/landed', 'Far two', 10000)
-        t.equal('Home loads the declared address again, and lands', h.url, `${NEAR}/landed`)
-        t.equal('greyed again where it landed', h.home, false)
+        h = await untilAt(win, '/landed?again=1', 'Far two', 10000)
+        t.equal(
+          'Home loads the declared address again, and lands where it leads this time',
+          h.url,
+          `${NEAR}/landed?again=1`
+        )
+        t.equal('greyed again where this load landed', h.home, false)
       } finally {
         far.close()
         near.close()
