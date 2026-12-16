@@ -2046,7 +2046,9 @@ export class PtyBackend {
   }
 
   /** Persist (or clear, with null) a session's attached web view in its
-   *  record. Mirrors setSessionDisplayName — see SessionRecord.view. */
+   *  record. Mirrors setSessionDisplayName — see SessionRecord.view. Answers
+   *  whether a record was written, as setSessionWork does: false for a
+   *  session that keeps none, whose page cannot be kept (PRDCT-4513). */
   setSessionViewRecord(
     id: string,
     view: {
@@ -2056,19 +2058,16 @@ export class PtyBackend {
       cwd?: string
       ports?: readonly number[]
     } | null
-  ): void {
+  ): boolean {
     const key = this.recordKeyForSession(id)
-    if (!key) return
+    if (!key) return false
     const meta = readSessionRecord(key)
-    if (!meta) return
-    if (!view) {
-      writeSessionRecord({ ...meta, view: undefined })
-      return
-    }
+    if (!meta) return false
+    if (!view) return writeSessionRecord({ ...meta, view: undefined })
     // PRDCT-4500: the page's extra ports, kept only as the contract allows them.
     const { ports: given, ...page } = view
     const ports = sanitizePagePorts(given)
-    writeSessionRecord({ ...meta, view: ports ? { ...page, ports } : page })
+    return writeSessionRecord({ ...meta, view: ports ? { ...page, ports } : page })
   }
 
   /**

@@ -1752,7 +1752,13 @@ function buildServer(
         ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
         ...(ports ? { ports } : {})
       }
-      sessions.setPage(id, page)
+      try {
+        sessions.setPage(id, page)
+      } catch (error) {
+        // A tab that keeps no record keeps no page: what was started to serve it goes.
+        if (servingSessionId !== null) await sessions.stop(servingSessionId).catch(() => undefined)
+        throw error
+      }
       // Told as the server's `SetSessionPage` tells it: these tools call the host past the bus.
       options.publish?.({ _tag: 'session.page_changed', id, page, servingSessionId })
       return text(

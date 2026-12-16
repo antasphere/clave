@@ -114,6 +114,14 @@ describe('the page on a tab, and a message typed in', () => {
     ])
     expect(() => host.setPage('zz', null)).toThrow('Unknown session: zz')
   })
+  it('refuses a page on a tab that keeps no record, and still takes one off', () => {
+    mocks.setSessionViewRecord.mockReturnValue(false)
+    expect(() => host.setPage('t1', { url: 'http://x' })).toThrow(
+      'This tab keeps no record, so a page cannot be attached to it'
+    )
+    expect(() => host.setPage('t1', null)).not.toThrow()
+    mocks.setSessionViewRecord.mockReset()
+  })
   it('types into a terminal through the lifecycle, and into a chat as a user message', async () => {
     expect(await host.type('t1', 'hello')).toEqual({ submitted: true, draftHandling: 'none' })
     expect(mocks.typed).toHaveBeenCalledWith('t1', 'hello')
