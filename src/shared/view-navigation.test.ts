@@ -63,9 +63,7 @@ describe("decideNavigation in a server's profile (PRDCT-4500)", () => {
   })
 
   it('applies the other rules as for any guest', () => {
-    expect(decideNavigation(SERVER_HOME, 'https://example.com/', { server: true })).toBe(
-      'external'
-    )
+    expect(decideNavigation(SERVER_HOME, 'https://example.com/', { server: true })).toBe('external')
     expect(decideNavigation(SERVER_HOME, 'file:///etc/hosts', { server: true })).toBe('deny')
   })
 

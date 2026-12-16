@@ -134,7 +134,11 @@ const startFakeServer = async (): Promise<FakeServer> => {
 /** A plain site on this machine's loopback, standing for "another host":
  *  the proxy reaches it directly, the test names it by a public-looking name
  *  only through the URL's authority. */
-const startOtherSite = async (): Promise<{ port: number; seen: Seen[]; stop: () => Promise<void> }> => {
+const startOtherSite = async (): Promise<{
+  port: number
+  seen: Seen[]
+  stop: () => Promise<void>
+}> => {
   const seen: Seen[] = []
   const server = http.createServer((req, res) => {
     seen.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers })
@@ -208,7 +212,12 @@ interface Answer {
 /** A request through the proxy, absolute-form, as Chromium sends one. */
 const ask = (
   url: string,
-  options: { method?: string; headers?: Record<string, string>; body?: string; window?: boolean } = {}
+  options: {
+    method?: string
+    headers?: Record<string, string>
+    body?: string
+    window?: boolean
+  } = {}
 ): Promise<Answer> =>
   new Promise<Answer>((resolve, reject) => {
     const target = new URL(url)
@@ -226,7 +235,11 @@ const ask = (
       const chunks: Buffer[] = []
       res.on('data', (c: Buffer) => chunks.push(c))
       res.on('end', () =>
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString() })
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString()
+        })
       )
     })
     req.on('error', reject)
@@ -287,9 +300,9 @@ const ownOrigin = { origin: `http://${PAGE}` }
 describe('the proxy of a server pages: admission', () => {
   it('refuses a request without the window header, or with a wrong one (403), and asks nothing', async () => {
     expect((await ask(`http://${PAGE}/x`, { window: false })).status).toBe(403)
-    expect(
-      (await ask(`http://${PAGE}/x`, { headers: { [WINDOW_HEADER]: 'guess' } })).status
-    ).toBe(403)
+    expect((await ask(`http://${PAGE}/x`, { headers: { [WINDOW_HEADER]: 'guess' } })).status).toBe(
+      403
+    )
     expect(fake.seen).toHaveLength(0)
     expect(holds).toHaveLength(0)
   })
@@ -349,13 +362,18 @@ describe('the proxy of a server pages: the relay', () => {
 
   it('hands two encoded Set-Cookie lines to the page as two headers, and never a raw one', async () => {
     const answer = await ask(`http://${PAGE}/cookies`)
-    expect(answer.headers['set-cookie']).toEqual(['a=1; Path=/; HttpOnly', 'b=2, with a comma; Path=/'])
+    expect(answer.headers['set-cookie']).toEqual([
+      'a=1; Path=/; HttpOnly',
+      'b=2, with a comma; Path=/'
+    ])
     expect(answer.headers[FORWARD_SET_COOKIE_HEADER]).toBeUndefined()
   })
 
   it('refuses an Origin on another host, or an opaque one, for a POST, a GET and a socket, and never asks the server', async () => {
     for (const origin of ['https://other.example', 'null', 'http://127.0.0.1.nip.io']) {
-      expect((await ask(`http://${PAGE}/x`, { method: 'POST', headers: { origin } })).status).toBe(403)
+      expect((await ask(`http://${PAGE}/x`, { method: 'POST', headers: { origin } })).status).toBe(
+        403
+      )
       expect((await ask(`http://${PAGE}/x`, { headers: { origin } })).status).toBe(403)
       expect(await socketThrough('/socket', { origin })).toEqual({ status: 403 })
     }
@@ -452,7 +470,7 @@ describe('the proxy of a server pages: the relay', () => {
 
   it('answers the unreachable page when the server cannot be reached', async () => {
     const dead = new ServerPageProxies({
-      hold: grant,
+      hold: (_serverId, port, holdId) => grant(port, holdId),
       upstream: async () => ({ url: 'http://127.0.0.1:9', token: TOKEN })
     })
     try {
@@ -560,7 +578,7 @@ describe('the proxy of a server pages: probe', () => {
     expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe(false)
     fake.mode = 'ok'
     const dead = new ServerPageProxies({
-      hold: grant,
+      hold: (_serverId, port, holdId) => grant(port, holdId),
       upstream: async () => ({ url: 'http://127.0.0.1:9', token: TOKEN })
     })
     expect(await dead.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe(false)

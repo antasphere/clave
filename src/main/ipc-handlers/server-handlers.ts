@@ -17,6 +17,7 @@ import {
 import { settingsPorts } from '../ports/registry'
 import { ServerConnectionRegistry } from '../server-connections/registry'
 import { registerForwardHandlers } from '../forwards'
+import { registerServerPageHandlers } from '../forwards/server-profiles'
 import {
   createVersionSync,
   type ServerRead,
@@ -197,6 +198,15 @@ export function registerServerHandlers(
   // PRDCT-4473: a page a saved server serves on its loopback, framed here
   // through a listener of this Mac's, the token read at every request.
   registerForwardHandlers((id) => connections().endpoint(id))
+  // PRDCT-4500: a page a saved server serves on its loopback, shown at its own
+  // address in a profile of that server, through a proxy of this Mac's.
+  registerServerPageHandlers(
+    (id) => connections().endpoint(id),
+    (id) =>
+      connections()
+        .list()
+        .find((c) => c.id === id)?.name
+  )
   // PRDCT-4241: the server's own name, set from this Mac and read again.
   ipcMain.handle(FLEET_IPC.setServerName, (_event, id: string, name: string) => {
     if (!versions) throw new Error('Server names cannot be set from this app.')

@@ -1594,6 +1594,12 @@ export interface ElectronAPI extends FleetDesktopAPI {
   /** HTTP liveness probe (any HTTP response = true). Stricter than checkPort:
    *  proves a server answers, not just that something bound the port. */
   probeServerUrl: (url: string, timeoutMs?: number) => Promise<boolean>
+  /** The browser profile a server's loopback page is shown in (PRDCT-4500):
+   *  its partition, set up on the first call. Rejects for an unknown server. */
+  serverViewProfile: (serverId: string) => Promise<{ partition: string }>
+  /** Whether the server shows a page at `url`, an http address on its own
+   *  loopback, asked through the server (PRDCT-4500). */
+  probeServerViewUrl: (serverId: string, url: string, timeoutMs: number) => Promise<boolean>
   // ── Lane B (server wave): a Mac as a server, the tailnet scan ──
   /** The tailnet's machines and which of them answer as a Clave server. */
   serverSetupScan: () => Promise<TailnetScan>

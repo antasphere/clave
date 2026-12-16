@@ -4,6 +4,7 @@ import {
   parseResourceKey,
   type ResourceKind
 } from '@clave/contract/fleet'
+import { isLoopbackHost } from '@clave/contract/forward'
 
 /** All renderer caches keep the encoded key. Decode only at a routing boundary. */
 export function ownerOf(key: string | null | undefined): string {
@@ -26,22 +27,32 @@ export function partitionLayout<
   }
 }
 
-/** A server's loopback or local file URL never names a preview on this Mac. */
-export function canOpenRemotePage(value: string): boolean {
+/**
+ * How a page a server's tab or group shows reaches this Mac (PRDCT-4500):
+ * - `direct`: an http(s) address on another host, which this Mac reaches itself.
+ * - `server`: an http address on the server's own loopback, shown through
+ *   the server in a profile of that server.
+ * - `https-loopback`: an https address on the server's loopback, which is not carried.
+ * - `file`: anything else, a file on the server.
+ */
+export type RemotePageRoad = 'direct' | 'server' | 'https-loopback' | 'file'
+
+export function remotePageRoad(value: string): RemotePageRoad {
+  let url: URL
   try {
-    const url = new URL(value)
-    const host = url.hostname.replace(/\.$/, '').replace(/^\[|\]$/g, '')
-    return (
-      ['http:', 'https:'].includes(url.protocol) &&
-      host !== 'localhost' &&
-      !host.endsWith('.localhost') &&
-      !/^127\./.test(host) &&
-      !['::1', '::', '0.0.0.0'].includes(host)
-    )
+    url = new URL(value)
   } catch {
-    return false
+    return 'file'
   }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'file'
+  // `[::]`, the any-address, names the server's own machine as `0.0.0.0` does.
+  if (!isLoopbackHost(url.hostname) && url.hostname !== '[::]') return 'direct'
+  return url.protocol === 'http:' ? 'server' : 'https-loopback'
 }
+
+/** A server's page this Mac opens by itself: an address on another host.
+ *  A server's loopback or a file on it never names a page of this Mac. */
+export const canOpenRemotePage = (value: string): boolean => remotePageRoad(value) === 'direct'
 
 export function ownedFilePath(root: string, file: string): string {
   const ref = parseResourceKey('file', root)

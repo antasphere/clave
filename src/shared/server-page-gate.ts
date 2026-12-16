@@ -53,6 +53,7 @@ export const gateServerPageRequest = (request: ServerPageRequest): 'allow' | 'ca
   if (request.resourceType === 'mainFrame') return 'allow'
   // A frame, opaque or not, is judged by its origin; no frame at all (a
   // worker) by the referrer it sends.
-  if (request.frameOrigin !== undefined) return loopbackHttp(request.frameOrigin) ? 'allow' : 'cancel'
+  if (request.frameOrigin !== undefined)
+    return loopbackHttp(request.frameOrigin) ? 'allow' : 'cancel'
   return loopbackHttp(request.referrer) ? 'allow' : 'cancel'
 }

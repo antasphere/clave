@@ -28,8 +28,7 @@ export const awayPage = (reason: AwayReason): string =>
 
 /** A server's page asked for a loopback port no page of that server names
  *  (PRDCT-4500). No reload: only the agent can make it a page. */
-export const notAPageTitle = (label: string): string =>
-  `This address is not a page of ${label}.`
+export const notAPageTitle = (label: string): string => `This address is not a page of ${label}.`
 export const notAPageLine = (label: string): string =>
   `Only an address a tab or a group of ${label} has as its page shows here. Ask the agent to attach it, or to name the port in its page's ports.`
 export const notAPage = (label: string): string =>

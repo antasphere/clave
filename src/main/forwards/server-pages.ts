@@ -217,11 +217,11 @@ export class ServerPageProxies {
     const attempt = (async (): Promise<boolean> => {
       const held = await this.lease(serverId, port)
       const upstream = await this.deps.upstream(serverId)
-      const { url: base, path, secure } = forwardTarget(
-        upstream,
-        held.lease,
-        `${parsed.pathname}${parsed.search}`
-      )
+      const {
+        url: base,
+        path,
+        secure
+      } = forwardTarget(upstream, held.lease, `${parsed.pathname}${parsed.search}`)
       return new Promise<boolean>((resolve) => {
         request = (secure ? https : http).request(
           {
@@ -239,7 +239,9 @@ export class ServerPageProxies {
             answer.resume()
             if (answer.headers[FORWARD_REFUSED_HEADER] === FORWARD_REFUSED)
               this.forget(serverId, port)
-            resolve(answer.statusCode !== 401 && answer.headers[FORWARD_REFUSED_HEADER] === undefined)
+            resolve(
+              answer.statusCode !== 401 && answer.headers[FORWARD_REFUSED_HEADER] === undefined
+            )
           }
         )
         request.on('error', () => resolve(false))
@@ -313,7 +315,8 @@ export class ServerPageProxies {
     const inFlight = this.holding.get(key)
     if (inFlight) return inFlight
     const last = this.holds.get(key)
-    if (last && this.now() < last.heldAt + last.ttlMs - RENEW_MARGIN_MS) return Promise.resolve(last)
+    if (last && this.now() < last.heldAt + last.ttlMs - RENEW_MARGIN_MS)
+      return Promise.resolve(last)
     const asked = this.deps
       .hold(serverId, port, last?.holdId)
       .then(
@@ -483,10 +486,16 @@ export class ServerPageProxies {
   private away(req: http.IncomingMessage, res: http.ServerResponse, reason: AwayReason): void {
     if (res.headersSent) return void res.destroy()
     if (isNavigation(req)) {
-      res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.writeHead(503, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store'
+      })
       res.end(awayPage(reason))
     } else {
-      res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+      res.writeHead(502, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store'
+      })
       res.end(
         `The server behind this page is ${reason === 'unreachable' ? 'unreachable' : 'not showing it'}.\n`
       )
@@ -497,10 +506,16 @@ export class ServerPageProxies {
     if (res.headersSent) return void res.destroy()
     const label = this.label(proxy.serverId)
     if (isNavigation(req)) {
-      res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.writeHead(403, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store'
+      })
       res.end(notAPage(label))
     } else {
-      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+      res.writeHead(403, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store'
+      })
       res.end(`${notAPageTitle(label)}\n`)
     }
   }
