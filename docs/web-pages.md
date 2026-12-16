@@ -4,7 +4,7 @@ In a tab running inside Clave, ask the agent:
 
 > Show me the app here.
 
-The agent calls `clave_set_session_view` with the address the app is served at. The page shows beside the tab's chat or terminal, where an [artefact](artefacts.md) shows, as a small browser: back, forward and reload in its bar, and Home, Open in browser and Copy address in its menu. It never covers the conversation. The bar's X hides the page without taking it off the tab; the page icon on the tab's row, or the chip in the tab's own header, brings it back. A tab that has both a page and artefacts lists them in the bar's title, and the latest one shown is the one the panel shows.
+The agent calls `clave_set_session_view` with the address the app is served at. The page shows beside the tab's chat or terminal, where an [artefact](artefacts.md) shows, as a small browser: back, forward and reload in its bar, and Home, Open in browser and Copy address in its menu. It never covers the conversation. The bar's X hides the page without taking it off the tab; the page icon on the tab's row, or the chip in the tab's own header, brings it back. A tab that has both a page and artefacts lists them in the bar's title, and the latest one shown is the one the panel shows: an artefact the agent opens comes in front of the page, a page the agent attaches (again at the same address included) comes in front of the artefact, and a pick in the list is the person's. The window's Back and Forward put back the one of the two that showed, as they do for an artefact.
 
 `clave_set_group_view` attaches a page to a group: a click on the group shows it in the main pane instead of the tiled sessions, under the same bar, and `clave_add_group_terminal` keeps the command that serves it one click away.
 

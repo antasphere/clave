@@ -9,7 +9,9 @@
  * A place is what the content column shows plus the workspace: one tab or a
  * mosaic of several, Settings on a page, a group's page, a plugin's page. A
  * tab's own page shows beside its terminal (PRDCT-6508) and is no place of
- * its own: the row's page icon shows that tab alone, with its page. The window records each one once it has settled for 300 ms,
+ * its own: the row's page icon shows that tab alone with its page beside it,
+ * a card of the place as an artefact is. The window records each one once it
+ * has settled for 300 ms,
  * whoever moved there, and the toolbar's Back and Forward, ⌘[ and ⌘], the
  * mouse's side buttons and the list behind a right-click on either button
  * step through them. Every step below is asserted twice: on what the person
@@ -358,10 +360,9 @@ async function walk(t) {
       ),
       trail(s)
     )
-    // The group with a page, and a page on tab A, used by the walk below.
+    // The group with a page, used by the walk below.
     const { groupId } = await callMcp(app, 'createGroup', { name: 'Board group' })
     await callMcp(app, 'setGroupView', { groupId, url: BOARD, title: 'Board page' })
-    await callMcp(app, 'setSessionView', { sessionId: A, url: DASH, title: 'Dash' })
     const order = await win.evaluate(
       (ids) =>
         [...document.querySelectorAll('[data-sidebar-item-type="session"]')]
@@ -559,8 +560,19 @@ async function walk(t) {
       { trail: trail(s), seen }
     )
 
-    // A tab's page is no place of its own (PRDCT-6508): the row's icon shows
-    // the tab alone, its page beside its terminal, and that is the place.
+    // A tab's page shows beside its terminal (PRDCT-6508): no place of its
+    // own, a card beside its tab as an artefact is. Attached while the mosaic
+    // is on screen, where no card shows, it records nothing; the row's icon
+    // then shows the tab alone with its page beside it, and that is a place.
+    const beforePage = (await snapshot(win))?.places.length
+    await callMcp(app, 'setSessionView', { sessionId: A, url: DASH, title: 'Dash' })
+    await sleep(QUIET_MS)
+    s = await snapshot(win)
+    t.check(
+      'a page attached to a tab of a mosaic records no place',
+      s?.index === 6 && s.places.length === beforePage,
+      trail(s)
+    )
     const glyph = win.locator(`[data-sidebar-item-id="${A}"] .sidebar-tab-view[data-view]`)
     await glyph.click()
     s = await snapshotUntil(win, (x) => x.index === 7 && same(current(x)?.tabs, [A]))
@@ -573,6 +585,7 @@ async function walk(t) {
         same(seen.tiles, [A]),
       { trail: trail(s), seen }
     )
+    t.equal('and the place names the page beside the tab', current(s)?.beside?.[A], `page:${DASH}`)
     const dashIcons = await navIcons(win)
     t.check('nor like the tab’s page’s own pair', drawnApart(dashIcons), dashIcons)
     await win.click(BACK)
@@ -592,6 +605,21 @@ async function walk(t) {
       tabPageTyped === A,
       { typedInto: tabPageTyped, focus: afterTabPage }
     )
+    // Forward puts the page back beside the tab, and Back leaves it again.
+    await win.click(FORWARD)
+    s = await snapshotUntil(win, (x) => x.index === 7)
+    seen = await screenUntil(win, (x) => x.title === 'Dash' && same(x.tiles, [A]))
+    t.check(
+      'Forward shows the tab alone with its page beside it again',
+      s?.index === 7 && seen.title === 'Dash' && same(seen.tiles, [A]),
+      { trail: trail(s), seen }
+    )
+    await win.click(BACK)
+    s = await snapshotUntil(win, (x) => x.index === 6)
+    await screenUntil(win, (x) => x.title === null && x.tiles.length === 2)
+    // The page leaves tab A: the rest of the walk is of tabs with nothing beside them.
+    await callMcp(app, 'setSessionView', { sessionId: A, url: null })
+    await sleep(QUIET_MS)
 
     // ── 5. The Analytics page: a place; Back closes it ────────────────────
     const home = win.locator(`[data-plugin-action="home"]`)
