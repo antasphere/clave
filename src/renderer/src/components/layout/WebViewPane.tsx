@@ -15,6 +15,12 @@ import { useFileChanged } from '../../hooks/use-file-changed'
 import { isAtHome, PREVIEW_PROTOCOL } from '../../../../shared/view-navigation'
 
 const PROBE_TIMEOUT_MS = 500
+/** A server's page is probed through the server: a lease asked, then the
+ *  page, over the network. */
+const SERVER_PROBE_TIMEOUT_MS = 3_000
+/** A server that answered and has no road for its own pages. */
+const NOT_CARRIED =
+  "This server's Clave is older than this window's and cannot show its own localhost here yet. Update Clave on the server."
 const PROBE_INTERVAL_MS = 10_000
 const STARTING_PROBE_INTERVAL_MS = 2_000
 /** How long a start runs before the pane offers a way in (the terminal) and a
@@ -57,6 +63,10 @@ export interface WebViewPaneProps {
    *  actually looking at. The frame stays alive (that is the whole point of
    *  keeping it mounted), but a pane nobody can see stops polling its server. */
   active?: boolean
+  /** The server whose own loopback the page is on (PRDCT-4500): the page is
+   *  probed through that server and shown in a profile of it, at its own
+   *  address. Absent for a page this Mac reaches itself. */
+  serverId?: string
 }
 
 const homePath = (p: string): string => p.replace(/^\/Users\/[^/]+/, '~')
@@ -95,10 +105,36 @@ export function WebViewPane({
   backLabel,
   onBack,
   start,
-  active = true
+  active = true,
+  serverId
 }: WebViewPaneProps): React.JSX.Element {
-  const isFile = url.startsWith('/')
+  const isFile = !serverId && url.startsWith('/')
+  // A server's page mounts only in that server's profile, once main has made
+  // it: until then the pane is checking, and a failure says why.
+  const [profile, setProfile] = useState<{
+    serverId: string
+    partition?: string
+    error?: string
+  } | null>(null)
+  useEffect(() => {
+    if (!serverId) return
+    let live = true
+    window.electronAPI.serverViewProfile(serverId).then(
+      ({ partition }) => live && setProfile({ serverId, partition }),
+      (err: unknown) =>
+        live && setProfile({ serverId, error: err instanceof Error ? err.message : String(err) })
+    )
+    return () => {
+      live = false
+    }
+  }, [serverId])
+  const ownProfile = serverId && profile?.serverId === serverId ? profile : null
+  const partition = ownProfile?.partition
+  const profileError = ownProfile?.error ?? null
   const [probe, setProbe] = useState<ProbeState>(isFile ? 'up' : 'unknown')
+  // A server whose Clave is older than this window's cannot carry its own
+  // pages: said in the notice, in place of "down".
+  const [notCarried, setNotCarried] = useState(false)
   const [nonce, setNonce] = useState(0)
   // The frame whose page has painted: a served page keeps the notice over it
   // until its first load ends, and a remount (a new nonce) is a new wait.
@@ -130,7 +166,23 @@ export function WebViewPane({
 
   const probeNow = useCallback(async () => {
     if (isFile || !url) return
-    const ok = await window.electronAPI.probeServerUrl(url, PROBE_TIMEOUT_MS)
+    let ok: boolean
+    if (serverId) {
+      const state = await window.electronAPI.probeServerViewUrl(
+        serverId,
+        url,
+        SERVER_PROBE_TIMEOUT_MS
+      )
+      ok = state === 'up'
+      setNotCarried(state === 'not-carried')
+      if (state === 'not-carried') {
+        // The server has no road for its own pages: the page may well be up
+        // there, so nothing is started; the notice says what to do.
+        setStartedAt(null)
+        setProbe('down')
+        return
+      }
+    } else ok = await window.electronAPI.probeServerUrl(url, PROBE_TIMEOUT_MS)
     if (probeRef.current === 'starting') {
       // A start ends when the server answers — never on a clock. The command
       // is still running; the notice says for how long.
@@ -149,7 +201,7 @@ export function WebViewPane({
       autoStartedFor.current = url
       handleStartRef.current()
     }
-  }, [isFile, url])
+  }, [isFile, url, serverId])
 
   // Probe on mount and keep the dot honest while the app is focused; the
   // starting window polls faster so a booting server appears promptly. A hidden
@@ -186,7 +238,7 @@ export function WebViewPane({
   // A file page is served at a clave-preview url; that url is its home.
   const preview = usePreviewUrl(isFile ? url : null)
   const home = isFile ? preview.url : url
-  const showFrame = isFile ? !!preview.url : probe === 'up'
+  const showFrame = isFile ? !!preview.url : probe === 'up' && (!serverId || !!partition)
 
   const guestRef = useRef<PageGuestHandle | null>(null)
   // The trail carries the home it was read against: a file page's home is
@@ -271,7 +323,14 @@ export function WebViewPane({
   const elapsedMs = startedAt !== null ? now - startedAt : 0
   const starting = probe === 'starting'
   const patient = starting && elapsedMs >= STARTING_PATIENCE_MS
-  const noticeState = probe === 'unknown' ? 'checking' : starting ? 'starting' : 'down'
+  const noticeState =
+    serverId && profileError
+      ? 'down'
+      : probe === 'unknown' || (serverId && !partition)
+        ? 'checking'
+        : starting
+          ? 'starting'
+          : 'down'
 
   return (
     <div className="h-full flex flex-col floating-card overflow-hidden">
@@ -345,13 +404,18 @@ export function WebViewPane({
           <button onClick={handleRefresh} className="btn-icon" title="Reload">
             <ArrowPathIcon className="w-4 h-4" />
           </button>
-          <button
-            onClick={handleOpenExternal}
-            className="btn-icon"
-            title={isFile && atHome ? 'Open externally' : 'Open in browser'}
-          >
-            <ArrowTopRightOnSquareIcon className="w-4 h-4" />
-          </button>
+          {/* A server's page has the server's own address: this Mac's browser
+              would open its own localhost (PRDCT-4500). */}
+          {!serverId && (
+            <button
+              onClick={handleOpenExternal}
+              className="btn-icon"
+              title={isFile && atHome ? 'Open externally' : 'Open in browser'}
+              data-testid="view-open-external"
+            >
+              <ArrowTopRightOnSquareIcon className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -367,10 +431,14 @@ export function WebViewPane({
             {/* Keyed by nonce: a remount is a new history, which is what a
                 server coming back up wants and a Reload does not. */}
             <PageGuest
-              key={nonce}
+              // A guest's profile is fixed once it has loaded, so a change of
+              // profile (the page moved to or from the server's localhost) is
+              // a new guest too.
+              key={`${partition ?? 'view'}:${nonce}`}
               ref={guestRef}
               src={home}
               title={title}
+              partition={partition}
               onTrail={onTrail}
               onFirstLoad={() => setLoadedNonce(nonce)}
             />
@@ -401,7 +469,7 @@ export function WebViewPane({
             elapsedMs={elapsedMs}
             patient={patient}
             command={start?.command}
-            error={startError}
+            error={profileError ?? (notCarried ? NOT_CARRIED : null) ?? startError}
             startLabel={attempts > 0 ? 'Restart' : 'Start'}
             onStart={start ? handleStart : undefined}
             onShowTerminal={start?.show}

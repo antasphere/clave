@@ -16,6 +16,7 @@ import type {
 } from '@clave/contract/routines/model'
 import { useFleetStore } from './fleet-store'
 import { usePairingStore } from './pairing-store'
+import { useWorkspaceStore } from './workspace-store'
 import { mergeRoutineSurfaces, type RoutineSurface } from '../components/routines/routine-servers'
 
 /**
@@ -213,7 +214,10 @@ export function surfacesOf(
   connections: readonly SavedServerConnection[],
   statuses: Record<string, ServerConnectionStatus>,
   pairings: ServerPairings['servers'],
-  versions: Record<string, ServerVersionStatus> = {}
+  versions: Record<string, ServerVersionStatus> = {},
+  /** Server id → the workspaces registered there (PRDCT-6246): their keys
+   *  say who holds a `workspace:<key>` placement. */
+  serverWorkspaces: Record<string, ReadonlyArray<{ key?: string }>> = {}
 ): RoutineSurface[] {
   const saved = new Set(connections.map((c) => c.id))
   // A saved server's own name, as the version sync last heard it: what
@@ -227,7 +231,12 @@ export function surfacesOf(
     connected: connectedIds(statuses),
     connectionNames: Object.fromEntries(connections.map((c) => [c.id, c.name])),
     knownNames,
-    pairings
+    pairings,
+    workspaceKeys: Object.fromEntries(
+      Object.entries(serverWorkspaces)
+        .filter(([id]) => saved.has(id))
+        .map(([id, list]) => [id, list.flatMap((w) => (w.key ? [w.key] : []))])
+    )
   })
 }
 
@@ -239,9 +248,11 @@ export function useRoutineSurfaces(): RoutineSurface[] {
   const statuses = useFleetStore((s) => s.statuses)
   const pairings = usePairingStore((s) => s.servers)
   const versions = useFleetStore((s) => s.versions)
+  const serverWorkspaces = useWorkspaceStore((s) => s.serverWorkspaces)
   return useMemo(
-    () => surfacesOf({ local, remote }, connections, statuses, pairings, versions),
-    [local, remote, connections, statuses, pairings, versions]
+    () =>
+      surfacesOf({ local, remote }, connections, statuses, pairings, versions, serverWorkspaces),
+    [local, remote, connections, statuses, pairings, versions, serverWorkspaces]
   )
 }
 

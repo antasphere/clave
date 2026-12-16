@@ -47,7 +47,16 @@ const g = vi.hoisted(() => ({
   catalog: null as unknown,
   usageLines: {} as Record<string, string>,
   /** What each connection's tabs used today (PRDCT-4551). */
-  harnessLines: {} as Record<string, string>
+  harnessLines: {} as Record<string, string>,
+  /** The Claude account the workspace names (PRDCT-6183), and whether the
+   *  source finds it (a label gone suggests no connection). */
+  claudeAccount: undefined as string | undefined,
+  noSuggestion: false,
+  /** The window's active workspace, and the server it belongs to (null: this Mac). */
+  active: 'ws',
+  activeServer: null as string | null,
+  /** The kind the agent button replays. */
+  setupKind: 'claude' as string
 }))
 
 vi.mock('@clave/ui/components', () => {
@@ -111,13 +120,21 @@ vi.mock('../../store/usage-store', () => ({
   useCodexAccountsUsage: select(() => ({ byAccount: {} }))
 }))
 vi.mock('../../store/workspace-store', () => ({
-  useWorkspaceStore: select(() => ({ activeWorkspaceId: 'ws' })),
-  getWorkspaceById: () => ({ id: 'ws', rootDir: '/repo' }),
-  workspaceServer: () => null
+  useWorkspaceStore: select(() => ({ activeWorkspaceId: g.active })),
+  getWorkspaceById: () => ({
+    id: g.active,
+    rootDir: '/repo',
+    ...(g.claudeAccount !== undefined && { claudeAccount: g.claudeAccount })
+  }),
+  workspaceServer: (id: string | null) => (id === g.active ? g.activeServer : null)
 }))
 vi.mock('../../store/launch-prefs', () => ({
   useLaunchPrefsStore: select(() => ({ byWorkspace: {} })),
-  getLastAgentSetup: () => ({ kind: 'claude', dangerousMode: false, model: 'claude-opus-5-5' })
+  getLastAgentSetup: () => ({
+    kind: g.setupKind,
+    dangerousMode: false,
+    ...(g.setupKind === 'claude' && { model: 'claude-opus-5-5' })
+  })
 }))
 vi.mock('../../lib/launch-session', () => ({
   launchSession: async (request: unknown) => {
@@ -189,7 +206,7 @@ vi.mock('../../lib/launch-source', () => {
         usable: !g.spent.has(`${a.id}:${model}`),
         suggested: false
       }))
-      const pick = list.find((c) => c.usable)
+      const pick = g.noSuggestion ? undefined : list.find((c) => c.usable)
       if (pick) pick.suggested = true
       return list
     },
@@ -198,7 +215,28 @@ vi.mock('../../lib/launch-source', () => {
     usageLine: (id: string) => g.usageLines[id] ?? null,
     harnessUsageLine: (id: string) => g.harnessLines[id] ?? null
   }
-  return { localLaunchSource: () => source, serverLaunchSource: () => source }
+  // A server's source suggests the account its workspace names when it is
+  // handed that workspace (`serverLaunchSource`'s fourth argument), as the
+  // real one does through `connectionsForModel`; without it, the pool's pick.
+  const serverSource = (
+    serverId: string,
+    name: string,
+    _settings: unknown,
+    workspaceId?: unknown
+  ): typeof source => ({
+    ...source,
+    serverId,
+    name,
+    connections: (family: string, model: string | undefined) => {
+      const list = source.connections(family, model)
+      const named =
+        family === 'claude' && workspaceId === g.active && g.claudeAccount !== undefined
+          ? list.find((c) => c.label === g.claudeAccount)
+          : undefined
+      return named ? list.map((c) => ({ ...c, suggested: c.id === named.id })) : list
+    }
+  })
+  return { localLaunchSource: () => source, serverLaunchSource: serverSource }
 })
 
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -233,7 +271,78 @@ beforeEach(() => {
   g.catalog = null
   g.usageLines = {}
   g.harnessLines = {}
+  g.claudeAccount = undefined
+  g.noSuggestion = false
+  g.active = 'ws'
+  g.activeServer = null
+  g.setupKind = 'claude'
   vi.stubGlobal('window', {})
+})
+
+describe("the agent button's account, in a workspace naming a Claude account (PRDCT-6183)", () => {
+  const agentTitle = (html: string): string =>
+    /data-launcher-agent="[^"]*"[^>]*title="([^"]*)"|title="([^"]*)"[^>]*data-launcher-agent/
+      .exec(html)
+      ?.slice(1)
+      .find(Boolean) ?? ''
+  it('names the label as written, not found, when the source finds no account of it', () => {
+    g.claudeAccount = 'Gone login'
+    g.noSuggestion = true
+    expect(agentTitle(render())).toContain('Gone login (not found)')
+  })
+  it('says how many accounts carry the label when it is on more than one', () => {
+    const claude = g.accounts.claude
+    g.accounts.claude = [
+      { id: 'a1', label: 'Build login', title: 'Build login', headroom: null },
+      { id: 'a2', label: 'Build login', title: 'Build login', headroom: null }
+    ]
+    try {
+      g.claudeAccount = 'Build login'
+      g.noSuggestion = true
+      expect(agentTitle(render())).toContain('Build login (2 accounts)')
+    } finally {
+      g.accounts.claude = claude
+    }
+  })
+  it("on a server's workspace, names that server's account of the label, not the pool's pick", () => {
+    const claude = g.accounts.claude
+    g.accounts.claude = [
+      { id: 'srv-other', label: 'Other login', title: 'Other login', headroom: null },
+      { id: 'srv-build', label: 'Build login', title: 'Build login', headroom: null }
+    ]
+    try {
+      g.active = 'clave-owner:workspace:srv:acme'
+      g.activeServer = 'srv'
+      g.claudeAccount = 'Build login'
+      expect(agentTitle(render())).toContain('· Build login —')
+    } finally {
+      g.accounts.claude = claude
+    }
+  })
+  it('a Codex button never says "(not found)", whatever the workspace names', () => {
+    const codex = g.accounts.codex
+    g.accounts.codex = [
+      { id: 'default', label: 'Default', title: 'Default', headroom: null },
+      { id: 'k2', label: 'Second key', title: 'Second key', headroom: null }
+    ]
+    try {
+      g.setupKind = 'codex'
+      g.claudeAccount = 'Gone login'
+      g.noSuggestion = true
+      const title = agentTitle(render())
+      expect(title).not.toContain('(not found)')
+      expect(title).toContain('· Default —')
+    } finally {
+      g.accounts.codex = codex
+    }
+  })
+  it('names the suggested account when the label is found, and the selection elsewhere, as before', () => {
+    g.claudeAccount = 'Build login'
+    expect(agentTitle(render())).toContain('· Work —')
+    g.claudeAccount = undefined
+    g.noSuggestion = true
+    expect(agentTitle(render())).toContain('· Work —')
+  })
 })
 
 describe('the rows are the installed harnesses', () => {

@@ -51,9 +51,31 @@ export type GroupTerminal = typeof GroupTerminal.Type
 export const GroupView = Schema.Struct({
   url: Schema.String,
   title: Schema.optional(Schema.String),
-  terminalId: Schema.optional(Schema.NullOr(Schema.String))
+  terminalId: Schema.optional(Schema.NullOr(Schema.String)),
+  /** PRDCT-4500: the other loopback ports of this machine the page calls
+   *  (`PagePorts` in `sessions.ts`, the same rule as a tab's page). */
+  ports: Schema.optional(
+    Schema.Array(Schema.Number.pipe(Schema.int(), Schema.between(1, 65535))).pipe(
+      Schema.maxItems(16)
+    )
+  )
 })
 export type GroupView = typeof GroupView.Type
+
+/** A page button of a live group (PRDCT-6246): the server that serves it and its key there. */
+export const SidebarGroupPage = Schema.Struct({
+  key: Schema.String,
+  id: Schema.String,
+  title: Schema.String,
+  icon: Schema.optional(Schema.String),
+  color: Schema.optional(Schema.String),
+  serverId: Schema.String,
+  source: Schema.optional(Schema.String),
+  /** An add-on's toolbar page (PRDCT-6340), drawn on the row where its
+   *  workspace's toolbar is not the one on screen. */
+  placement: Schema.optional(Schema.Literal('toolbar'))
+})
+export type SidebarGroupPage = typeof SidebarGroupPage.Type
 
 export const SidebarGroup = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -63,6 +85,8 @@ export const SidebarGroup = Schema.Struct({
   cwd: Schema.NullOr(Schema.String),
   terminals: Schema.Array(GroupTerminal),
   prompt: Schema.optional(Schema.NullOr(Schema.String)),
+  /** The `+`'s prompt once the add-ons wrapped it (PRDCT-6246); never pinned. */
+  launchPrompt: Schema.optional(Schema.NullOr(Schema.String)),
   rootSession: Schema.optional(Schema.Boolean),
   /** The pin the group was launched from, by its id (PRDCT-4830). */
   templateId: Schema.optional(Schema.NonEmptyString),
@@ -71,6 +95,8 @@ export const SidebarGroup = Schema.Struct({
   autoNamed: Schema.optional(Schema.Boolean),
   color: Schema.optional(Schema.NullOr(Schema.String)),
   view: Schema.optional(Schema.NullOr(GroupView)),
+  /** The group's page buttons (PRDCT-6246). */
+  pages: Schema.optional(Schema.Array(SidebarGroupPage)),
   workspaceId: Schema.optional(Schema.String)
 })
 export type SidebarGroup = typeof SidebarGroup.Type

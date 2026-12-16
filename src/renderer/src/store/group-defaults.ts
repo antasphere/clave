@@ -16,6 +16,9 @@ export interface GroupDefaults {
   /** RAW brief — @-tokens are substituted at press time, against the group's
    *  own cwd, so a group that moves keeps expanding them correctly. */
   prompt: string | null
+  /** The brief as the add-ons wrapped it (PRDCT-6246), null when they did not:
+   *  what the `+` launches with, never pinned. */
+  launchPrompt?: string
   /** Start the session at the workspace root instead of the group's cwd. */
   rootSession: boolean
 }
@@ -33,8 +36,8 @@ export interface GroupDefaults {
  *  open at the root but say nothing still wants its `+` to land there. */
 function entrySession(sessions: PinnedGroupSession[]): PinnedGroupSession | null {
   return (
-    sessions.find((s) => s.rootSession && s.prompt) ??
-    sessions.find((s) => s.prompt) ??
+    sessions.find((s) => s.rootSession && (s.launchPrompt ?? s.prompt)) ??
+    sessions.find((s) => s.launchPrompt ?? s.prompt) ??
     sessions[0] ??
     null
   )
@@ -54,6 +57,7 @@ export function resolveGroupDefaults(pg: Pick<PinnedGroup, 'prompt' | 'sessions'
   const entry = entrySession(pg.sessions)
   return {
     prompt: pg.prompt ?? entry?.prompt ?? null,
+    ...(!pg.prompt && entry?.launchPrompt ? { launchPrompt: entry.launchPrompt } : {}),
     rootSession: entry?.rootSession === true
   }
 }

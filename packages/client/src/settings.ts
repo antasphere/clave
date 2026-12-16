@@ -119,6 +119,8 @@ export type AddWorkspaceResult = typeof S.AddWorkspace.success.Type
 export interface AddWorkspaceInput {
   readonly rootDir: string
   readonly key?: string
+  /** The Claude account's label (PRDCT-6183). */
+  readonly claudeAccount?: string
   readonly name?: string
   /** Absolute, or relative to the root. */
   readonly profileFile?: string | null
@@ -504,6 +506,7 @@ export function settingsClient(callApi: Call): SettingsClient {
               payload: {
                 rootDir: input.rootDir,
                 ...(input.key !== undefined && { key: input.key }),
+                ...(input.claudeAccount !== undefined && { claudeAccount: input.claudeAccount }),
                 ...(input.name !== undefined && { name: input.name }),
                 ...(input.profileFile !== undefined && { profileFile: input.profileFile }),
                 ...origin(from)

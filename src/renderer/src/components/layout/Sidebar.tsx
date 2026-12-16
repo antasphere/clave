@@ -1,3 +1,4 @@
+import { hasLanding, openGroupLanding } from '../../store/page-store'
 import { FleetRequestHost } from '../fleet/FleetControls'
 import { closeTab } from '../../lib/close-tab'
 import { ownerOf, isRemoteKey } from '../../lib/fleet-identity'
@@ -33,6 +34,7 @@ import { TelemetryNoticeBanner } from '../help/TelemetryNoticeBanner'
 import { FeedbackBanner, FeedbackDialogHost } from '../help/FeedbackBanner'
 import { SessionLauncher } from './SessionLauncher'
 import { GroupSwitcher, type SwitcherEntry } from './GroupSwitcher'
+import { useSidebarPrefsStore } from '../../store/sidebar-prefs-store'
 import { launchSession } from '../../lib/launch-session'
 import {
   agentAcceptsPrompt,
@@ -89,7 +91,6 @@ import { useProviderConnectionsStore } from '../../store/provider-connections-st
 import { AccountSwitchRow, AccountUsagePreview } from './AccountSwitchMenu'
 import { effectiveSwitchMode, loadAccountPolicy } from '../../store/account-policy-store'
 import { startAccountPolicy } from '../../lib/account-policy'
-import { WordmarkStrip } from './Wordmark'
 import { ScrollArea } from '@clave/ui/components'
 import { shortcutLabel } from '../../store/keymap-store'
 import {
@@ -515,6 +516,11 @@ export function Sidebar(): React.JSX.Element {
   // the list, not a property of the workspace, and it should not survive a
   // restart the way a hidden group does.
   const [groupFilter, setGroupFilter] = useState<string | null>(null)
+  // The switcher is off unless Appearance turns it on; Cmd+F shows it for one search,
+  // and a query typed meanwhile keeps it until cleared.
+  const switcherPref = useSidebarPrefsStore((s) => s.groupSwitcherShown)
+  const searchRevealed = useSidebarPrefsStore((s) => s.searchRevealed)
+  const switcherShown = switcherPref || searchRevealed || searchQuery.length > 0
 
   // Sessions that exist only as the hidden half of something else — a group
   // terminal's shell, a session view's serving process. They must never render
@@ -749,8 +755,11 @@ export function Sidebar(): React.JSX.Element {
   // A filter pointing at a group that has gone away — closed, emptied, or left
   // behind by a workspace switch — falls back to All rather than showing an
   // empty list whose only way out is a chip that is no longer there.
+  // Hidden, the switcher's filter would have no way back to All: the list shows whole.
   const activeGroupFilter =
-    groupFilter && groups.some((g) => g.id === groupFilter && g.sessionIds.length > 0)
+    switcherShown &&
+    groupFilter &&
+    groups.some((g) => g.id === groupFilter && g.sessionIds.length > 0)
       ? groupFilter
       : null
 
@@ -1051,9 +1060,11 @@ export function Sidebar(): React.JSX.Element {
     await launchSession({
       setup: getLastAgentSetup(workspaceId),
       cwd,
-      initialPrompt: group.prompt
-        ? substituteTokens(group.prompt, root, group.cwd ?? root ?? '')
-        : undefined,
+      // The add-ons' wrapping of the brief (PRDCT-6246), else the brief.
+      initialPrompt:
+        (group.launchPrompt ?? group.prompt)
+          ? substituteTokens(group.launchPrompt ?? group.prompt!, root, group.cwd ?? root ?? '')
+          : undefined,
       groupId
     })
   }, [])
@@ -2050,28 +2061,30 @@ export function Sidebar(): React.JSX.Element {
           // Collapsed group: expand it and select
           toggleGroupCollapsed(group.id)
           selectSessions(group.sessionIds)
-          if (group.view) setActiveGroupView(group.id)
+          // Its view, else its first page (PRDCT-6246).
+          openGroupLanding(group)
         } else if (allSelected) {
-          if (group.view && state.activeGroupViewId !== group.id) {
-            // Selected but showing the mosaic: bring the attached view back
-            // before any collapse.
+          if (hasLanding(group) && state.activeGroupViewId !== group.id) {
+            // Selected but showing the mosaic: bring the attached view (or
+            // the first page) back before any collapse.
             selectSessions(group.sessionIds)
-            setActiveGroupView(group.id)
+            openGroupLanding(group)
           } else {
             // Already selected and expanded: collapse it
             toggleGroupCollapsed(group.id)
           }
         } else {
-          // Not selected: select it — a group carrying a view opens on it
+          // Not selected: select it — a group carrying a view opens on it,
+          // one carrying pages on its first (PRDCT-6246)
           selectSessions(group.sessionIds)
-          if (group.view) setActiveGroupView(group.id)
+          openGroupLanding(group)
         }
         if (group.sessionIds.length > 0) {
           selectionAnchorRef.current = group.sessionIds[0]
         }
       }
     },
-    [selectSessions, toggleGroupCollapsed, setActiveGroupView]
+    [selectSessions, toggleGroupCollapsed]
   )
 
   const clearRenaming = useCallback(() => setRenamingId(null), [])
@@ -2164,12 +2177,6 @@ export function Sidebar(): React.JSX.Element {
 
   return (
     <div className="flex flex-col h-full bg-surface-50">
-      {/* The app's draggable top band — the traffic-light clearance, the mark,
-          and the offset the first panel below it starts at. Shared with the
-          Settings and Extensions sidebars, which replace this one whole; see
-          Wordmark.tsx. */}
-      <WordmarkStrip />
-
       {/* Session launcher — pinned above the scroll area so it never scrolls
           away with the session list. (The workspace switcher used to sit here;
           it lives in the toolbar now, behind the workspace name.) */}
@@ -2180,19 +2187,25 @@ export function Sidebar(): React.JSX.Element {
 
       {/* Group switcher — pinned under the launcher for the same reason: the way to
           get back to All must not scroll away with the list it narrowed. */}
-      <div className="px-2 pt-1 flex-shrink-0">
-        <GroupSwitcher
-          entries={shownSwitcherEntries}
-          value={activeGroupFilter}
-          onPick={handleSwitcherPick}
-          onAll={handleSwitcherAll}
-          onAddGroup={() => setGroupPickerOpen(true)}
-          addGroupActive={groupPickerOpen}
-          search={searchQuery}
-          onSearchChange={setSearchQuery}
-          onSearchSubmit={handleSearchSubmit}
-        />
-      </div>
+      {switcherShown && (
+        <div className="px-2 pt-1 flex-shrink-0">
+          <GroupSwitcher
+            entries={shownSwitcherEntries}
+            value={activeGroupFilter}
+            onPick={handleSwitcherPick}
+            onAll={handleSwitcherAll}
+            onAddGroup={() => setGroupPickerOpen(true)}
+            addGroupActive={groupPickerOpen}
+            search={searchQuery}
+            onSearchChange={setSearchQuery}
+            onSearchSubmit={handleSearchSubmit}
+            onSearchBlur={() => {
+              if (!useSessionStore.getState().searchQuery)
+                useSidebarPrefsStore.getState().setSearchRevealed(false)
+            }}
+          />
+        </div>
+      )}
 
       {/* The seam the list scrolls under. The switcher above is pinned, so the
           cards pass BEHIND it — and with nothing between them they slid up into

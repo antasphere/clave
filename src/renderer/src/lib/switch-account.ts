@@ -1,4 +1,10 @@
 import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
+import {
+  serverWorkspaceAccount,
+  serverWorkspaceNamesClaudeAccount,
+  workspaceClaudeAccountId,
+  workspaceNamesClaudeAccount
+} from './workspace-account'
 import { ownerOf } from './fleet-identity'
 import { serverSettingsReady } from '../store/server-settings-state'
 import { useAccountPolicyStore } from '../store/account-policy-store'
@@ -56,13 +62,29 @@ export function sessionAccountId(session: Session, provider: AccountProvider): s
   return sessionAccountIdOf(session, provider)
 }
 
+// The account a workspace of this Mac names (PRDCT-6183) lives in a module
+// of its own, which the launch memory (`launch-prefs.ts`) reads without this
+// one's stores; re-exported here for the launch and the tools.
+export { workspaceClaudeAccountId, workspaceNamesClaudeAccount }
+
 /** This Mac's pool, for a launch on this Mac. */
 function poolAccounts(provider: AccountProvider): PoolAccount[] {
   return poolOf(ownerAccountView(LOCAL_SERVER_ID, provider))
 }
 
+/** A Claude session the policy never moves at a limit (PRDCT-6183): one of a
+ *  workspace of this Mac that names a Claude account. A person's pick from
+ *  the account menu still moves it (`switchSessionAccount`, never the
+ *  policy). */
+export function heldByWorkspaceAccount(session: Session): boolean {
+  return accountProviderOf(session) === 'claude' && workspaceNamesClaudeAccount(session.workspaceId)
+}
+
 /** The pool's pick for a new session. A named account is honored; when no
- *  account is named, the selected account is used while it has headroom, else
+ *  account is named, the account the launch's workspace names (PRDCT-6183)
+ *  and no other (no rotation at its limit, no recommendation over it; a
+ *  label that no longer resolves throws), else the selected account, is
+ *  used while it has headroom, else
  *  the next one along. The launch setting can opt into the menu recommendation.
  *  `model` is the model the launch will run (the `.clave` file's, the agent
  *  call's): a Claude account is judged for THAT model's caps, so a Fable
@@ -71,17 +93,20 @@ function poolAccounts(provider: AccountProvider): PoolAccount[] {
 export function accountForLaunch(
   provider: 'claude',
   preferredId?: string,
-  model?: string
+  model?: string,
+  workspaceId?: string | null
 ): ClaudeProfile
 export function accountForLaunch(
   provider: 'codex',
   preferredId?: string,
-  model?: string
+  model?: string,
+  workspaceId?: string | null
 ): CodexAccount
 export function accountForLaunch(
   provider: AccountProvider,
   preferredId?: string,
-  model?: string
+  model?: string,
+  workspaceId?: string | null
 ): ClaudeProfile | CodexAccount {
   const selected =
     provider === 'codex'
@@ -95,6 +120,20 @@ export function accountForLaunch(
     if (explicitAccountId(poolAccounts(provider), preferredId)) {
       return provider === 'codex' ? getCodexAccount(preferredId) : getClaudeProfile(preferredId)
     }
+  }
+  // In a workspace naming a Claude account (PRDCT-6183), Claude only: an
+  // account picked that is on this Mac is kept as it is (a person's pick,
+  // never rotated); nothing picked, or a pick that is no account any more (a
+  // remembered id of a removed account), is that workspace's account as it
+  // is, before the pool's pick, so one project's work never runs on another
+  // project's sign-in.
+  if (provider === 'claude') {
+    const picked =
+      preferredId !== undefined &&
+      useClaudeProfileStore.getState().profiles.some((p) => p.id === preferredId)
+    const named = picked ? undefined : workspaceClaudeAccountId(workspaceId)
+    if (named !== undefined) return getClaudeProfile(named)
+    if (picked && workspaceNamesClaudeAccount(workspaceId)) return getClaudeProfile(preferredId)
   }
   const id = pickAccount({
     accounts: poolAccounts(provider),
@@ -112,20 +151,29 @@ export function accountForLaunch(
  *  of that server, never on one of this Mac's (PRDCT-4328); null while the
  *  server's list is not read yet. No session: this Mac's pool. */
 export function landingForSession(
-  session: { id: string } | undefined,
+  session: { id: string; workspaceId?: string | null } | undefined,
   provider: AccountProvider,
   model?: string
 ): { account: { id: string; label: string }; summary: AccountUsageSummary | undefined } | null {
   const view = session ? sessionAccountView(session, provider) : null
+  // A move to Claude in a workspace naming a Claude account (PRDCT-6183)
+  // lands on that account, as a launch naming none does: this Mac's, or the
+  // server's of that label. A label that no longer resolves throws the
+  // workspace's refusal, never a landing on another account or on Default.
+  const workspaceId = session?.workspaceId
   if (!view || !view.remote) {
     const account =
       provider === 'codex'
         ? accountForLaunch('codex', undefined, model)
-        : accountForLaunch('claude', undefined, model)
+        : accountForLaunch('claude', undefined, model, workspaceId)
     const usage = ownerAccountView(LOCAL_SERVER_ID, provider).usage[account.id]
     return { account, summary: claudeUsageForModel(usage, model) }
   }
   if (!view.known) return null
+  if (provider === 'claude' && serverWorkspaceNamesClaudeAccount(workspaceId, view.owner)) {
+    const account = serverWorkspaceAccount(workspaceId, view.accounts)
+    if (account) return { account, summary: claudeUsageForModel(view.usage[account.id], model) }
+  }
   const id = pickAccount({
     accounts: poolOf(view),
     usage: viewUsageForModel(view, model),
@@ -141,12 +189,15 @@ export function landingForSession(
 export function resolveAccountRef(
   provider: AccountProvider,
   ref: string | undefined,
-  model?: string
+  model?: string,
+  workspaceId?: string | null
 ): ClaudeProfile | CodexAccount {
   if (!ref || ref === 'any') {
+    // Nothing named, or `any`, in a workspace naming a Claude account: that
+    // one (PRDCT-6183); `any` is not a pick. Elsewhere, the pool's pick.
     return provider === 'codex'
       ? accountForLaunch('codex', undefined, model)
-      : accountForLaunch('claude', undefined, model)
+      : accountForLaunch('claude', undefined, model, workspaceId)
   }
   if (provider === 'codex') {
     const { accounts } = useCodexAccountStore.getState()
@@ -172,6 +223,19 @@ export function resolveSessionAccountRef(
 ): { id: string; label: string } {
   const view = sessionAccountView(session, provider)
   if (!view.known) throw new Error("The server's accounts are not read yet; try again in a moment")
+  // `any` on a Claude tab of a workspace naming a Claude account (PRDCT-6183)
+  // is that account, not the pool's next: `any` is not a pick. A label that
+  // no longer resolves throws the workspace's refusal.
+  if (ref === 'any' && provider === 'claude') {
+    const named = workspaceClaudeAccountId(session.workspaceId)
+    const account = named !== undefined ? view.accounts.find((a) => a.id === named) : undefined
+    if (account) return account
+    // A server's workspace: its label is matched in that server's own list,
+    // the one its spawn reads (`workspaceClaudeAccountId` leaves a server's
+    // workspace to it), by the same rule.
+    const onServer = serverWorkspaceAccount(session.workspaceId, view.accounts)
+    if (onServer) return onServer
+  }
   if (ref === 'any') {
     const next = nextAccountFor(session)
     if (!next) throw new Error('No other account of this provider has headroom')
@@ -243,7 +307,8 @@ export interface ModelConnection {
 export function connectionsForModel(
   provider: AccountProvider,
   model: string | undefined,
-  owner: string = LOCAL_SERVER_ID
+  owner: string = LOCAL_SERVER_ID,
+  workspaceId?: string | null
 ): ModelConnection[] {
   const view = ownerAccountView(owner, provider)
   const pool = poolOf(view)
@@ -251,7 +316,32 @@ export function connectionsForModel(
   const open = (a: PoolAccount): boolean =>
     a.usable && (a.fallback === true || !isExhausted(usage[a.id]))
   let suggestedId: string | undefined
-  if (owner === LOCAL_SERVER_ID) {
+  // A workspace of this Mac naming a Claude account (PRDCT-6183): a launch
+  // naming none lands on that account, at its limit too, so it is the one
+  // suggested; a label that no longer resolves suggests none (the launch is
+  // refused, its notice says why).
+  const held =
+    owner === LOCAL_SERVER_ID && provider === 'claude' && workspaceNamesClaudeAccount(workspaceId)
+  // The same on a server (the project machine's case): a workspace of THAT
+  // server naming a Claude account suggests that server's account of the
+  // label, matched in its own list, at its limit too; none when it is gone.
+  const heldOnServer =
+    owner !== LOCAL_SERVER_ID &&
+    provider === 'claude' &&
+    serverWorkspaceNamesClaudeAccount(workspaceId, owner)
+  if (held) {
+    try {
+      suggestedId = workspaceClaudeAccountId(workspaceId)
+    } catch {
+      suggestedId = undefined
+    }
+  } else if (heldOnServer) {
+    try {
+      suggestedId = serverWorkspaceAccount(workspaceId, view.accounts)?.id
+    } catch {
+      suggestedId = undefined
+    }
+  } else if (owner === LOCAL_SERVER_ID) {
     const pick =
       provider === 'codex'
         ? accountForLaunch('codex', undefined, model)

@@ -380,7 +380,9 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
     profileFile: ws.profileFile,
     createdAt: ws.createdAt,
     // The key pairs it with a Mac workspace of the same key (PRDCT-5822).
-    ...(typeof ws.key === 'string' && { key: ws.key })
+    ...(typeof ws.key === 'string' && { key: ws.key }),
+    // The Claude account its sessions run on when none is picked (PRDCT-6183).
+    ...(typeof ws.claudeAccount === 'string' && { claudeAccount: ws.claudeAccount })
   })
   const publishWorkspaces = (serverId: string, list: readonly Workspace[], stamp: Stamp): void => {
     const last = stamps.get(serverId)
@@ -502,7 +504,13 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       const previous = connections
       connections = Array.isArray(next) ? next : []
       for (const old of previous) {
-        if (!connections.some((c) => c.id === old.id && c.enabled)) {
+        // Kept only while it is still enabled at the same address with the
+        // same credential: a stamp that moved (a token or an address replaced
+        // by another window or by `clave server add`) connects again.
+        const kept = connections.some(
+          (c) => c.id === old.id && c.enabled && c.url === old.url && c.stamp === old.stamp
+        )
+        if (!kept) {
           invalidate(old.id)
           if (!connections.some((c) => c.id === old.id)) lastSnapshots.delete(old.id)
           watched.get(old.id)?.off()
@@ -1419,6 +1427,7 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
       const request = {
         rootDir: normalFolder(typed),
         ...(input.key !== undefined && { key: input.key }),
+        ...(input.claudeAccount !== undefined && { claudeAccount: input.claudeAccount }),
         ...(input.name !== undefined && { name: input.name }),
         ...(input.profileFile !== undefined && { profileFile: input.profileFile })
       }
@@ -1876,10 +1885,90 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
         (b, wireId) => b.api.artefacts.revokeArtefactLink(wireId, target, tokenId)
       )
   }
+  // ── PRDCT-6246: a group's pages, on the server that read its `.clave`: a
+  // connected server's preview is framed through a loopback port of this Mac
+  // (`forwards:open`), as an artefact's is, its forward kept per hold. ──
+  type PagesAPI = ElectronAPI['pages']
+  const pageHolds = new Map<string, { serverId: string; lease: string; forward: ForwardOpened }>()
+  const pages: PagesAPI = {
+    hold: async (serverId, key, holdId) => {
+      if (serverId === LOCAL_SERVER_ID) return local.pages.hold(serverId, key, holdId)
+      const { api } = await backing(serverId)
+      const held = await api.addons.holdPage(key, holdId)
+      const state = held.state as Awaited<ReturnType<PagesAPI['state']>>
+      const known = holdId === undefined ? undefined : pageHolds.get(holdId)
+      if (!held.preview) {
+        if (known) {
+          pageHolds.delete(holdId!)
+          releaseForward(known.forward)
+        }
+        return { holdId: held.holdId, state, url: null, ttlMs: null }
+      }
+      if (known && known.serverId === serverId && known.lease === held.preview.lease) {
+        if (held.holdId !== holdId) {
+          pageHolds.delete(holdId!)
+          pageHolds.set(held.holdId, known)
+        }
+        return { holdId: held.holdId, state, url: known.forward.url, ttlMs: held.preview.ttlMs }
+      }
+      // A new lease: the new forward opens before the old one goes.
+      const forward = (await ports.invoke(
+        'forwards:open',
+        serverId,
+        held.preview.lease
+      )) as ForwardOpened
+      if (known) {
+        pageHolds.delete(holdId!)
+        releaseForward(known.forward)
+      }
+      pageHolds.set(held.holdId, { serverId, lease: held.preview.lease, forward })
+      return { holdId: held.holdId, state, url: forward.url, ttlMs: held.preview.ttlMs }
+    },
+    release: async (serverId, key, holdId) => {
+      if (serverId === LOCAL_SERVER_ID) return local.pages.release(serverId, key, holdId)
+      const known = pageHolds.get(holdId)
+      if (known) pageHolds.delete(holdId)
+      try {
+        await (await backing(serverId)).api.addons.releasePage(key, holdId)
+      } finally {
+        if (known) releaseForward(known.forward)
+      }
+    },
+    rebuild: async (serverId, key) =>
+      serverId === LOCAL_SERVER_ID
+        ? local.pages.rebuild(serverId, key)
+        : ((await (await backing(serverId)).api.addons.rebuildPage(key)) as Awaited<
+            ReturnType<PagesAPI['rebuild']>
+          >),
+    state: async (serverId, key) =>
+      serverId === LOCAL_SERVER_ID
+        ? local.pages.state(serverId, key)
+        : ((await (await backing(serverId)).api.addons.pageState(key)) as Awaited<
+            ReturnType<PagesAPI['state']>
+          >),
+    variants: async (serverId, key) =>
+      serverId === LOCAL_SERVER_ID
+        ? local.pages.variants(serverId, key)
+        : ((await (await backing(serverId)).api.addons.pageVariants(key)) as Awaited<
+            ReturnType<PagesAPI['variants']>
+          >),
+    onChanged: (cb) =>
+      both(
+        local.pages.onChanged(cb),
+        eventListener('page.changed', (event, owner) =>
+          cb(owner, {
+            key: event.key,
+            state: event.state as Awaited<ReturnType<PagesAPI['state']>>,
+            updated: event.updated
+          })
+        )
+      )
+  }
   const api: ElectronAPI = {
     ...local,
     ...shared,
     artefacts,
+    pages,
     sessionsList: async () => {
       const own = await local.sessionsList()
       return [...own, ...connections.flatMap((c) => lastSnapshots.get(c.id)?.sessions ?? [])]

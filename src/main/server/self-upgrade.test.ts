@@ -21,11 +21,13 @@ import { dirname, join, resolve } from 'node:path'
 import { CapabilityUnavailable } from '@clave/contract/errors'
 import { InvalidUpgradeVersion, type ServerUpgradeStatus } from '@clave/contract/server-info'
 import {
+  CONTAINER_RUN,
   NOT_SCRIPT_INSTALLED,
   UPGRADE_IDLE_MS,
   createSelfUpgrade,
   readInstallFacts,
   readRunStatus,
+  runsInContainer,
   runFailure,
   scriptRunner,
   serverVersion,
@@ -189,7 +191,7 @@ describe('the install facts of a daemon', () => {
     [['--daemon', '--install-name', 'clave-server', '--install-ref', 'v3.0.0']],
     [['--daemon', '--install-script', FACTS.script, '--install-ref', 'v3.0.0']]
   ])('is unsupported without all three: %j', (argv) => {
-    expect(readInstallFacts(argv)).toEqual({ reason: NOT_SCRIPT_INSTALLED })
+    expect(readInstallFacts(argv, false)).toEqual({ reason: NOT_SCRIPT_INSTALLED })
   })
   it('refuses a name the script would refuse, and a relative script', () => {
     const base = ['--daemon', '--install-ref', 'v3.0.0']
@@ -205,6 +207,57 @@ describe('the install facts of a daemon', () => {
         'scripts/install-server.sh'
       ])
     ).toHaveProperty('reason')
+  })
+})
+
+// PRDCT-6182: a daemon a container runs, started by hand, is upgraded by a
+// new image, so it says so rather than asking to be installed with the script.
+describe('a daemon in a container', () => {
+  const none = (): boolean => false
+  const only =
+    (file: string) =>
+    (asked: string): boolean =>
+      asked === file
+  it('knows it from its --container flag, with no file to find', () => {
+    expect(runsInContainer(['--daemon', '--container'], none)).toBe(true)
+  })
+  it.each(['/.dockerenv', '/run/.containerenv'])('knows it from %s', (file) => {
+    expect(runsInContainer(['--daemon'], only(file))).toBe(true)
+  })
+  it('is not one a new image upgrades when systemd runs in it', () => {
+    const systemd = (file: string): boolean =>
+      file === '/.dockerenv' || file === '/run/systemd/system'
+    expect(runsInContainer(['--daemon'], systemd)).toBe(false)
+    expect(runsInContainer(['--daemon', '--container'], systemd)).toBe(true)
+  })
+  it('is not in one without the flag or either file', () => {
+    const asked: string[] = []
+    expect(
+      runsInContainer(['--daemon'], (file) => {
+        asked.push(file)
+        return false
+      })
+    ).toBe(false)
+    expect(asked).toEqual(['/.dockerenv', '/run/.containerenv'])
+  })
+  it('is upgraded by a new image when the script did not install it', () => {
+    expect(readInstallFacts(['--daemon', '--container'])).toEqual({ reason: CONTAINER_RUN })
+    expect(readInstallFacts(['--daemon'], true)).toEqual({ reason: CONTAINER_RUN })
+    expect(CONTAINER_RUN).toBe('runs in a container: upgrade it by building a new image')
+  })
+  it('is upgraded by a new image even when the script installed it there (no service to restart)', () => {
+    const argv = [
+      '--daemon',
+      '--install-name',
+      FACTS.name,
+      '--install-script',
+      FACTS.script,
+      '--install-ref',
+      FACTS.ref
+    ]
+    expect(readInstallFacts([...argv, '--container'])).toEqual({ reason: CONTAINER_RUN })
+    expect(readInstallFacts(argv, true)).toEqual({ reason: CONTAINER_RUN })
+    expect(readInstallFacts(argv, false)).toEqual(FACTS)
   })
 })
 

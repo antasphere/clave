@@ -22,6 +22,9 @@ import { DiffViewer } from '../files/DiffViewer'
 import { NewSessionButton } from '../session/NewSessionButton'
 import { PaneEmpty } from './PaneEmpty'
 import { GroupViewPanel } from './GroupViewPanel'
+import { KeptPagesLayer } from './KeptPagesLayer'
+import { isToolbarOwner, pageId, toolbarOwner, usePageStore } from '../../store/page-store'
+import { usePinnedStore } from '../../store/pinned-store'
 import { SessionViewPanel } from './SessionViewPanel'
 import { usePluginMainPanelOpen } from '../plugins/plugin-ui-store'
 import { settleOnReveal } from '../../lib/settle-on-reveal'
@@ -156,12 +159,32 @@ export function TerminalGrid(): React.JSX.Element {
 
   // Re-validate the active group view — the id may be stale (group deleted,
   // view detached, workspace switched); a stale id silently falls back to the grid.
+  // A page (PRDCT-6246) takes the group-view layer when it is the page the
+  // window shows and its owner's layer is up: a live group of the workspace
+  // on screen, or that workspace's toolbar (PRDCT-6340).
+  const shownPage = usePageStore((s) => s.shown)
+  const keptPages = usePageStore((s) => s.kept)
+  const pinnedGroups = usePinnedStore((s) => s.pinnedGroups)
+  const pageGroup =
+    shownPage &&
+    shownPage.groupId === activeGroupViewId &&
+    // Drawn only from the kept pages: one dropped by `prune` is gone.
+    !!keptPages.pages[pageId(shownPage.page.serverId, shownPage.page.key)] &&
+    (shownPage.groupId === toolbarOwner(activeWorkspaceId) ||
+      (!isToolbarOwner(shownPage.groupId) &&
+        groups.some((g) => g.id === shownPage.groupId && inActiveWorkspace(g, activeWorkspaceId))))
+      ? shownPage
+      : null
+  const shownPageId = pageGroup ? pageId(pageGroup.page.serverId, pageGroup.page.key) : null
   const viewGroup =
-    (activeGroupViewId &&
+    (!pageGroup &&
+      activeGroupViewId &&
       groups.find(
         (g) => g.id === activeGroupViewId && g.view && inActiveWorkspace(g, activeWorkspaceId)
       )) ||
     null
+  /** Something over the mosaic in the group-view layer: a view or a page. */
+  const layerUp = Boolean(viewGroup || pageGroup)
 
   // Same re-validation for a session's view — the id may be stale (session
   // closed, view detached, workspace switched); stale falls back to the grid.
@@ -238,9 +261,7 @@ export function TerminalGrid(): React.JSX.Element {
   )
 
   const alone =
-    selectedSessionIds.length === 1 && !viewGroup && !viewSession
-      ? selectedSessionIds[0]
-      : undefined
+    selectedSessionIds.length === 1 && !layerUp && !viewSession ? selectedSessionIds[0] : undefined
   const linkedActive = alone ? linked.find((d) => d.sessionId === alone && !d.hidden) : undefined
   const artefactActive =
     alone && !linkedActive && shownArtefacts.has(alone) ? artefacts[alone] : undefined
@@ -265,10 +286,25 @@ export function TerminalGrid(): React.JSX.Element {
     KEPT_ARTEFACTS
   )
 
+  // The pages (PRDCT-6246) in the group-view layer, every one kept mounted
+  // (PRDCT-6340): KeptPagesLayer draws them and drops those no pin carries.
+  const pagesLayer = <KeptPagesLayer kept={keptPages} shownId={shownPageId} pins={pinnedGroups} />
+
+  // No tab and no file: the pane's empty state. The pages stay mounted in it,
+  // in the same place of the tree as below (the third child), so a toolbar
+  // page shows in a workspace with no session open, and a kept one lives on
+  // when the last tab closes.
   if (sessions.length === 0 && fileTabs.length === 0) {
     return (
-      <div className="flex-1 flex items-center justify-center overflow-hidden">
-        <PaneEmpty kind="none" action={<NewSessionButton />} />
+      <div className="flex-1 relative overflow-hidden">
+        {!pageGroup && (
+          <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
+            <PaneEmpty kind="none" action={<NewSessionButton />} />
+          </div>
+        )}
+        {/* No group view without a tab. */}
+        {null}
+        {pagesLayer}
       </div>
     )
   }
@@ -292,7 +328,7 @@ export function TerminalGrid(): React.JSX.Element {
     >
       {/* Nothing selected: the pane's empty state, over the mosaic that
           stays mounted beneath it. */}
-      {!hasSelection && !viewGroup && !viewSession && (
+      {!hasSelection && !layerUp && !viewSession && (
         <div className="absolute inset-0 flex items-center justify-center z-10">
           <PaneEmpty kind="select" />
         </div>
@@ -321,6 +357,8 @@ export function TerminalGrid(): React.JSX.Element {
         </div>
       ))}
 
+      {pagesLayer}
+
       {/* A session's attached web view replaces its terminal the same way;
           the grid below stays mounted (hidden) so the terminal keeps running.
           The two are mutually exclusive: setting either active id clears the
@@ -331,13 +369,13 @@ export function TerminalGrid(): React.JSX.Element {
           key={s.id}
           className="absolute inset-0"
           style={
-            !viewGroup && s.id === viewSession?.id
+            !layerUp && s.id === viewSession?.id
               ? undefined
               : { visibility: 'hidden', pointerEvents: 'none' }
           }
-          aria-hidden={!viewGroup && s.id === viewSession?.id ? undefined : true}
+          aria-hidden={!layerUp && s.id === viewSession?.id ? undefined : true}
         >
-          <SessionViewPanel session={s} active={!viewGroup && s.id === viewSession?.id} />
+          <SessionViewPanel session={s} active={!layerUp && s.id === viewSession?.id} />
         </div>
       ))}
 
@@ -466,7 +504,7 @@ export function TerminalGrid(): React.JSX.Element {
           // DOM order wins. The grid comes second, so the terminal painted over
           // the view's body while leaving its header visible. The group-view
           // path never showed it because it has always hidden the grid.
-          ...(viewGroup || viewSession ? { visibility: 'hidden' as const } : {})
+          ...(layerUp || viewSession ? { visibility: 'hidden' as const } : {})
         }}
       >
         {orderedSessions.map((session) => {
@@ -543,7 +581,7 @@ export function TerminalGrid(): React.JSX.Element {
                     visible={
                       gridVisible &&
                       isSelected &&
-                      !viewGroup &&
+                      !layerUp &&
                       !viewSession &&
                       inActiveWorkspace(session, activeWorkspaceId)
                     }

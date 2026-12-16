@@ -97,6 +97,15 @@ export interface LaunchOptionsInput {
   readonly connections: (pool: ConnectionPoolId, harness: Harness) => readonly PooledConnection[]
   readonly selectedConnectionId: (pool: ConnectionPoolId) => string | undefined
   readonly preferRecommended: boolean
+  /** The account the caller's workspace names for an open naming none
+   *  (PRDCT-6183), as that open resolves it: the account, suggested as it is
+   *  (strict: no rotation at its limit, no recommendation over it), or the
+   *  sentence that open is refused with when the label no longer resolves,
+   *  said as the harness's connection note with nothing suggested. Absent or
+   *  undefined, the usual pick. */
+  readonly workspaceConnection?: (
+    pool: AccountPoolId
+  ) => { readonly id: string } | { readonly refusal: string } | undefined
   /** The remembered chat model when none is named. */
   readonly launchModel: (pool: string, profileId: string | undefined) => string | undefined
   /** What a tab on a stored provider connection starts on when the open
@@ -350,11 +359,23 @@ function harnessOptions(
     undefined
   )
   const providerSuggested = providerPick.ok ? providerPick.connection.id : null
+  // The caller's workspace naming an account of this harness's pool
+  // (PRDCT-6183): that one, or the refusal, never the pool's rotation.
+  const named = accountPool ? input.workspaceConnection?.(accountPool) : undefined
   const connections: ConnectionOption[] = pools.flatMap((pool) => {
     const rows = input.connections(pool, harness)
-    const suggested = isAccountPoolId(pool)
-      ? suggestedConnection(rows, input.selectedConnectionId(pool), input.preferRecommended, model)
-      : providerSuggested
+    const suggested = !isAccountPoolId(pool)
+      ? providerSuggested
+      : pool === accountPool && named !== undefined
+        ? 'id' in named
+          ? named.id
+          : null
+        : suggestedConnection(
+            rows,
+            input.selectedConnectionId(pool),
+            input.preferRecommended,
+            model
+          )
     return rows.map((c) => {
       const start = isAccountPoolId(pool) ? undefined : input.providerStartModel?.(id, c.id)
       const startNote = isAccountPoolId(pool) || start ? undefined : input.providerStartNote?.(id)
@@ -414,11 +435,13 @@ function harnessOptions(
     models,
     connections,
     connectionNote:
-      pools.length === 0 || (!accountPool && all.length === 0)
-        ? `Clave holds no connection for ${harness.name}: it runs on the login inside the harness.`
-        : !accountPool
-          ? `Clave holds stored connections for ${harness.name}: name one as account (a label, an id, or "any" for the suggested one, the first with a key); with no account, it runs on the login inside the harness.`
-          : null,
+      named !== undefined && 'refusal' in named
+        ? named.refusal
+        : pools.length === 0 || (!accountPool && all.length === 0)
+          ? `Clave holds no connection for ${harness.name}: it runs on the login inside the harness.`
+          : !accountPool
+            ? `Clave holds stored connections for ${harness.name}: name one as account (a label, an id, or "any" for the suggested one, the first with a key); with no account, it runs on the login inside the harness.`
+            : null,
     profiles: profiles.map((p) => ({
       id: p.id,
       name: p.name,

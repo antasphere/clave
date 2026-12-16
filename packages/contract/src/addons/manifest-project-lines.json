@@ -1,0 +1,38 @@
+[
+  {
+    "text": "project: acme\n",
+    "project": "acme"
+  },
+  {
+    "text": "project: 'acme'\n",
+    "project": "acme"
+  },
+  {
+    "text": "project: \"acme\"\n",
+    "project": "acme"
+  },
+  {
+    "text": "project: acme  # comment\n",
+    "project": "acme"
+  },
+  {
+    "text": "\ufeffproject: acme\nname: ACME\n",
+    "project": "acme"
+  },
+  {
+    "text": "  project: acme\n",
+    "project": null
+  },
+  {
+    "text": "name: ACME\r\nproject: acme\r\n",
+    "project": "acme"
+  },
+  {
+    "text": "project: \" acme \"\n",
+    "project": " acme "
+  },
+  {
+    "text": "{\"project\":\"acme\"}\n",
+    "project": null
+  }
+]

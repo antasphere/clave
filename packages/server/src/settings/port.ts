@@ -64,6 +64,8 @@ export type AddWorkspaceResult = typeof Settings.AddWorkspace.success.Type
 export interface AddWorkspaceInput {
   readonly rootDir: string
   readonly key?: string
+  /** The Claude account's label (PRDCT-6183). */
+  readonly claudeAccount?: string
   readonly name?: string
   readonly profileFile?: string | null
 }

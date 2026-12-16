@@ -236,6 +236,13 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   'artefacts.onChanged': routed,
   'artefacts.onPreviewExited': routed,
   'artefacts.onPresentRequested': routed,
+  // ── PRDCT-6246: a group's pages, on the server that read its `.clave` (by its id) ──
+  'pages.hold': routed,
+  'pages.release': routed,
+  'pages.rebuild': routed,
+  'pages.state': routed,
+  'pages.variants': routed,
+  'pages.onChanged': routed,
   'presentation.show': localBecause(
     "the window is this Mac's: a server tab's preview reaches it through the forward its hold opened"
   ),
@@ -316,6 +323,9 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   githubPullMerge: local,
   checkPort: local,
   probeServerUrl: local,
+  // PRDCT-4500: main asks the server the id names; nothing acts on this Mac's loopback.
+  serverViewProfile: localBecause("main's profile of the named server; the server is asked by id"),
+  probeServerViewUrl: localBecause("main asks the named server, never this Mac's loopback"),
   serverSetupScan: local,
   serverSetupInstallStatus: local,
   serverSetupInstall: local,

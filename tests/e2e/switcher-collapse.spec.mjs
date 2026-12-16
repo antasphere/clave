@@ -92,6 +92,10 @@ export async function run(t) {
   seedTrustedRoots(DIR, [ROOT])
 
   const { app, win } = await launchApp(DIR)
+  // The switcher is off by default (Appearance): these checks need it on.
+  await win.evaluate(() =>
+    window.__claveSidebarPrefsStoreForTests.getState().setGroupSwitcherShown(true)
+  )
   const HEAD_ONLY = await headOnly(win)
   try {
     // ── At rest with nothing running: the head row and nothing else ──

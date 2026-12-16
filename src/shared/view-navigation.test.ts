@@ -40,6 +40,41 @@ describe('decideNavigation', () => {
   })
 })
 
+describe("decideNavigation in a server's profile (PRDCT-4500)", () => {
+  const SERVER_HOME = 'http://localhost:3000/'
+
+  it('denies an https address on a loopback host: never the server, never this Mac', () => {
+    for (const target of [
+      'https://localhost:3000/',
+      'https://127.0.0.1:8443/x',
+      'https://[::1]:4000/',
+      'https://app.localhost/'
+    ])
+      expect(decideNavigation(SERVER_HOME, target, { server: true }), target).toBe('deny')
+  })
+
+  it('keeps an http loopback address in the pane, the server reaches it', () => {
+    expect(decideNavigation(SERVER_HOME, 'http://localhost:3000/next', { server: true })).toBe(
+      'in-pane'
+    )
+    expect(decideNavigation(SERVER_HOME, 'http://127.0.0.1:5173/', { server: true })).toBe(
+      'in-pane'
+    )
+  })
+
+  it('applies the other rules as for any guest', () => {
+    expect(decideNavigation(SERVER_HOME, 'https://example.com/', { server: true })).toBe('external')
+    expect(decideNavigation(SERVER_HOME, 'file:///etc/hosts', { server: true })).toBe('deny')
+  })
+
+  it('leaves an https loopback address in the pane for a guest of this Mac', () => {
+    expect(decideNavigation(SERVER_HOME, 'https://localhost:3000/')).toBe('in-pane')
+    expect(decideNavigation(SERVER_HOME, 'https://localhost:3000/', { server: false })).toBe(
+      'in-pane'
+    )
+  })
+})
+
 describe('decideNavigation on a page served from disk', () => {
   const FILE_HOME = 'clave-preview://a1b2c3/dash.html'
 

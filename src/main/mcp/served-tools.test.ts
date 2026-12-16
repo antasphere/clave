@@ -255,6 +255,29 @@ describe('serveCommand', () => {
     expect(await view({ url: null })).toEqual({ groupId: 'g', view: null })
   })
 
+  it('setGroupView carries the ports a localhost page names, and refuses them elsewhere (PRDCT-4500)', async () => {
+    const h = setup({ layouts: [layout('wA', [group('g')])] })
+    const view = (p: Record<string, unknown>): Promise<unknown> =>
+      serveCommand('setGroupView', { groupId: 'g', ...p }, h.ctx())
+    expect(await view({ url: 'http://localhost:3000', ports: [4000, 3000, 4000] })).toEqual({
+      groupId: 'g',
+      view: { url: 'http://localhost:3000', title: undefined, terminalId: null, ports: [4000] }
+    })
+    expect(h.argsOf('sidebar.setGroupView').at(-1)).toEqual({
+      windowKey: 'wA',
+      groupId: 'g',
+      view: { url: 'http://localhost:3000', terminalId: null, ports: [4000] }
+    })
+    const before = h.argsOf('sidebar.setGroupView').length
+    await expect(view({ url: 'https://docs.example.test', ports: [4000] })).rejects.toThrow(
+      "ports applies to a page on this server's own localhost."
+    )
+    await expect(view({ url: 'http://localhost:3000', ports: 'many' })).rejects.toThrow(
+      'ports must be a list'
+    )
+    expect(h.argsOf('sidebar.setGroupView')).toHaveLength(before)
+  })
+
   describe('moveSession', () => {
     const world = (): Partial<World> => ({
       layouts: [
@@ -402,6 +425,34 @@ describe('serveCommand', () => {
       expect(h.argsOf('sidebar.updateTerminal')).toEqual([
         { windowKey: 'wA', groupId: 'g', terminalId: 'term-1', patch: { sessionId: 'new-s' } }
       ])
+    })
+
+    it("carries the ports with the group's page, and refuses them without groupView (PRDCT-4500)", async () => {
+      const h = setup(world())
+      const p = {
+        groupId: 'g',
+        command: 'dev',
+        serverUrl: 'http://localhost:3000',
+        groupView: true,
+        ports: [3001],
+        launch: false
+      }
+      await serveCommand('addGroupTerminal', p, h.ctx())
+      expect(h.argsOf('sidebar.setGroupView')).toEqual([
+        {
+          windowKey: 'wA',
+          groupId: 'g',
+          view: { url: 'http://localhost:3000', title: 'dev', terminalId: 'term-1', ports: [3001] }
+        }
+      ])
+      const added = h.argsOf('sidebar.addTerminal').length
+      await expect(
+        serveCommand('addGroupTerminal', { ...p, groupView: undefined }, h.ctx())
+      ).rejects.toThrow("ports goes with groupView: they are the ports of the group's page.")
+      await expect(
+        serveCommand('addGroupTerminal', { ...p, serverUrl: 'https://docs.example.test' }, h.ctx())
+      ).rejects.toThrow("ports applies to a page on this server's own localhost.")
+      expect(h.argsOf('sidebar.addTerminal')).toHaveLength(added)
     })
   })
 
@@ -1008,6 +1059,48 @@ describe('launchOptions, served: what this machine can launch', () => {
       expect(accountForLaunch(facts, 'claude', 'opus').id).toBe('sooner')
       expect(await suggested(true)).toEqual(['sooner'])
       expect(await suggested(false)).toEqual(['later'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // PRDCT-6183, verifier T1: the window's workspace naming a Claude account
+  // is what an open naming none lands on, strictly, so it is the one
+  // suggested, at its limit too; a label that no longer resolves is said.
+  it("suggests the account the window's workspace names and no other, or says why it cannot", async () => {
+    vi.useFakeTimers({ now: NOW })
+    try {
+      const h = setup()
+      const claude: ServedPoolAccount[] = [
+        { id: 'default', label: 'Default', usable: true, usage: week(20) },
+        { id: 'build', label: 'Build login', usable: true, usage: week(100, NOW + 86_400_000) }
+      ]
+      const claudeOf = async (
+        label: string | undefined
+      ): Promise<LaunchOptions['harnesses'][number]> =>
+        (
+          (await serveCommand(
+            'launchOptions',
+            {},
+            full(h, {
+              accounts: (pool) => (pool === 'claude' ? claude : []),
+              useRecommendedAccount: () => true,
+              workspaceClaudeAccount: (id) => (id === 'ws1' ? label : undefined),
+              workspaceName: (id) => (id === 'ws1' ? 'Client A' : undefined)
+            })
+          )) as LaunchOptions
+        ).harnesses.find((x) => x.id === 'claude')!
+      const named = await claudeOf('Build login')
+      expect(named.connections.filter((c) => c.suggested).map((c) => c.id)).toEqual(['build'])
+      expect(named.connectionNote).toBeNull()
+      // No account named: the usual pick, off the spent one.
+      const none = await claudeOf(undefined)
+      expect(none.connections.filter((c) => c.suggested).map((c) => c.id)).toEqual(['default'])
+      const gone = await claudeOf('Gone login')
+      expect(gone.connections.some((c) => c.suggested)).toBe(false)
+      expect(gone.connectionNote).toBe(
+        'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+      )
     } finally {
       vi.useRealTimers()
     }

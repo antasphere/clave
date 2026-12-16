@@ -7,3 +7,4 @@
  */
 export * from './files'
 export * from './trust'
+export * from '../addons/light'

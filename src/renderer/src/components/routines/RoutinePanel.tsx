@@ -37,6 +37,7 @@ import { claudeModelName } from '../../../../shared/claude-models'
 import { useRoutinesStore } from '../../store/routines-store'
 import { useSessionStore } from '../../store/session-store'
 import type { RoutineSurface } from './routine-servers'
+import { workspacePlacementWords } from './routine-sections'
 import { rememberTab, rememberedTab, type PanelTab } from './panel-tab'
 import { adoptServerStartedSessions } from '../../lib/adopt-record'
 import { describeCron } from '../../../../main/routines/cron'
@@ -85,6 +86,12 @@ export function RoutinePanel({
   const view = surface.view
   const remote = surface.serverId !== LOCAL_SERVER_ID
   const created = view.routine.origin === 'created'
+  // An add-on's routine (PRDCT-6246): the person pauses and resumes it, and
+  // runs it now even while it is paused; the add-on keeps its definition.
+  const addon = view.routine.source?.startsWith('addon:')
+    ? view.routine.source.slice('addon:'.length)
+    : null
+  const placementWords = workspacePlacementWords(surface.placement)
   const viewer = useRoutinesStore((s) => s.viewer)
   const error = useRoutinesStore((s) => s.error)
   const runNow = useRoutinesStore((s) => s.runNow)
@@ -303,8 +310,17 @@ export function RoutinePanel({
               : view.routine.paused
                 ? 'Paused'
                 : `${describeCron(view.routine.schedule)}${next ? ` · next ${next}` : ''}`}
-            {surface.runsOn === 'server' ? ` · on ${surface.serverName}` : ''}
+            {placementWords
+              ? // A workspace placement says what it is (PRDCT-6246), then the
+                // machine that holds the workspace when one runs it.
+                ` · ${placementWords.where}${
+                  surface.runsOn === 'server' && surface.reachable ? ` (${surface.serverName})` : ''
+                }`
+              : surface.runsOn === 'server'
+                ? ` · on ${surface.serverName}`
+                : ''}
             {created ? ' · created here' : ''}
+            {addon ? ` · from add-on ${addon}` : ''}
           </span>
         </div>
       </div>
@@ -321,12 +337,17 @@ export function RoutinePanel({
             data-testid="routine-run-again"
             aria-label="Run now"
             disabled={
-              running || !!view.routine.invalid || !surface.reachable || !!view.routine.paused
+              running ||
+              !!view.routine.invalid ||
+              !surface.reachable ||
+              (!!view.routine.paused && !addon)
             }
             tooltip={
               !surface.reachable
-                ? `Runs on ${surface.serverName}, not connected`
-                : view.routine.paused
+                ? surface.problem === 'unknown' && placementWords
+                  ? placementWords.nobody
+                  : `Runs on ${surface.serverName}, not connected`
+                : view.routine.paused && !addon
                   ? 'Paused: resume it to run it'
                   : running
                     ? 'A run is in flight'
@@ -376,6 +397,27 @@ export function RoutinePanel({
                 <CheckIcon className="menu-glyph" />
                 Dismiss
               </button>
+              {addon && (
+                <>
+                  <div className="menu-sep" />
+                  <button
+                    role="menuitem"
+                    className="menu-item"
+                    data-testid="routine-pause"
+                    onClick={() => {
+                      setMenuOpen(false)
+                      void pause(surface, view.routine.key, !view.routine.paused)
+                    }}
+                  >
+                    {view.routine.paused ? (
+                      <PlayIcon className="menu-glyph" />
+                    ) : (
+                      <PauseIcon className="menu-glyph" />
+                    )}
+                    {view.routine.paused ? 'Resume' : 'Pause'}
+                  </button>
+                </>
+              )}
               {created && (
                 <>
                   <div className="menu-sep" />

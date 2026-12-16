@@ -16,6 +16,9 @@ import { ADD_WORKSPACE_REFUSALS, type Workspace } from '../shared/workspace-type
 export type AddWorkspaceInput = {
   rootDir: string
   key?: string
+  /** The Claude account's label (PRDCT-6183); such a server's registry may
+   *  not keep it, and checks it against no account. */
+  claudeAccount?: string
   name?: string
   /** Absolute, or relative to the root. */
   profileFile?: string | null
@@ -101,7 +104,8 @@ export async function addWorkspaceOnOlderServer(
       rootDir,
       profileFile,
       createdAt: Date.now(),
-      ...(input.key !== undefined && { key: input.key })
+      ...(input.key !== undefined && { key: input.key }),
+      ...(input.claudeAccount !== undefined && { claudeAccount: input.claudeAccount })
     }
     const written = await api.settings.workspaces.updateRegistry([...current, workspace], origin, {
       revision: state.revision,

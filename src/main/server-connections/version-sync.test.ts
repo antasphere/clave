@@ -10,6 +10,7 @@ import type {
   ServerVersionDecision,
   ServerVersionStatus
 } from '../../../packages/contract/src/fleet'
+import { CONTAINER_RUN } from '../../../packages/contract/src/release-version'
 import type { ServerInfo, ServerUpgradeStatus } from '../../../packages/contract/src/server-info'
 import {
   UPGRADE_POLL_MS,
@@ -103,6 +104,21 @@ describe('the decision for one server', () => {
       serverVersion: '3.0.0-beta.8',
       command: 'bash ~/install-server.sh --ref v3.0.0-beta.9'
     })
+  })
+
+  it('gives a container-run server its reason and no command: a new image upgrades it (PRDCT-6182)', () => {
+    const decided = decide(
+      info('3.0.0-beta.8', {
+        installRef: null,
+        upgrade: { supported: false, reason: CONTAINER_RUN, state: 'idle' }
+      })
+    )
+    expect(decided).toMatchObject({
+      kind: 'unsupported',
+      reason: 'runs in a container: upgrade it by building a new image',
+      serverVersion: '3.0.0-beta.8'
+    })
+    expect(decided).not.toHaveProperty('command')
   })
 
   it('gives an app-run server no command: it updates with the app (V1-F1)', () => {

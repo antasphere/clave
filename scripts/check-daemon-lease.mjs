@@ -249,13 +249,28 @@ try {
     assert.equal(next.token, endpoint.token)
     assert.equal(fs.existsSync(stale), false)
     await stop(recovered)
-    // Same boot and same actually live PID must stay conservative.
+    // Same boot and same actually live PID, with no start time recorded (a
+    // claim an older release wrote, or any claim where /proc is not readable),
+    // must stay conservative.
     const live = join(claims, `${lease.bootId}_${process.pid}_${attempt}.claim`)
     fs.writeFileSync(live, '', { mode: 0o600 })
     await rejected(launch(data))
     assert.equal(fs.existsSync(live), true)
     fs.unlinkSync(live)
     passed.push('previous boot with live reused PID recovers; same boot refuses')
+    // Where /proc is readable (Linux), a claim records the start time of its
+    // process: a live PID of this boot that now runs another process than the
+    // one recorded (a container's PID reused after an unclean stop, PRDCT-6182)
+    // is a dead claim.
+    if (fs.existsSync(`/proc/${process.pid}/stat`)) {
+      const recycled = join(claims, `${lease.bootId}_${process.pid}_${attempt}.claim`)
+      fs.writeFileSync(recycled, JSON.stringify({ startTime: '1' }), { mode: 0o600 })
+      const again = launch(data)
+      await healthy(await discovery(data, again))
+      assert.equal(fs.existsSync(recycled), false)
+      await stop(again)
+      passed.push('same boot, live PID recorded with another start time recovers')
+    }
   }
   fs.writeFileSync(
     join(run, 'proof.json'),

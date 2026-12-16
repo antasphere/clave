@@ -13,6 +13,7 @@ import {
   densityIndex,
   useSessionStore
 } from '../../store/session-store'
+import { useSidebarPrefsStore } from '../../store/sidebar-prefs-store'
 import { useWorkTrackerStore } from '../../store/work-tracker-store'
 import { UI_FONTS } from '../../lib/ui-font'
 import { availableMarks, resolveMark, LOGO_MARK } from '../../lib/marks'
@@ -917,10 +918,18 @@ function GitSection(): React.JSX.Element {
 function SidebarWidgetsSection(): React.JSX.Element {
   const workTrackerEnabled = useWorkTrackerStore((s) => s.enabled)
   const setWorkTrackerEnabled = useWorkTrackerStore((s) => s.setEnabled)
+  const groupSwitcherShown = useSidebarPrefsStore((s) => s.groupSwitcherShown)
+  const setGroupSwitcherShown = useSidebarPrefsStore((s) => s.setGroupSwitcherShown)
 
   return (
     <SettingsSection title="Sidebar widgets">
       <SettingsCard>
+        <ToggleRow
+          label="Group switcher"
+          description="All, the group search and a chip per group, under the launcher. Off, Cmd+F still opens the search."
+          checked={groupSwitcherShown}
+          onChange={setGroupSwitcherShown}
+        />
         <ToggleRow
           label="Work Tracker"
           description="Daily work time, break reminders and weekly trends in the sidebar."

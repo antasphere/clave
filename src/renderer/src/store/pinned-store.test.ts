@@ -5,6 +5,9 @@ import type { SessionGroup, Session, PinnedGroup } from './session-types'
 const mocks = vi.hoisted(() => ({
   launch: vi.fn(),
   resolveAccount: vi.fn(),
+  // PRDCT-6183: the account a workspace names, by workspace id.
+  workspaceAccountId: vi.fn<(id: string | null | undefined) => string | undefined>(() => undefined),
+  workspaceNamesAccount: vi.fn<(id: string | null | undefined) => boolean>(() => false),
   launchModel: vi.fn<(provider: string) => Promise<string | undefined>>(async () => undefined),
   // What pinned-store subscribed to the session store with at load: the sync of
   // a group's name and colour to its linked pin.
@@ -23,7 +26,11 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 vi.mock('../lib/launch-session', () => ({ launchSession: mocks.launch }))
-vi.mock('../lib/switch-account', () => ({ resolveAccountRef: mocks.resolveAccount }))
+vi.mock('../lib/switch-account', () => ({
+  resolveAccountRef: mocks.resolveAccount,
+  workspaceClaudeAccountId: mocks.workspaceAccountId,
+  workspaceNamesClaudeAccount: mocks.workspaceNamesAccount
+}))
 vi.mock('../lib/launch-model', () => ({ rememberedLaunchModel: mocks.launchModel }))
 vi.mock('./claude-profile-store', () => ({ getClaudeProfile: vi.fn() }))
 vi.mock('./codex-account-store', () => ({ getCodexAccount: vi.fn() }))
@@ -337,9 +344,147 @@ it("judges a pinned session's account for the model its chat will run (PRDCT-430
   await pinned.togglePinnedGroup('pin')
   expect(mocks.launchModel).toHaveBeenCalledWith('claude', undefined, localWorkspace)
   expect(mocks.launchModel).toHaveBeenCalledWith('codex', undefined, localWorkspace)
-  expect(mocks.resolveAccount).toHaveBeenCalledWith('claude', 'Work', 'claude-opus-5-5')
-  expect(mocks.resolveAccount).toHaveBeenCalledWith('codex', 'Codex work', undefined)
+  // The pin's workspace goes along: one naming a Claude account starts a
+  // session naming none on it (PRDCT-6183).
+  expect(mocks.resolveAccount).toHaveBeenCalledWith(
+    'claude',
+    'Work',
+    'claude-opus-5-5',
+    localWorkspace
+  )
+  expect(mocks.resolveAccount).toHaveBeenCalledWith(
+    'codex',
+    'Codex work',
+    undefined,
+    localWorkspace
+  )
   expect(mocks.launch).not.toHaveBeenCalled()
+})
+
+// PRDCT-6183: a pinned session naming no account, in a workspace whose
+// Claude account label no longer resolves, is refused in the group's
+// notification and never starts on the Default.
+it('refuses a pinned session naming no account when its workspace label no longer resolves, never the Default', async () => {
+  const localWorkspace = 'local-ws'
+  workspace.useWorkspaceStore.setState({
+    activeWorkspaceId: localWorkspace,
+    workspaces: [
+      { id: localWorkspace, name: 'Local', rootDir: '/repo', profileFile: null, createdAt: 1 }
+    ],
+    serverWorkspaces: {}
+  })
+  mocks.launchModel.mockImplementation(async () => undefined)
+  const refusal =
+    'The workspace "Local" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+  mocks.resolveAccount.mockImplementation(() => {
+    throw new Error(refusal)
+  })
+  const notify = vi.fn(async () => {})
+  window.electronAPI.showNotification = notify as never
+  const spawn = window.electronAPI.spawnSession as ReturnType<typeof vi.fn>
+  spawn.mockImplementation(async (cwd: string) => ({
+    id: `s-${spawn.mock.calls.length}`,
+    cwd,
+    folderName: 'project',
+    alive: true
+  }))
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const p: PinnedGroup = {
+    ...pin(),
+    workspaceId: localWorkspace,
+    filePath: '/repo/default.clave',
+    rootDir: '/repo',
+    sessions: [
+      { ...pin().sessions[0], codexMode: false, claudeMode: true, account: undefined },
+      pin().sessions[1]
+    ]
+  }
+  pinned.usePinnedStore.setState({ pinnedGroups: [p] })
+  await pinned.togglePinnedGroup('pin')
+  expect(mocks.resolveAccount).toHaveBeenCalledWith('claude', undefined, undefined, localWorkspace)
+  expect(notify).toHaveBeenCalledWith({ title: 'Server group', body: refusal, sessionId: '' })
+  // The Agent never started; the terminal beside it did.
+  expect(spawn).toHaveBeenCalledTimes(1)
+  expect(spawn.mock.calls[0][1]).toMatchObject({ claudeMode: false })
+  expect(spawn.mock.calls[0][1]).not.toHaveProperty('claudeProfileId')
+  error.mockRestore()
+  mocks.resolveAccount.mockReset()
+})
+
+// PRDCT-6183, verifier F2: a pin saved with its workspace's label, once that
+// label is gone, is refused with the workspace's sentence, never Default;
+// outside such a workspace, the Default fallback and its notice stand.
+it("refuses a saved label that is gone in a workspace naming an account, with the workspace's sentence; elsewhere the Default fallback stands", async () => {
+  const localWorkspace = 'local-ws'
+  workspace.useWorkspaceStore.setState({
+    activeWorkspaceId: localWorkspace,
+    workspaces: [
+      { id: localWorkspace, name: 'Local', rootDir: '/repo', profileFile: null, createdAt: 1 }
+    ],
+    serverWorkspaces: {}
+  })
+  mocks.launchModel.mockImplementation(async () => undefined)
+  mocks.workspaceNamesAccount.mockImplementation((id) => id === localWorkspace)
+  // The saved label is no account; nothing named is the workspace's refusal.
+  mocks.resolveAccount.mockImplementation((_provider: string, ref: string | undefined) => {
+    throw new Error(
+      ref
+        ? `Unknown Claude account "${ref}". Available: "Default" (default)`
+        : 'The workspace "Local" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+  })
+  const notify = vi.fn(async () => {})
+  window.electronAPI.showNotification = notify as never
+  const spawn = window.electronAPI.spawnSession as ReturnType<typeof vi.fn>
+  spawn.mockImplementation(async (cwd: string) => ({
+    id: `s-${spawn.mock.calls.length}`,
+    cwd,
+    folderName: 'project',
+    alive: true
+  }))
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const p: PinnedGroup = {
+    ...pin(),
+    workspaceId: localWorkspace,
+    filePath: '/repo/default.clave',
+    rootDir: '/repo',
+    sessions: [
+      { ...pin().sessions[0], codexMode: false, claudeMode: true, account: 'Gone login' },
+      pin().sessions[1]
+    ]
+  }
+  pinned.usePinnedStore.setState({ pinnedGroups: [p] })
+  await pinned.togglePinnedGroup('pin')
+  expect(notify).toHaveBeenCalledWith({
+    title: 'Server group',
+    body: 'The workspace "Local" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).',
+    sessionId: ''
+  })
+  expect(spawn).toHaveBeenCalledTimes(1)
+  expect(spawn.mock.calls[0][1]).not.toHaveProperty('claudeProfileId')
+  // The same pin in a workspace naming no account: the Default, and the notice.
+  const profiles = await import('./claude-profile-store')
+  ;(profiles.getClaudeProfile as ReturnType<typeof vi.fn>).mockReturnValue({
+    id: 'default',
+    label: 'Default'
+  })
+  mocks.workspaceNamesAccount.mockImplementation(() => false)
+  notify.mockClear()
+  spawn.mockClear()
+  pinned.usePinnedStore.setState({ pinnedGroups: [{ ...p, activeGroupId: null }] })
+  await pinned.togglePinnedGroup('pin')
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({
+      body: 'Account "Gone login" is not set up on this Mac: "Agent" starts on the Default account.'
+    })
+  )
+  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(spawn.mock.calls[0][1]).toMatchObject({ claudeProfileId: 'default' })
+  ;(profiles.getClaudeProfile as ReturnType<typeof vi.fn>).mockReset()
+  error.mockRestore()
+  mocks.resolveAccount.mockReset()
+  mocks.workspaceNamesAccount.mockReset()
+  mocks.workspaceNamesAccount.mockImplementation(() => false)
 })
 
 // ── Pinning a live group (PRDCT-4830) ──
@@ -463,6 +608,36 @@ it('pins a live group as the group and one chat tab, never a photograph of its t
       groupView: true
     }
   ])
+})
+
+// PRDCT-6183, verifier F2: a tab on the account its workspace names is no
+// pick: the pin saves no `account`, and follows the workspace's account.
+it("pins a tab on its workspace's own Claude account with no account; another account, and the same outside such a workspace, by label", () => {
+  useLocalWorkspace()
+  const onAccount = (id: string, label: string): Session[] => [
+    tab('fix', {
+      name: 'fix',
+      claudeMode: true,
+      claudeProfileId: id,
+      claudeProfileLabel: label
+    })
+  ]
+  const pinOf = (): PinnedGroup['sessions'][number] => {
+    pinned.usePinnedStore.setState({ pinnedGroups: [] })
+    mocks.state.groups = [liveGroup({ sessionIds: ['fix'] })]
+    pinned.pinGroupFromCurrent('group-live')
+    return pinned.usePinnedStore.getState().pinnedGroups[0].sessions[0]
+  }
+  mocks.workspaceAccountId.mockImplementation((id) => (id === 'local-ws' ? 'acc-build' : undefined))
+  mocks.state.sessions = onAccount('acc-build', 'Build login')
+  expect(pinOf()).not.toHaveProperty('account')
+  // Another account, picked by a person: saved by label.
+  mocks.state.sessions = onAccount('acc-2', 'Second')
+  expect(pinOf()).toMatchObject({ account: 'Second' })
+  // A workspace naming no account: the label as before.
+  mocks.workspaceAccountId.mockImplementation(() => undefined)
+  mocks.state.sessions = onAccount('acc-build', 'Build login')
+  expect(pinOf()).toMatchObject({ account: 'Build login' })
 })
 
 it('pins a group Clave named as a declared one: no flag on the pin nor in its .clave, and the group named for good (PRDCT-5179)', async () => {
@@ -991,4 +1166,101 @@ it('moves the saved pin and its tab when Re-sync meets a group that moved and ke
   pinned.resyncPinnedGroup('group-live')
   expect(pinOf()).toMatchObject({ name: 'Clave', cwd: '/repo/moved' })
   expect(pinOf().sessions).toMatchObject([{ name: 'Clave', cwd: '/repo/moved' }])
+})
+
+it("draws a toolbar page on no row of the project's own workspace, and on the row everywhere else (PRDCT-6340)", () => {
+  workspace.useWorkspaceStore.setState({
+    activeWorkspaceId: 'ws-project',
+    workspaces: [
+      {
+        id: 'ws-project',
+        name: 'Acme',
+        rootDir: '/work/acme',
+        profileFile: null,
+        createdAt: 1,
+        key: 'tasks.acme'
+      },
+      {
+        id: 'ws-other-key',
+        name: 'Beta',
+        rootDir: '/work/beta',
+        profileFile: null,
+        createdAt: 1,
+        key: 'tasks.beta'
+      },
+      { id: 'ws-many', name: 'Many', rootDir: '/work', profileFile: null, createdAt: 1 }
+    ],
+    serverWorkspaces: {}
+  })
+  const pin = (workspaceId: string): PinnedGroup => ({
+    id: `pin-${workspaceId}`,
+    name: 'Acme',
+    cwd: '/work/acme',
+    color: null,
+    sessions: [],
+    terminals: [],
+    pages: [
+      {
+        id: 'board',
+        title: 'Board',
+        folder: '/out/board',
+        key: 'tasks/acme/board',
+        source: 'addon:tasks',
+        placement: 'toolbar'
+      },
+      { id: 'notes', title: 'Notes', folder: '/out/notes', key: 'tasks/acme/notes' }
+    ],
+    addons: [{ id: 'tasks', slug: 'acme', recordPath: '/work/acme', workspace: 'tasks.acme' }],
+    createdAt: 0,
+    activeGroupId: null,
+    visible: true,
+    workspaceId
+  })
+  const rowKeys = (workspaceId: string): string[] =>
+    pinned.livePagesOf(pin(workspaceId)).map((p) => p.key)
+  // The project's own workspace: the Board is on its toolbar, so not on the row.
+  expect(rowKeys('ws-project')).toEqual(['tasks/acme/notes'])
+  // Another key, or none (many projects in one workspace): both on the row.
+  expect(rowKeys('ws-other-key')).toEqual(['tasks/acme/board', 'tasks/acme/notes'])
+  expect(rowKeys('ws-many')).toEqual(['tasks/acme/board', 'tasks/acme/notes'])
+})
+
+it("writes a group's own pages back to its file, never an add-on's nor the server's key (PRDCT-6246)", async () => {
+  useLocalWorkspace()
+  const pg: PinnedGroup = {
+    id: 'pin-pages',
+    name: 'Acme',
+    cwd: '/repo/acme',
+    color: null,
+    sessions: [],
+    terminals: [],
+    pages: [
+      { id: 'board', title: 'Board', icon: 'bolt', build: 'make board', key: 'file/abc/board' },
+      {
+        id: 'tasks',
+        title: 'Tasks',
+        folder: '/repo/acme/out',
+        key: 'tasks/acme/tasks',
+        source: 'addon:tasks'
+      }
+    ],
+    addons: [{ id: 'tasks', slug: 'acme', recordPath: '/repo/acme' }],
+    createdAt: 0,
+    activeGroupId: null,
+    visible: true
+  }
+  pinned.usePinnedStore.setState({ pinnedGroups: [pg] })
+  const writeClaveFile = vi.fn(async () => {})
+  window.electronAPI = { ...window.electronAPI, writeClaveFile } as unknown as Window['electronAPI']
+  await pinned.exportClaveFile(pg.id, '/repo/.clave', 'acme.clave', false)
+  const written = (writeClaveFile.mock.calls[0] as unknown[])[1] as { pages?: unknown }
+  expect(written.pages).toEqual([
+    { id: 'board', title: 'Board', icon: 'bolt', build: 'make board' }
+  ])
+  expect(JSON.stringify(writeClaveFile.mock.calls[0])).not.toContain('addon:')
+  // The live group's buttons carry every page the server named, with their server.
+  expect(pinned.livePagesOf(pg).map((p) => [p.key, p.serverId, p.source])).toEqual([
+    ['file/abc/board', 'local', undefined],
+    ['tasks/acme/tasks', 'local', 'addon:tasks']
+  ])
 })

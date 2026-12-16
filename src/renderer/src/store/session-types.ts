@@ -498,6 +498,9 @@ export interface GroupViewConfig {
   url: string
   title?: string
   terminalId?: string | null
+  /** PRDCT-4500: the other loopback ports of the page's machine its scripts
+   *  call; a window attached to a server has them carried with the page. */
+  ports?: number[]
 }
 
 /** A session's attached web view — the fast-lane case: a workstream dashboard
@@ -512,6 +515,9 @@ export interface SessionViewConfig {
   command?: string
   /** Working directory for `command` (defaults to the owning session's cwd). */
   cwd?: string
+  /** PRDCT-4500: the other loopback ports of the page's machine its scripts
+   *  call; a window attached to a server has them carried with the page. */
+  ports?: number[]
   /** The hidden serving session, when one is running. Never persisted — a
    *  restart leaves it null and the start action respawns from `command`. */
   serverSessionId?: string | null
@@ -530,6 +536,9 @@ export interface SessionGroup {
    *  on a live group. Null/absent = the `+` launches with no prompt, exactly
    *  like the sidebar's own agent button. */
   prompt?: string | null
+  /** `prompt` once the server's add-ons wrapped it (PRDCT-6246): what the
+   *  `+` launches with. Never pinned nor written to a `.clave`. */
+  launchPrompt?: string | null
   /** The `+` starts its session at the WORKSPACE ROOT instead of the group's
    *  `cwd`. Stamped from the `.clave` entry session that gave this group its
    *  brief (`rootSession: true`) — the `+` reproduces that session, so a tab
@@ -553,6 +562,9 @@ export interface SessionGroup {
   color?: GroupTerminalColor | null
   /** Attached web view — persists with the group (serialized whole). */
   view?: GroupViewConfig | null
+  /** The group's pages (PRDCT-6246): its `.clave`'s own and its add-ons',
+   *  each a button on the group's row, shown in the group-view layer. */
+  pages?: GroupPage[]
   /** Workspace this group belongs to (see Session.workspaceId). Persists via
    *  sidebar-layout.json since groups are serialized whole. */
   workspaceId?: string
@@ -602,6 +614,60 @@ export type SettingsSection =
 
 export type ExtensionsSection = 'marketplaces' | 'mcp'
 
+/** A page of a live group (PRDCT-6246): built and served by the server that
+ *  read the group's `.clave` (`serverId`), named there by its `key`. */
+export interface GroupPage {
+  key: string
+  id: string
+  title: string
+  icon?: string
+  color?: string
+  /** The server that serves it (`LOCAL_SERVER_ID` for this Mac's). */
+  serverId: string
+  /** `addon:<id>` for an add-on's page; absent for the group's own. */
+  source?: string
+  /** An add-on's page declared for its workspace's toolbar (PRDCT-6340). */
+  placement?: 'toolbar'
+  /** The page offers variants (PRDCT-6489): an arrow beside its button lists
+   *  them, each a page of its own (`lib/page-variants.ts`). */
+  variants?: boolean
+}
+
+/** A page of a `.clave` group (PRDCT-6246), as the server's read gives it:
+ *  `build` (a command writing the page into `$PAGE_DIR`) or `folder` (a
+ *  folder served as it is), and what to `watch`. `key` and `source` are the
+ *  server's, never written back; an add-on's page (`source`) is never
+ *  written into the file. */
+export interface PinnedGroupPage {
+  id: string
+  title: string
+  /** The terminals' icon names; an unknown one falls back to the document. */
+  icon?: string
+  /** The terminals' colour names, or `#rrggbb`. */
+  color?: string
+  build?: string
+  folder?: string
+  watch?: string[]
+  key?: string
+  source?: string
+  /** Set by the server's read for an add-on's toolbar page (PRDCT-6340);
+   *  `lib/page-placement.ts` decides where it shows. Never written. */
+  placement?: 'toolbar'
+  /** Set by the server's read for an add-on's page that offers variants
+   *  (PRDCT-6489); the list command stays on the server. Never written. */
+  variants?: boolean
+}
+
+/** An add-on applied to a group by the server (PRDCT-6246): read-only. */
+export interface PinnedGroupAddon {
+  id: string
+  slug: string
+  recordPath: string
+  /** The key of the workspace that is this project (PRDCT-6340): its
+   *  toolbar shows the add-on's toolbar pages. */
+  workspace?: string
+}
+
 export interface PinnedGroupSession {
   cwd: string
   name: string
@@ -626,6 +692,9 @@ export interface PinnedGroupSession {
    *  not ids: a `.clave` is shared between machines. Claude and Codex
    *  sessions only. An unknown label falls back to the Default with a note. */
   account?: string
+  /** The prompt the session launches with once the server's add-ons wrapped
+   *  `prompt` (PRDCT-6246): read from the server, never written to a file. */
+  launchPrompt?: string
 }
 
 export interface PinnedGroupTerminal {
@@ -703,6 +772,10 @@ export interface PinnedGroup {
   terminals: PinnedGroupTerminal[]
   /** The group's routines (ADR 0004), carried through the round-trip; the server schedules them. */
   routines?: PinnedGroupRoutine[]
+  /** The group's pages (PRDCT-6246): its own, written back, and its add-ons', never. */
+  pages?: PinnedGroupPage[]
+  /** The add-ons the server applied to the group (PRDCT-6246): read-only. */
+  addons?: PinnedGroupAddon[]
   createdAt: number
   filePath?: string | null
   rootDir?: string | null // Root dir for resolving paths (null = file's parent dir)

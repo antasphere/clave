@@ -112,7 +112,10 @@ import {
   PendingRequests,
   ServerInfoPort,
   // ── The mobile wave, lane B: the write ledger ──
-  fileWriteLedgerStorage
+  fileWriteLedgerStorage,
+  // ── PRDCT-4500: a web page on this server's own loopback ──
+  LoopbackHolds,
+  allowedLoopbackPorts
 } from '@clave/server'
 import { standaloneSettingsSource } from './settings/standalone-source'
 // ── ADR 0004: the routines, this server's own scheduler ──
@@ -124,6 +127,7 @@ import { ownServerName } from './server/server-name'
 import { launchFactsFromManagers } from './routines/facts'
 import { contractPluginDir, defaultReportDir } from './routines/skill'
 import { claudeAccountsManager } from './claude-accounts'
+import { workspaceManager } from './workspace-manager'
 import { codexAccountsManager } from './codex-accounts'
 import { usageManager } from './usage-manager'
 import { codexUsageManager } from './codex-usage'
@@ -158,6 +162,8 @@ import {
 // ── PRDCT-4472: the artefacts of this server's sessions, and the pages it forwards ──
 import { ForwardRegistry } from '@clave/server/forward-registry'
 import { REGISTRY_ENV, createArtefactService } from './artefacts/service'
+// ── PRDCT-6246: the pages of its groups, built here, served by the artefacts' previews ──
+import { servePages } from './pages/service'
 import { viewerCommand } from './artefacts/slideless-viewer-command'
 import { ArtefactLinks, fileLinksStorage } from './artefacts/links'
 import { TEST_NO_ACTIVATE, TEST_NO_MACHINE_USAGE } from './test-mode'
@@ -521,7 +527,10 @@ async function main(): Promise<void> {
     preference: (key) => preferencesManager.get(key as keyof Preferences),
     launchModel: rememberedSpawnModel,
     // An account on Pi or OpenCode names a stored connection (PRDCT-4496).
-    providerConnections: providerConnectionsManager
+    providerConnections: providerConnectionsManager,
+    // The Claude account a workspace names for its sessions (PRDCT-6183).
+    workspaceClaudeAccount: (id) => workspaceManager.claudeAccountOf(id),
+    workspaceName: (id) => workspaceManager.nameOf(id)
   })
   // Lane C of the harness wave (PRDCT-4496): the stored connections reach the spawn
   wireProviderConnections(providerConnectionsManager)
@@ -619,6 +628,21 @@ async function main(): Promise<void> {
     autoInstall: !TEST_NO_ACTIVATE || Boolean(process.env[REGISTRY_ENV]),
     log: (line) => log(line)
   })
+  const pages = servePages(workspaceFilesInstance.pages, artefacts, { log: (line) => log(line) })
+  // ── PRDCT-4500: a web page on this server's own loopback ──
+  // A window attached to this server holds the port of a page it shows, on
+  // the SAME registry the forward route reads. Only a port this server's own
+  // records name is held: every tab's page, running or stopped, and every
+  // group's view and terminal address of the layouts a daemon keeps (a
+  // server run as the app's child keeps none: its windows are on its machine).
+  const loopback = new LoopbackHolds({
+    forwards,
+    allowed: () =>
+      allowedLoopbackPorts({
+        pages: ptyManager.recordedPages(),
+        groups: sidebar ? sidebar.list().flatMap((layout) => layout.groups) : []
+      })
+  })
   const server = await startEmbedded({
     ports: {
       sessions,
@@ -655,6 +679,10 @@ async function main(): Promise<void> {
       // ── PRDCT-4472: the artefacts of this server's sessions, and the pages it forwards ──
       artefacts,
       forwards,
+      // ── PRDCT-4500: the holds on a page's loopback port, on the same registry ──
+      loopback,
+      // ── PRDCT-6246: the pages of its groups ──
+      pages,
       // ── Wave 4, lane C: the agent tokens, resolved for the attached shell ──
       // A desktop may still announce its own endpoint for old servers. This
       // server owns its endpoint and never points local providers at a Mac.
@@ -718,6 +746,7 @@ async function main(): Promise<void> {
   listeningServerId = server.serverId
   // ── PRDCT-4472: the preview host written, the stale links dropped, the sweep and the turn saves armed ──
   artefacts.start()
+  pages.start()
 
   const mcp = config.daemon
     ? await startStandaloneMcp({
@@ -908,7 +937,10 @@ async function main(): Promise<void> {
     // ── ADR 0004: the scheduler's tick and viewer go with the server; the runs die with their sessions ──
     void routines.close()
     // ── PRDCT-4472: the previews go before the sessions (the preview host ends them anyway on any exit) ──
+    pages.stop()
     void artefacts.stop()
+    // ── PRDCT-4500: the loopback holds and their leases go with the server ──
+    loopback.closeAll()
     // The sessions go with the server, as they go with the app at its quit
     // (`index.ts`): a chat's CLI is a detached child of this process and
     // would outlive it; a terminal's tmux session is left for the next

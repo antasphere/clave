@@ -1,11 +1,21 @@
 import { create } from 'zustand'
-import { resourceKey, parseResourceKey } from '@clave/contract/fleet'
+import { LOCAL_SERVER_ID, resourceKey, parseResourceKey } from '@clave/contract/fleet'
 import { isRemoteKey } from '../lib/fleet-identity'
 import { launchSession } from '../lib/launch-session'
 import type { AgentSetup } from './launch-prefs'
-import { resolveAccountRef, type AccountProvider } from '../lib/switch-account'
+import {
+  resolveAccountRef,
+  workspaceClaudeAccountId,
+  workspaceNamesClaudeAccount,
+  type AccountProvider
+} from '../lib/switch-account'
 import { rememberedLaunchModel } from '../lib/launch-model'
-import type { PinnedGroupRoutine } from './session-types'
+import type {
+  GroupPage,
+  PinnedGroupAddon,
+  PinnedGroupPage,
+  PinnedGroupRoutine
+} from './session-types'
 import { getClaudeProfile } from './claude-profile-store'
 import { useAccountPolicyStore } from './account-policy-store'
 import { getCodexAccount } from './codex-account-store'
@@ -21,6 +31,7 @@ import type {
 } from './session-types'
 import { resolveGroupDefaults, resolveGroupLaunchCwd } from './group-defaults'
 import { resolveDeclaredGroupView } from '../../../shared/group-view'
+import { rowPagesOf } from '../lib/page-placement'
 import { useSessionStore } from './session-store'
 import { getActiveWorkspaceId, getWorkspaceById, workspaceServer } from './workspace-store'
 import type { ClaveFileWriteData } from '../../../preload/index.d'
@@ -30,23 +41,31 @@ import { antigravitySettingField } from '../lib/antigravity-setting-field'
 type SerializedPin = NonNullable<ClaveFileWriteData['groups']>[number]
 
 /** The `.clave` account field of a live session: its account's LABEL when it
- *  is not the Default (the file is shared between machines, ids are not). */
-function pinnedAccountField(s: {
-  claudeMode?: boolean
-  claudeAgentsMode?: boolean
-  codexMode?: boolean
-  claudeProfileId?: string
-  claudeProfileLabel?: string
-  codexAccountId?: string
-  codexAccountLabel?: string
-}): { account?: string } {
+ *  is not the Default (the file is shared between machines, ids are not).
+ *  Not when it is the account its workspace names (PRDCT-6183, `ofWorkspace`):
+ *  that one is no pick, and the pin follows the workspace's account. */
+function pinnedAccountField(
+  s: {
+    claudeMode?: boolean
+    claudeAgentsMode?: boolean
+    codexMode?: boolean
+    claudeProfileId?: string
+    claudeProfileLabel?: string
+    codexAccountId?: string
+    codexAccountLabel?: string
+  },
+  ofWorkspace?: string
+): { account?: string } {
   if (s.codexMode) {
     return s.codexAccountId && s.codexAccountId !== 'default' && s.codexAccountLabel
       ? { account: s.codexAccountLabel }
       : {}
   }
   if (s.claudeMode || s.claudeAgentsMode) {
-    return s.claudeProfileId && s.claudeProfileId !== 'default' && s.claudeProfileLabel
+    return s.claudeProfileId &&
+      s.claudeProfileId !== 'default' &&
+      s.claudeProfileId !== ofWorkspace &&
+      s.claudeProfileLabel
       ? { account: s.claudeProfileLabel }
       : {}
   }
@@ -54,12 +73,16 @@ function pinnedAccountField(s: {
 }
 
 /** The spawn and record fields for a pinned session's account (ADR 0002),
- *  the account judged for the model the session will run (PRDCT-4302). */
+ *  the account judged for the model the session will run (PRDCT-4302).
+ *  Nothing named in a workspace naming a Claude account takes that one
+ *  (PRDCT-6183), strictly: a label that no longer resolves refuses this
+ *  session, said in the group's notification, never the Default. */
 function resolvePinnedAccount(
   session: PinnedGroupSession,
   groupName: string,
   pinOtherProvider: boolean,
-  model: string | undefined
+  model: string | undefined,
+  workspaceId?: string | null
 ): {
   claudeProfileId?: string
   claudeProfileLabel?: string
@@ -79,9 +102,40 @@ function resolvePinnedAccount(
   // account instead of the one with the headroom.
   const ref = useAccountPolicyStore.getState().useRecommendedAccount ? undefined : session.account
   let account: { id: string; label: string }
+  if (!ref) {
+    try {
+      account = resolveAccountRef(provider, ref, model, workspaceId)
+    } catch (err) {
+      void window.electronAPI?.showNotification?.({
+        title: groupName,
+        body: err instanceof Error ? err.message : String(err),
+        sessionId: ''
+      })
+      throw err
+    }
+    return provider === 'codex'
+      ? { codexAccountId: account.id, codexAccountLabel: account.label }
+      : { claudeProfileId: account.id, claudeProfileLabel: account.label }
+  }
   try {
-    account = resolveAccountRef(provider, ref, model)
+    account = resolveAccountRef(provider, ref, model, workspaceId)
   } catch {
+    // In a workspace naming a Claude account (PRDCT-6183), a saved label that
+    // is no account any more counts as nothing named: the workspace's
+    // account, or its refusal, never the Default.
+    if (provider === 'claude' && workspaceNamesClaudeAccount(workspaceId)) {
+      try {
+        account = resolveAccountRef(provider, undefined, model, workspaceId)
+      } catch (err) {
+        void window.electronAPI?.showNotification?.({
+          title: groupName,
+          body: err instanceof Error ? err.message : String(err),
+          sessionId: ''
+        })
+        throw err
+      }
+      return { claudeProfileId: account.id, claudeProfileLabel: account.label }
+    }
     account = provider === 'codex' ? getCodexAccount('default') : getClaudeProfile('default')
     void window.electronAPI?.showNotification?.({
       title: groupName,
@@ -353,6 +407,8 @@ function syncToClaveFile(pg: PinnedGroup): void {
           groupView: t.groupView
         })),
         ...(p.routines?.length ? { routines: p.routines } : {}),
+        // The group's own pages (PRDCT-6246); an add-on's are the server's, never the file's.
+        ...(ownPages(p.pages).length ? { pages: ownPages(p.pages) } : {}),
         ...(p.category ? { category: p.category } : {})
       })
 
@@ -369,6 +425,59 @@ function syncToClaveFile(pg: PinnedGroup): void {
     pendingSyncs.clear()
     syncTimer = null
   }, 300)
+}
+
+// ── PRDCT-6246: a group's pages ──
+
+/** The pages a file writes: the group's own, never an add-on's, without the
+ *  server's key. */
+export function ownPages(pages: PinnedGroupPage[] | undefined): PinnedGroupPage[] {
+  return (pages ?? [])
+    .filter((page) => !page.source)
+    .map((page) => ({
+      id: page.id,
+      title: page.title,
+      ...(page.icon !== undefined && { icon: page.icon }),
+      ...(page.color !== undefined && { color: page.color }),
+      ...(page.build !== undefined && { build: page.build }),
+      ...(page.folder !== undefined && { folder: page.folder }),
+      ...(page.watch !== undefined && { watch: page.watch })
+    }))
+}
+
+/** A live group's page buttons from its pin: the pages its row draws
+ *  (`rowPagesOf`, PRDCT-6340: never one on the toolbar of the pin's
+ *  workspace), served by the server the pin's workspace lives on. */
+export function livePagesOf(
+  pg: Pick<PinnedGroup, 'pages' | 'workspaceId' | 'addons'>
+): GroupPage[] {
+  return toGroupPages(rowPagesOf(pg, getWorkspaceById(pg.workspaceId)?.key), pg.workspaceId)
+}
+
+/** A pin's pages as buttons, served by the server of the workspace `workspaceId`
+ *  (a page the server has not keyed yet has no button). */
+export function toGroupPages(
+  pages: ReadonlyArray<PinnedGroupPage>,
+  workspaceId: string | null | undefined
+): GroupPage[] {
+  const serverId = workspaceServer(workspaceId) ?? LOCAL_SERVER_ID
+  return pages.flatMap((page) =>
+    page.key
+      ? [
+          {
+            key: page.key,
+            id: page.id,
+            title: page.title,
+            ...(page.icon ? { icon: page.icon } : {}),
+            ...(page.color ? { color: page.color } : {}),
+            ...(page.source ? { source: page.source } : {}),
+            ...(page.placement ? { placement: page.placement } : {}),
+            ...(page.variants ? { variants: true } : {}),
+            serverId
+          }
+        ]
+      : []
+  )
 }
 
 // ── Import / Export ──
@@ -409,6 +518,8 @@ function createPinnedFromGroup(
       groupView?: boolean
     }[]
     routines?: PinnedGroupRoutine[]
+    pages?: PinnedGroupPage[]
+    addons?: PinnedGroupAddon[]
   },
   filePath: string,
   groupIndex?: number,
@@ -427,6 +538,8 @@ function createPinnedFromGroup(
     sessions: g.sessions,
     terminals: groupDataToPinnedTerminals(g.terminals),
     ...(g.routines?.length ? { routines: g.routines } : {}),
+    ...(g.pages?.length ? { pages: g.pages } : {}),
+    ...(g.addons?.length ? { addons: g.addons } : {}),
     createdAt: Date.now(),
     filePath,
     rootDir: rootDir ?? null,
@@ -502,9 +615,13 @@ export async function importClaveFile(
             category: result.category,
             logo: result.logo,
             prompt: result.prompt,
+            // PRDCT-6246: the view was dropped here too; it travels now with the pages.
+            view: result.view,
             sessions: result.sessions,
             terminals: result.terminals,
-            routines: result.routines
+            routines: result.routines,
+            pages: result.pages,
+            addons: result.addons
           }
         ]
 
@@ -526,6 +643,9 @@ export async function importClaveFile(
           sessions: g.sessions,
           terminals: groupDataToPinnedTerminals(g.terminals),
           routines: (g.routines as PinnedGroupRoutine[] | undefined) ?? [],
+          view: g.view ?? null,
+          pages: g.pages ?? [],
+          addons: g.addons ?? [],
           groupIndex: result.type === 'multi' ? i : undefined,
           toolbar: g.toolbar,
           logo: g.logo,
@@ -807,6 +927,7 @@ export async function exportClaveFile(
       groupView: t.groupView
     })),
     ...(pg.routines?.length ? { routines: pg.routines } : {}),
+    ...(ownPages(pg.pages).length ? { pages: ownPages(pg.pages) } : {}),
     ...(pg.category ? { category: pg.category } : {})
   })
 
@@ -855,9 +976,13 @@ export function initClaveFileWatchers(): () => void {
               category: result.category,
               logo: result.logo,
               prompt: result.prompt,
+              // PRDCT-6246: the view was dropped here too; it travels now with the pages.
+              view: result.view,
               sessions: result.sessions,
               terminals: result.terminals,
-              routines: result.routines
+              routines: result.routines,
+              pages: result.pages,
+              addons: result.addons
             }
           ]
 
@@ -887,6 +1012,11 @@ export function initClaveFileWatchers(): () => void {
           // The routines (ADR 0004) reload with the file like every other
           // field; the server reads the file itself to schedule them.
           routines: (g.routines as PinnedGroupRoutine[] | undefined) ?? [],
+          view: g.view ?? null,
+          // PRDCT-6246: the pages and the add-ons reload with the file, and
+          // when an add-on is added or removed (the server says the file changed).
+          pages: g.pages ?? [],
+          addons: g.addons ?? [],
           groupIndex
         })
       } else {
@@ -901,6 +1031,10 @@ export function initClaveFileWatchers(): () => void {
           category: g.category ?? null,
           prompt: g.prompt ?? null,
           terminals: groupDataToPinnedTerminals(g.terminals),
+          // PRDCT-6246: the pages are buttons, safe to refresh on a running group.
+          pages: g.pages ?? [],
+          addons: g.addons ?? [],
+          sessions: g.sessions,
           groupIndex
         })
 
@@ -914,6 +1048,17 @@ export function initClaveFileWatchers(): () => void {
             const newColor = (g.color as GroupTerminalColor) ?? null
             if ((group.color ?? null) !== newColor) {
               useSessionStore.getState().setGroupColor(pg.activeGroupId, newColor)
+            }
+            // The page buttons and the `+`'s wrapped brief follow the file (PRDCT-6246).
+            const updatedPin = usePinnedStore.getState().pinnedGroups.find((p) => p.id === pg.id)
+            if (updatedPin) {
+              const pages = livePagesOf(updatedPin)
+              const { launchPrompt } = resolveGroupDefaults(updatedPin)
+              useSessionStore.setState((st) => ({
+                groups: st.groups.map((gr) =>
+                  gr.id === pg.activeGroupId ? { ...gr, pages, launchPrompt } : gr
+                )
+              }))
             }
           }
         }
@@ -992,7 +1137,11 @@ export function blueprintFromGroup(
   group: SessionGroup,
   sessions: Session[],
   pins: PinnedGroup[],
-  workspaceRoot: string | null
+  workspaceRoot: string | null,
+  /** The id of the Claude account the group's workspace names (PRDCT-6183):
+   *  a tab on it is saved with no `account`, so the pin follows the
+   *  workspace's account. */
+  workspaceAccountId?: string
 ): Pick<
   PinnedGroup,
   'name' | 'cwd' | 'color' | 'prompt' | 'sessions' | 'terminals' | 'workspaceRoot'
@@ -1019,7 +1168,7 @@ export function blueprintFromGroup(
     // the `+` of the stamped group, never the tab the stamp opens.
     ...(group.prompt ? { prompt: group.prompt } : {}),
     ...(atRoot ? { rootSession: true } : {}),
-    ...(agent ? pinnedAccountField(agent) : {})
+    ...(agent ? pinnedAccountField(agent, workspaceAccountId) : {})
   }
   return {
     name: group.name,
@@ -1138,11 +1287,18 @@ export function pinGroupFromCurrent(
   // stays unstamped, as before, until saved pins have a place there.
   const workspaceId = group.workspaceId ?? getActiveWorkspaceId()
   const workspace = workspaceServer(workspaceId) ? undefined : getWorkspaceById(workspaceId)
+  let ofWorkspace: string | undefined
+  try {
+    ofWorkspace = workspaceClaudeAccountId(workspace?.id)
+  } catch {
+    // A label that no longer resolves names no account a tab can be on.
+  }
   const blueprint = blueprintFromGroup(
     group,
     sessions,
     usePinnedStore.getState().pinnedGroups,
-    workspace?.rootDir ?? null
+    workspace?.rootDir ?? null,
+    ofWorkspace
   )
   if (!blueprint) return null
 
@@ -1255,8 +1411,13 @@ async function spawnPinnedGroup(
       // prompt are substituted here (project dir = session.cwd, root = workspaceRoot).
       const initialPrompt = session.claudeAgentsMode
         ? undefined
-        : session.prompt
-          ? substituteTokens(session.prompt, pg.workspaceRoot ?? pg.rootDir ?? null, session.cwd)
+        : (session.launchPrompt ?? session.prompt)
+          ? substituteTokens(
+              // The add-ons' wrapping of the brief (PRDCT-6246), read from the server, never written.
+              session.launchPrompt ?? session.prompt!,
+              pg.workspaceRoot ?? pg.rootDir ?? null,
+              session.cwd
+            )
           : undefined
       // The account (ADR 0002): what the file names by label, `any` or nothing
       // for the pool's pick — the same rule the launcher applies. A name this
@@ -1293,7 +1454,8 @@ async function spawnPinnedGroup(
         session,
         pg.name,
         !!pinOtherProvider,
-        session.codexMode ? launchModels.codex : launchModels.claude
+        session.codexMode ? launchModels.codex : launchModels.claude,
+        pg.workspaceId
       )
       const sessionInfo = await window.electronAPI.spawnSession(spawnCwd, {
         claudeMode: pinOtherProvider ? false : session.claudeMode,
@@ -1398,6 +1560,9 @@ async function spawnPinnedGroup(
             // every real file does) on the group's first session, root-anchored
             // or not. See resolveGroupDefaults.
             prompt: defaults.prompt,
+            // PRDCT-6246: the brief as the add-ons wrapped it, for the `+`; and the page buttons.
+            launchPrompt: defaults.launchPrompt,
+            pages: livePagesOf(pg),
             rootSession: defaults.rootSession,
             // Where the group came from, linked or not (the picker's stamp is
             // unlinked): what lets pinning it show this pin instead of saving

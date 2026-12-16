@@ -94,6 +94,34 @@ describe('the page on a tab’s row', () => {
     })
     peer.ws.close()
   })
+  it("keeps a page's extra loopback ports, to the host and in the event the windows hear (PRDCT-4500)", async () => {
+    const peer = await welcomed()
+    const page = { url: 'http://localhost:3000', ports: [4000, 4001] }
+    expect((await post('/sessions/page', { id: 's1', page, servingSessionId: null })).status).toBe(
+      204
+    )
+    expect(source.pages).toEqual([{ id: 's1', page }])
+    expect(await eventOf(peer)).toEqual({
+      _tag: 'session.page_changed',
+      id: 's1',
+      page,
+      servingSessionId: null
+    })
+    // Not a port, or more than sixteen: refused whole, nothing kept.
+    for (const ports of [[0], [70000], [1.5], Array.from({ length: 17 }, (_, i) => 5000 + i)])
+      expect(
+        (
+          await post('/sessions/page', {
+            id: 's1',
+            page: { url: 'http://localhost:3000', ports },
+            servingSessionId: null
+          })
+        ).status,
+        JSON.stringify(ports)
+      ).toBe(400)
+    expect(source.pages).toHaveLength(1)
+    peer.ws.close()
+  })
   it('refuses an unknown tab, and a page with no url', async () => {
     expect(
       (await post('/sessions/page', { id: 'zz', page: null, servingSessionId: null })).status

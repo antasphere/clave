@@ -77,6 +77,10 @@ import { SpeechPort, speechHandlers } from './speech'
 import { DecisionsPort, decisionHandlers } from './decisions'
 // ── PRDCT-4472: the artefacts ──
 import { ArtefactsEventsLive, ArtefactsPort, artefactHandlers } from './artefacts'
+// ── PRDCT-6246: the add-ons and the pages ──
+import { PagesEventsLive, PagesPort, addonHandlers } from './addons'
+// ── PRDCT-4500: a web page on this server's own loopback ──
+import { LoopbackForwardPort, loopbackHandlers } from './forward'
 
 export interface ServerOptions {
   /** The bearer token every request and every push hello must present. */
@@ -139,6 +143,10 @@ export type ServerServices =
   | DecisionsPort
   // ── PRDCT-4472: the artefacts ──
   | ArtefactsPort
+  // ── PRDCT-6246: the pages ──
+  | PagesPort
+  // ── PRDCT-4500: a web page on this server's own loopback ──
+  | LoopbackForwardPort
 
 /** Everything but the listener. */
 export const ServicesLive = (options: ServerOptions): Layer.Layer<ServerServices> => {
@@ -194,6 +202,8 @@ export const ServicesLive = (options: ServerOptions): Layer.Layer<ServerServices
   const devicesEvents = DevicesEventsLive.pipe(Layer.provide(services))
   // ── PRDCT-4472: a session's artefact, its preview and Slideless told to the clients ──
   const artefactsEvents = ArtefactsEventsLive.pipe(Layer.provide(services))
+  // ── PRDCT-6246: a page's build and folder told to the clients ──
+  const pagesEvents = PagesEventsLive.pipe(Layer.provide(services))
   return Layer.mergeAll(
     services,
     requestEvents,
@@ -218,7 +228,9 @@ export const ServicesLive = (options: ServerOptions): Layer.Layer<ServerServices
     // ── Mobile wave, lane A: the devices ──
     devicesEvents,
     // ── PRDCT-4472: the artefacts ──
-    artefactsEvents
+    artefactsEvents,
+    // ── PRDCT-6246: the pages ──
+    pagesEvents
   )
 }
 
@@ -272,7 +284,11 @@ export const BusesLive = busesLayer.pipe(
       // ── PRDCT-5179: the decisions ──
       ...decisionHandlers,
       // ── PRDCT-4472: the artefacts ──
-      ...artefactHandlers
+      ...artefactHandlers,
+      // ── PRDCT-6246: the add-ons and the pages ──
+      ...addonHandlers,
+      // ── PRDCT-4500: a web page on this server's own loopback ──
+      ...loopbackHandlers
       // ── Lane B: ...terminalHandlers ──
     )
   )

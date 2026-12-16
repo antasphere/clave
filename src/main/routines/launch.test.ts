@@ -4,6 +4,7 @@ import { type LaunchFacts, REPORTING_AGENTS, cannotReportReason, resolveLaunch }
 import { HARNESS_BY_ID } from '../../shared/harness'
 import type { ConnectionPoolId } from '../../shared/connection'
 import type { ProviderConnectionView } from '@clave/contract/settings/connections'
+import { MACHINE_ROUTINE_WORKSPACE } from '@clave/contract/server-name'
 
 const prefs: LaunchProfilePreferences = {
   version: 1,
@@ -119,6 +120,78 @@ describe('resolveLaunch', () => {
     expect(r.spawn.claudeProfileId).toBe('default')
     expect(r.account).toBe('Default')
     expect(r.model).toBeNull()
+  })
+
+  // PRDCT-6183: a routine naming no account, in a workspace naming one. A
+  // fixture of its own, with a neutral label for the second account.
+  const buildLogin: Pick<LaunchFacts, 'accounts'> = {
+    accounts: (provider) =>
+      provider === 'claude'
+        ? [
+            { id: 'default', label: 'Default', usable: true },
+            { id: 'acc-2', label: 'Build login', usable: true }
+          ]
+        : [{ id: 'default', label: 'Default', usable: true }]
+  }
+  it("runs a routine naming no account on its workspace's Claude account; one naming an account, on that", () => {
+    const named = facts({
+      ...buildLogin,
+      workspaceClaudeAccount: (id) => (id === 'ws' ? 'Build login' : undefined)
+    })
+    const r = resolveLaunch(routine({}), named)
+    expect(r.ok && r.spawn).toMatchObject({
+      claudeProfileId: 'acc-2',
+      claudeProfileLabel: 'Build login'
+    })
+    expect(r.ok && r.account).toBe('Build login')
+    const explicit = resolveLaunch(routine({ account: 'Default' }), named)
+    expect(explicit.ok && explicit.spawn.claudeProfileId).toBe('default')
+    // `any` is not a pick: in such a workspace it stays on its account (F4).
+    const pooled = resolveLaunch(routine({ account: 'any' }), named)
+    expect(pooled.ok && pooled.spawn.claudeProfileId).toBe('acc-2')
+    const pooledElsewhere = resolveLaunch(
+      { ...routine({ account: 'any' }), workspaceId: 'other' },
+      named
+    )
+    expect(pooledElsewhere.ok && pooledElsewhere.spawn.claudeProfileId).toBe('default')
+    // A routine of another workspace keeps the selection.
+    const elsewhere = resolveLaunch({ ...routine({}), workspaceId: 'other' }, named)
+    expect(elsewhere.ok && elsewhere.spawn.claudeProfileId).toBe('default')
+  })
+  it('reads no workspace setting for a machine routine (PRDCT-6246): the reserved id, or an older server’s empty one', () => {
+    for (const workspaceId of [MACHINE_ROUTINE_WORKSPACE, '']) {
+      const asked: unknown[] = []
+      const looked: string[] = []
+      const machineFacts = facts({
+        ...buildLogin,
+        workspaceClaudeAccount: (id) => {
+          looked.push(id)
+          return 'Build login'
+        },
+        launchModel: (_family, _launchProfileId, id) => {
+          asked.push(id)
+          return undefined
+        }
+      })
+      const r = resolveLaunch({ ...routine({}), workspaceId }, machineFacts)
+      expect(r.ok && r.spawn.claudeProfileId).toBe('default')
+      expect(looked).toEqual([])
+      expect(asked).toEqual([undefined])
+    }
+  })
+  it('fails a routine naming no account when its workspace names a label that no longer resolves, in the sentence', () => {
+    const gone = facts({
+      ...buildLogin,
+      workspaceClaudeAccount: (id) => (id === 'ws' ? 'Gone login' : undefined),
+      workspaceName: (id) => (id === 'ws' ? 'Client A' : undefined)
+    })
+    const r = resolveLaunch(routine({}), gone)
+    expect(r.ok ? '' : r.reason).toBe(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+    // An explicit account still runs.
+    const explicit = resolveLaunch(routine({ account: 'Build login' }), gone)
+    expect(explicit.ok && explicit.spawn.claudeProfileId).toBe('acc-2')
   })
 
   it('starts exactly as declared: model, effort, profile by name, account by label, permissions off', () => {

@@ -103,7 +103,8 @@ describe('saved fleet connection IPC', () => {
       id: 'server-a',
       name: 'VPS',
       url: 'http://100.64.0.1:9000',
-      enabled: true
+      enabled: true,
+      stamp: expect.stringMatching(/^[0-9a-f]{16}$/)
     })
     expect(invoke(FLEET_IPC.list)).toEqual([saved])
     expect(await invoke(FLEET_IPC.endpoint, saved.id)).toEqual({

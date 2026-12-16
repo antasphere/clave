@@ -59,7 +59,8 @@ export const workspaceFilesHandlers = [
                   autoCommands: request.autoCommands,
                   prompts: request.prompts,
                   dangerous: request.dangerous,
-                  routines: request.routines
+                  routines: request.routines,
+                  pages: request.pages
                 })
               ).then(() => undefined)
             )

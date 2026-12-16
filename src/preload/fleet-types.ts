@@ -111,7 +111,14 @@ export interface FleetDesktopAPI {
    *  server adds it (PRDCT-5822), and a refusal throws its sentence. */
   fleetAddWorkspace(
     serverId: string,
-    input: { rootDir: string; name?: string; profileFile?: string | null; key?: string }
+    input: {
+      rootDir: string
+      name?: string
+      profileFile?: string | null
+      key?: string
+      /** The Claude account's label (PRDCT-6183). */
+      claudeAccount?: string
+    }
   ): Promise<Workspace>
   /** Drop a server workspace (by its remote key) from that server's registry. */
   fleetRemoveWorkspace(workspaceId: string): Promise<void>

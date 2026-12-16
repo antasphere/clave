@@ -16,6 +16,7 @@
  * sends it to the window as before.
  */
 import { noteRoad } from './roads'
+import { PORTS_WITHOUT_GROUP_VIEW_REFUSAL, pagePorts, portsOf } from './view-tools'
 import { ownSessionRef } from '../../shared/own-session-ref'
 import {
   AGENT_MODES,
@@ -86,6 +87,7 @@ export {
   resolveGroupRef
 } from './served-core'
 import { listedStyle } from '../../shared/open-session-modes'
+import { connectionOfWorkspace } from './served-accounts'
 
 // ── The tools ──
 
@@ -149,11 +151,18 @@ async function setGroupView(ctx: Ctx, key: string, p: Payload): Promise<unknown>
     throw new Error(`Group has no terminal "${terminalId}"`)
   }
   const title = str(p.title)
-  const view = { url, title, terminalId: terminalId ?? null }
+  // PRDCT-4500: the other loopback ports the page calls, a localhost page's alone.
+  const ports = pagePorts(url, portsOf(p.ports))
+  const view = { url, title, terminalId: terminalId ?? null, ...(ports ? { ports } : {}) }
   await ctx.api.sidebar.setGroupView({
     windowKey,
     groupId: group.id,
-    view: { url, ...(title !== undefined ? { title } : {}), terminalId: terminalId ?? null }
+    view: {
+      url,
+      ...(title !== undefined ? { title } : {}),
+      terminalId: terminalId ?? null,
+      ...(ports ? { ports } : {})
+    }
   })
   const linked = terminalId ? group.terminals.find((t) => t.id === terminalId) : undefined
   if (linked && linked.serverUrl === url && !linked.groupView) {
@@ -245,6 +254,11 @@ async function addGroupTerminal(ctx: Ctx, key: string, p: Payload): Promise<unkn
   if (p.groupView && !serverUrl) {
     throw new Error('groupView requires a serverUrl — the group view shows that URL')
   }
+  // PRDCT-4500: the ports go with the group's page, so only with groupView.
+  const askedPorts = portsOf(p.ports)
+  if (askedPorts && askedPorts.length > 0 && !p.groupView)
+    throw new Error(PORTS_WITHOUT_GROUP_VIEW_REFUSAL)
+  const ports = p.groupView && serverUrl ? pagePorts(serverUrl, askedPorts) : undefined
   const memberCwd = group.sessionIds
     .map((sid) => ctx.shell.record(sid))
     .find((r) => r !== undefined)?.cwd
@@ -273,7 +287,12 @@ async function addGroupTerminal(ctx: Ctx, key: string, p: Payload): Promise<unkn
     await ctx.api.sidebar.setGroupView({
       windowKey,
       groupId: group.id,
-      view: { url: serverUrl, ...(command ? { title: command } : {}), terminalId }
+      view: {
+        url: serverUrl,
+        ...(command ? { title: command } : {}),
+        terminalId,
+        ...(ports ? { ports } : {})
+      }
     })
   }
   if (p.launch === false) return { terminalId, groupId: group.id, sessionId: null }
@@ -575,6 +594,10 @@ async function launchOptions(ctx: Ctx): Promise<LaunchOptions> {
     selectedConnectionId: (pool) =>
       isAccountPoolId(pool) ? shell.selectedAccountId(pool) : undefined,
     preferRecommended: shell.useRecommendedAccount?.() ?? false,
+    // The window's workspace naming a Claude account (PRDCT-6183) suggests
+    // that one and no other, as an open naming none lands on it, or says
+    // the sentence such an open is refused with.
+    workspaceConnection: (pool) => connectionOfWorkspace(shell, pool, workspaceId),
     launchModel: (pool, profileId) =>
       isAccountPoolId(pool as ConnectionPoolId)
         ? shell.launchModel?.(pool as 'claude' | 'codex', profileId, workspaceId)

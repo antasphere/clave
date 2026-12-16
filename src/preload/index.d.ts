@@ -153,10 +153,14 @@ export type WorkspaceAddRefusal =
   | 'invalid-key'
   | 'invalid-profile'
   | 'too-broad'
+  | 'invalid-account'
+  | 'default-account'
+  | 'unknown-account'
+  | 'ambiguous-account'
 /** An add: the workspace (created, or the one the root already was) with
  *  the state the add left, or a refusal in one sentence. */
 export type WorkspaceAddResult =
-  | (WorkspaceWritten & { created: boolean; workspace: Workspace })
+  | (WorkspaceWritten & { created: boolean; accountChanged?: boolean; workspace: Workspace })
   | { ok: false; reason: WorkspaceAddRefusal; message: string }
 /** A pins write: landed, or refused. */
 export type WriteResult = WorkspaceWritten | { ok: false; reason: 'invalid-key' | 'no-window' }
@@ -407,6 +411,8 @@ export interface ClaveFileGroupData {
     rootSession?: boolean
     /** The account by label, or `any` (ADR 0002). */
     account?: string
+    /** The prompt the add-ons wrapped (PRDCT-6246): read only, never written. */
+    launchPrompt?: string
   }[]
   terminals: {
     command: string
@@ -422,6 +428,29 @@ export interface ClaveFileGroupData {
   }[]
   /** The group's routines (ADR 0004): elevated as a whole; mirrors `ClaveRoutine` of the contract. */
   routines?: ClaveFileRoutineData[]
+  /** The group's pages (PRDCT-6246): its own and its add-ons' (`source`), each with its server `key`. */
+  pages?: ClaveFilePageData[]
+  /** The add-ons the server applied to the group (PRDCT-6246). */
+  addons?: Array<{ id: string; slug: string; recordPath: string; workspace?: string }>
+}
+
+/** A page of a group (PRDCT-6246); mirrors `ClavePage` of the contract. */
+export interface ClaveFilePageData {
+  id: string
+  title: string
+  icon?: string
+  color?: string
+  build?: string
+  folder?: string
+  watch?: string[]
+  /** The server's name for it; never written. */
+  key?: string
+  /** `addon:<id>` for an add-on's page; never written. */
+  source?: string
+  /** An add-on's page declared for its workspace's toolbar (PRDCT-6340); never written. */
+  placement?: 'toolbar'
+  /** An add-on's page that offers variants (PRDCT-6489); never written. */
+  variants?: boolean
 }
 
 /** A routine as the file carries it (ADR 0004), its paths absolute once read. */
@@ -489,6 +518,7 @@ export interface ClaveFileWriteData {
     groupView?: boolean
   }[]
   routines?: ClaveFileRoutineData[]
+  pages?: ClaveFilePageData[]
   groups?: Array<{
     name: string
     cwd: string | null
@@ -524,6 +554,7 @@ export interface ClaveFileWriteData {
       groupView?: boolean
     }[]
     routines?: ClaveFileRoutineData[]
+    pages?: ClaveFilePageData[]
   }>
 }
 
@@ -904,6 +935,51 @@ export interface PluginSecretPrompt {
   title: string
   description?: string
 }
+/** A page's state on its server (PRDCT-6246); mirrors `PageState` of the contract. */
+export interface PageStateData {
+  key: string
+  phase: 'idle' | 'building' | 'ready' | 'failed'
+  /** The folder holds a page a window can show. */
+  rendered: boolean
+  /** The build's last lines, oldest first. */
+  log: string[]
+  /** When the folder last changed, epoch ms. */
+  changedAt: number | null
+  error: string | null
+}
+
+/** The variants a page offers (PRDCT-6489); mirrors `PageVariants` of the contract.
+ *  Each is a page of its own, `key` its page key. */
+export interface PageVariantsData {
+  variants: { id: string; label: string; key: string }[]
+  /** The id the page itself shows when no variant is chosen. */
+  current: string | null
+}
+
+/** The window's road to a group's pages (PRDCT-6246), on the server that serves them. */
+export interface PagesAPI {
+  /** Hold a page (its first open builds it); call again with the holdId before
+   *  ttlMs runs out. `url` is one this window can frame, null until the folder holds a page. */
+  hold(
+    serverId: string,
+    key: string,
+    holdId?: string
+  ): Promise<{ holdId: string; state: PageStateData; url: string | null; ttlMs: number | null }>
+  release(serverId: string, key: string, holdId: string): Promise<void>
+  /** Build the page again now (the view's reload). */
+  rebuild(serverId: string, key: string): Promise<PageStateData>
+  state(serverId: string, key: string): Promise<PageStateData>
+  /** The variants a page offers, its list command run now (PRDCT-6489). */
+  variants(serverId: string, key: string): Promise<PageVariantsData>
+  /** A page's build moved or its folder changed (`updated`), on any server. */
+  onChanged(
+    callback: (
+      serverId: string,
+      event: { key: string; state: PageStateData; updated: boolean }
+    ) => void
+  ): () => void
+}
+
 /** The window's road to the artefacts (PRDCT-4474). */
 export interface ArtefactsAPI {
   /** Every artefact this window can show: this Mac's own server's, and each connected server's, their session ids as the window keys them. */
@@ -1426,6 +1502,8 @@ export interface ElectronAPI extends FleetDesktopAPI {
    * its sessions, their ids keyed as the window keys them.
    */
   artefacts: ArtefactsAPI
+  /** A group's pages (PRDCT-6246), on the server that read its `.clave`. */
+  pages: PagesAPI
   presentation: PresentationAPI
   linkedDocuments: LinkedDocumentsAPI
   // ── ADR 0004: the routines a server schedules, read and driven from the toolbar ──
@@ -1528,6 +1606,17 @@ export interface ElectronAPI extends FleetDesktopAPI {
   /** HTTP liveness probe (any HTTP response = true). Stricter than checkPort:
    *  proves a server answers, not just that something bound the port. */
   probeServerUrl: (url: string, timeoutMs?: number) => Promise<boolean>
+  /** The browser profile a server's loopback page is shown in (PRDCT-4500):
+   *  its partition, set up on the first call. Rejects for an unknown server. */
+  serverViewProfile: (serverId: string) => Promise<{ partition: string }>
+  /** Whether the server shows a page at `url`, an http address on its own
+   *  loopback, asked through the server (PRDCT-4500). */
+  /** `not-carried`: the server answered and has no road for its own pages (an older Clave). */
+  probeServerViewUrl: (
+    serverId: string,
+    url: string,
+    timeoutMs: number
+  ) => Promise<'up' | 'down' | 'not-carried'>
   // ── Lane B (server wave): a Mac as a server, the tailnet scan ──
   /** The tailnet's machines and which of them answer as a Clave server. */
   serverSetupScan: () => Promise<TailnetScan>
@@ -1630,6 +1719,8 @@ export interface ElectronAPI extends FleetDesktopAPI {
   workspaceAdd: (input: {
     rootDir: string
     key?: string
+    /** The Claude account's label (PRDCT-6183). */
+    claudeAccount?: string
     name?: string
     profileFile?: string | null
   }) => Promise<WorkspaceAddResult>

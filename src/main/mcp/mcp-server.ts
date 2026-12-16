@@ -127,6 +127,17 @@ import {
   SET_WORK_DESCRIPTION,
   handoverOpenRefusal
 } from '../../shared/handover-tools'
+import {
+  ADD_GROUP_TERMINAL_DESCRIPTION_DESKTOP,
+  ADD_GROUP_TERMINAL_TOOL,
+  GROUP_TERMINAL_SHAPE_DESKTOP,
+  GROUP_VIEW_SHAPE_DESKTOP,
+  SESSION_VIEW_SHAPE_DESKTOP,
+  SET_GROUP_VIEW_DESCRIPTION_DESKTOP,
+  SET_GROUP_VIEW_TOOL,
+  SET_SESSION_VIEW_DESCRIPTION_DESKTOP,
+  SET_SESSION_VIEW_TOOL
+} from './view-tools'
 
 const MCP_PATH = '/mcp'
 
@@ -135,11 +146,11 @@ const MCP_PATH = '/mcp'
 // 2026-09-08, when this block ran to 4242 chars and half the tools were unreachable.
 // KEEP THIS STRING UNDER 2000 CHARACTERS, and put the tool an agent must not miss
 // near the top. Anything longer belongs in a tool description, not here.
-const INSTRUCTIONS = `You run inside Clave, which runs agent sessions as tabs in sidebar groups; you are one of them. Tabs and groups belong to a WORKSPACE (a root folder) and to the WINDOW they were opened in; address a tab by id or name. What you open lands in your window unless you pass window or workspace. Pass "mine" as a sessionId or groupId to mean your own.
+const INSTRUCTIONS = `You are one agent tab of Clave, which runs sessions as tabs in sidebar groups. Tabs and groups belong to a WORKSPACE (a root folder) and to the WINDOW they were opened in; address a tab by id or name. What you open lands in your window unless you pass window or workspace. Pass "mine" as a sessionId or groupId to mean your own.
 
-Reach for a clave_* tool when:
+Use a clave_* tool when:
 - the user will REVIEW or EDIT something you drafted (a document, a plan, an email) -> clave_open_side_panel opens it beside your tab ("the panel"); clave_side_panel reads it back; you send an email yourself, never from the panel.
-- to SHOW an HTML page or deck -> clave_open_artefact: a folder with index.html, opened ONCE; it reloads itself and keeps a version per turn.
+- to SHOW an HTML page or deck -> clave_open_artefact: a folder with index.html, opened ONCE; it reloads itself and keeps a version per turn. Its look, first: slideless brand pull.
 - they only need to READ a file -> clave_open_file (a tab).
 - a live page belongs to a group or a tab -> clave_set_group_view / clave_set_session_view.
 - work could run in parallel -> clave_open_session (an agent or terminal, any folder, prompt, model; handover: "mine" opens your successor) or clave_add_group_terminal (a saved command). clave_launch_group starts a pinned .clave template.
@@ -148,7 +159,7 @@ Reach for a clave_* tool when:
 - the user must copy something -> clave_offer_copy.
 - long work done -> clave_notify.
 - a job on a schedule -> clave_routine_create, never cron or launchd.
-- tabs must talk -> clave_send_to_session ("parent" reports back to the tab that opened yours; your own id logs a checkpoint) and clave_read_session (recent output).
+- tabs must talk -> clave_send_to_session ("parent" reports back to the tab that opened yours; your own id logs a checkpoint) and clave_read_session.
 
 Also: clave_list, clave_create_group, clave_move_session, clave_rename, clave_focus, clave_close_session, clave_open_window, clave_switch_workspace. Pi tabs can be messaged and read only.`
 
@@ -628,6 +639,9 @@ const servedShell: ServedShell<NonNullable<BrowserWindowLike>> = {
           return { ...connection, ...poolAccountOf(connection) }
         }),
   useRecommendedAccount: () => getPreference('useRecommendedAccount') === true,
+  // The Claude account a workspace names for its sessions (PRDCT-6183).
+  workspaceClaudeAccount: (workspaceId) => workspaceManager.claudeAccountOf(workspaceId),
+  workspaceName: (workspaceId) => workspaceManager.nameOf(workspaceId),
   selectedAccountId: (provider) => {
     const raw = getPreference(
       provider === 'codex' ? 'selectedCodexAccountId' : 'selectedClaudeProfileId'
@@ -1068,7 +1082,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
     'clave_create_group',
     {
       description:
-        "Create a new (empty) group in the Clave sidebar. Returns the new groupId. Follow up with clave_open_session to put a tab in it — some interactions prune empty groups. A group's routines (the scheduled agent sessions of ADR 0004) are declared in the .clave file alone; this tool takes none.",
+        "Create a new (empty) group in the Clave sidebar. Returns the new groupId. Follow up with clave_open_session to put a tab in it — some interactions prune empty groups. A group's routines (the scheduled agent sessions of ADR 0004) and its pages (the buttons on its row whose page a command builds or a folder holds) are declared in the .clave file alone, or added by an add-on (`clave addon add`); this tool takes neither.",
       inputSchema: {
         name: z.string().describe('Display name for the group'),
         prompt: z
@@ -1203,7 +1217,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
           .max(128)
           .optional()
           .describe(
-            `The connection (a subscription or a key) the new tab runs on: its id or exact name as Settings → Connections lists it ("default" is the machine login), or "any" for whichever connection of the pool has headroom, judged on the model the tab will run. Harnesses with a connection pool only (${OPEN_POOLED_HARNESS_NAMES}). Omit to follow Settings → Connections: the selected connection, or the recommended one when enabled, moved along the pool when exhausted. On Pi and OpenCode, a stored provider connection by its label or its id, or "any" for the first one with a key; omitted, they run on the login inside the harness. Unknown names error with the list; clave_launch_options lists them with their headroom.`
+            `The connection (a subscription or a key) the new tab runs on: its id or exact name as Settings → Connections lists it ("default" is the machine login), or "any" for whichever connection of the pool has headroom, judged on the model the tab will run. In a workspace that names a Claude account, "any" gets that account: it is not a pick. An account named explicitly (a label or an id) still wins, whoever names it. Harnesses with a connection pool only (${OPEN_POOLED_HARNESS_NAMES}). Omit to follow Settings → Connections: the selected connection, or the recommended one when enabled, moved along the pool when exhausted. On Pi and OpenCode, a stored provider connection by its label or its id, or "any" for the first one with a key; omitted, they run on the login inside the harness. Unknown names error with the list; clave_launch_options lists them with their headroom.`
           ),
         permissionMode: z
           .enum([...SPAWN_PERMISSION_MODES, 'accept-edits'])
@@ -1308,124 +1322,23 @@ function buildServer(callerSessionId: string | undefined): McpServer {
   )
 
   server.registerTool(
-    'clave_add_group_terminal',
+    ADD_GROUP_TERMINAL_TOOL,
     {
-      description:
-        "Attach a quick-launch terminal to a Clave group: a saved shell command (e.g. a dev server) shown as a colored icon on the group, re-runnable on click. By default it also launches right away. Returns { terminalId, groupId, sessionId }. A group's routines (the scheduled agent sessions of ADR 0004) are declared in the .clave file alone: this tool adds terminals, never routines.",
-      inputSchema: {
-        groupId: z.string().describe('Target group: a group id, an exact group name, or "mine"'),
-        command: z.string().describe('Shell command this terminal runs, e.g. "npm run dev"'),
-        commandMode: z
-          .enum(['prefill', 'auto'])
-          .default('auto')
-          .describe('auto = run the command on launch; prefill = type it but wait for Enter'),
-        color: z
-          .enum(['black', 'green', 'teal', 'blue', 'purple', 'yellow', 'pink', 'red'])
-          .default('green')
-          .describe('Icon color'),
-        icon: z
-          .enum([
-            'terminal',
-            'fire',
-            'bolt',
-            'rocket',
-            'eye',
-            'globe',
-            'cube',
-            'heart',
-            'star',
-            'user',
-            'shield',
-            'wrench',
-            'beaker',
-            'cpu',
-            'signal',
-            'bug',
-            'sparkles',
-            'cloud'
-          ])
-          .default('terminal')
-          .describe('Icon shown on the group'),
-        cwd: z.string().optional().describe("Working directory; defaults to the group's directory"),
-        serverUrl: z
-          .string()
-          .optional()
-          .describe(
-            'Declared dev-server URL (e.g. "http://localhost:3000") for commands that serve one. On toolbar server buttons this enables probe-first "ensure running, then open"; with groupView it becomes the page shown when the user clicks the group.'
-          ),
-        groupView: z
-          .boolean()
-          .optional()
-          .describe(
-            "Requires serverUrl: also attach that URL as the group's web view — clicking the group then shows the served page in the main pane instead of the tiled sessions, with a start-server action bound to this terminal. Same binding as clave_set_group_view with a terminalId."
-          ),
-        launch: z
-          .boolean()
-          .optional()
-          .describe('Launch the terminal immediately (default true); false just saves the config'),
-        window: windowArg
-      }
+      description: ADD_GROUP_TERMINAL_DESCRIPTION_DESKTOP,
+      inputSchema: { ...GROUP_TERMINAL_SHAPE_DESKTOP, window: windowArg }
     },
     (args) => run('addGroupTerminal', { ...args, callerSessionId })
   )
 
   server.registerTool(
-    'clave_set_group_view',
-    {
-      description:
-        'Attach a web view to a Clave group: the page the user sees in the main pane when they click the group, instead of the tiled session mosaic. Point it at a local dev server (a live dashboard, a docs site, a design preview — e.g. a workstream viewer or a Slideless dev server) or at an absolute .html file path rendered in-app. Optionally link the group terminal that serves the URL (terminalId from clave_add_group_terminal) so a down server shows a one-click start action. Attaching never switches what the user is currently looking at — they see the view on their next group click. Pass url: null to detach. Returns { groupId, view }.',
-      inputSchema: {
-        groupId: z.string().describe('Target group: a group id, an exact group name, or "mine"'),
-        url: z
-          .string()
-          .nullable()
-          .describe(
-            'What the view shows: an http(s) URL (typically a localhost dev server) or an absolute path to an .html file. null detaches the view.'
-          ),
-        title: z
-          .string()
-          .optional()
-          .describe("Short label shown in the view's header (defaults to the group name)"),
-        terminalId: z
-          .string()
-          .optional()
-          .describe(
-            'Id of the group terminal whose command serves this URL — powers the "start server" action when the URL is down'
-          )
-      }
-    },
+    SET_GROUP_VIEW_TOOL,
+    { description: SET_GROUP_VIEW_DESCRIPTION_DESKTOP, inputSchema: GROUP_VIEW_SHAPE_DESKTOP },
     (args) => run('setGroupView', { ...args, callerSessionId })
   )
 
   server.registerTool(
-    'clave_set_session_view',
-    {
-      description:
-        'Attach a web view to a single Clave session (tab): a dashboard icon appears on the session\'s row in the sidebar, and clicking it shows the page in the main pane — clicking the row itself still shows the terminal. The groupless counterpart of clave_set_group_view, for a page belonging to ONE tab (e.g. a fast-lane workstream dashboard). Point it at an http(s) URL or an absolute .html file path. Pass `command` (http(s) URLs only) to have Clave spawn a hidden serving terminal immediately — it launches at attach, and its command doubles as the view\'s one-click start action when the server is down (after an app restart, say). The serving terminal is invisible in the sidebar and dies with its session. Attaching never switches what the user is looking at. Pass url: null to detach (the serving terminal is killed). Pass sessionId "mine" to attach to your own tab. Returns { sessionId, view }.',
-      inputSchema: {
-        sessionId: z.string().describe('Target session id, or "mine" for the calling tab'),
-        url: z
-          .string()
-          .nullable()
-          .describe(
-            'What the view shows: an http(s) URL (typically a localhost dev server) or an absolute path to an .html file. null detaches the view and kills the serving terminal.'
-          ),
-        title: z
-          .string()
-          .optional()
-          .describe("Short label shown in the view's header (defaults to the session name)"),
-        command: z
-          .string()
-          .optional()
-          .describe(
-            'Shell command that serves the URL (e.g. "exos workstream open acme 2026-08-23-x --port 4740"). Spawned hidden at attach; also the start action when the URL probes down. http(s) URLs only.'
-          ),
-        cwd: z
-          .string()
-          .optional()
-          .describe("Working directory for command (defaults to the session's cwd)")
-      }
-    },
+    SET_SESSION_VIEW_TOOL,
+    { description: SET_SESSION_VIEW_DESCRIPTION_DESKTOP, inputSchema: SESSION_VIEW_SHAPE_DESKTOP },
     (args) => run('setSessionView', { ...args, callerSessionId })
   )
 
@@ -1551,7 +1464,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
   server.registerTool(
     'clave_switch_account',
     {
-      description: `Switch a tab to another connection (a subscription or a key) when the one it runs on is about to hit its limit, or when the user asks to move it: the same tab, its agent restarted on the other connection with the conversation resumed. Tabs on a harness with a connection pool only (${POOLED_HARNESS_NAMES}). "mine" moves your own tab (your process restarts; finish what you are writing first). The connection is an id, an exact name from Settings → Connections, or "any" for whichever connection of the pool has headroom. Per the mode set in Settings the switch is made at once or proposed to the user first; the answer says which.`,
+      description: `Switch a tab to another connection (a subscription or a key) when the one it runs on is about to hit its limit, or when the user asks to move it: the same tab, its agent restarted on the other connection with the conversation resumed. Tabs on a harness with a connection pool only (${POOLED_HARNESS_NAMES}). "mine" moves your own tab (your process restarts; finish what you are writing first). The connection is an id, an exact name from Settings → Connections, or "any" for whichever connection of the pool has headroom. In a workspace that names a Claude account, "any" gets that account: it is not a pick. An account named explicitly (a label or an id) still wins, whoever names it. Per the mode set in Settings the switch is made at once or proposed to the user first; the answer says which.`,
       inputSchema: {
         sessionId: z.string().describe('Id of the session to move, or "mine" for the calling tab'),
         account: z
@@ -1559,7 +1472,7 @@ function buildServer(callerSessionId: string | undefined): McpServer {
           .min(1)
           .max(128)
           .describe(
-            'Connection id, exact name, or "any" for the pool\'s next connection with headroom'
+            'Connection id, exact name, or "any" for the pool\'s next connection with headroom (in a workspace that names a Claude account, "any" gets that account: it is not a pick)'
           )
       }
     },

@@ -27,6 +27,8 @@ import { RoutinesChanged } from './routines/model'
 import { DevicePairingRequested, DevicesChanged } from './devices'
 // ── PRDCT-4472: the artefacts ──
 import { ArtefactEvent } from './artefacts'
+// ── PRDCT-6246: a page's build and folder ──
+import { PageChanged } from './addons/model'
 
 export const ServerEvent = Schema.Union(
   FilesDirsChanged,
@@ -167,7 +169,9 @@ export const ServerEvent = Schema.Union(
   DevicesChanged,
   DevicePairingRequested,
   // ── PRDCT-4472: the artefacts (a session's artefact opened or closed, its preview died, Slideless changed state) ──
-  ...ArtefactEvent.members
+  ...ArtefactEvent.members,
+  // ── PRDCT-6246: a page's build moved or its folder changed ──
+  PageChanged
   // ── Lane B: terminals ──
 )
 export type ServerEvent = typeof ServerEvent.Type

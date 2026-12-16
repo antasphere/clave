@@ -17,7 +17,12 @@ import { RunGlyph } from '../../../../../plugins/routine-report/src/RunGlyph'
 import { whenLabel } from '../../../../../plugins/routine-report/src/run-labels'
 import { routineBadge, routineInk } from './routine-badge'
 import { routineTitle } from './routine-title'
-import { aggregateBadge, sectionsOf, type RoutineSection } from './routine-sections'
+import {
+  aggregateBadge,
+  sectionsOf,
+  workspacePlacementWords,
+  type RoutineSection
+} from './routine-sections'
 import type { RoutineSurface } from './routine-servers'
 import { describeCron } from '../../../../main/routines/cron'
 
@@ -69,7 +74,11 @@ export function RoutineToolbar(): React.JSX.Element | null {
   /** Deeper (a row, a “+”, Edit) comes in from the right; back, from the left. */
   const go = (next: Page, direction: 1 | -1): void => setNav({ page: next, direction })
   const shown = useMemo(
-    () => surfaces.filter((s) => !activeWorkspaceId || s.workspaceId === activeWorkspaceId),
+    () =>
+      // A routine of the machine itself (no workspace, PRDCT-6246) shows in every workspace.
+      surfaces.filter(
+        (s) => !activeWorkspaceId || s.workspaceId === null || s.workspaceId === activeWorkspaceId
+      ),
     [surfaces, activeWorkspaceId]
   )
   const localName = local?.server?.name
@@ -347,7 +356,7 @@ function RoutineList({
                   ? 'Cannot run'
                   : badge.state === 'unreachable'
                     ? s.problem === 'unknown'
-                      ? 'No machine runs it'
+                      ? (workspacePlacementWords(s.placement)?.nobody ?? 'No machine runs it')
                       : s.problem === 'absent'
                         ? `${s.serverName} does not read this file`
                         : `${s.serverName} is not connected`

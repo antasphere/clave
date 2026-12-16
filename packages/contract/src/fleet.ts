@@ -34,6 +34,12 @@ export interface SavedServerConnection {
   readonly name: string
   readonly url: string
   readonly enabled: boolean
+  /** Changes whenever the address or the stored credential changes, and
+   *  says nothing else (a digest of the address and the sealed credential's
+   *  reference): a window holding a connection whose stamp moved connects
+   *  again, so a token or an address replaced elsewhere (another window, or
+   *  `clave server add` from a shell, PRDCT-6217) takes effect at once. */
+  readonly stamp?: string
 }
 export interface SaveServerConnection {
   readonly id?: ServerId

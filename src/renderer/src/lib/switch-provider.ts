@@ -1,6 +1,7 @@
 import type { ModelOption, SessionStream } from '../../../shared/session-model'
 import { handoffBudgetChars } from './handoff-budget'
 import { readStatusCard } from '../../../shared/status-card'
+import { isWorkspaceAccountRefusal } from '../../../shared/workspace-types'
 import type { ProviderChoice, ProviderSwitchPlan } from '../../../preload/index.d'
 import { isChatSession, registerProviderSwitchRoad } from './account-policy'
 import { useSessionStore, type Session } from '../store/session-store'
@@ -56,7 +57,16 @@ export function providerSwitchLanding(
   if (target.provider !== 'claude' && target.provider !== 'codex')
     return { account: null, headroom: null, overrides: {} }
   const session = sessionId ? sessionById(sessionId) : undefined
-  const landing = landingForSession(session, target.provider, target.model.id)
+  let landing: ReturnType<typeof landingForSession>
+  try {
+    landing = landingForSession(session, target.provider, target.model.id)
+  } catch (error) {
+    // The workspace's Claude account no longer resolves (PRDCT-6183): the
+    // move is refused in its sentence, never landed on another account.
+    const message = error instanceof Error ? error.message : String(error)
+    if (!isWorkspaceAccountRefusal(message)) throw error
+    return { account: null, headroom: null, overrides: {}, refused: message }
+  }
   if (!landing)
     return {
       account: null,

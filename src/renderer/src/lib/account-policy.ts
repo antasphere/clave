@@ -12,6 +12,7 @@ import {
 } from '../store/account-policy-store'
 import {
   accountProviderOf,
+  heldByWorkspaceAccount,
   nextAccountFor,
   sessionAccountExhausted,
   sessionAccountId,
@@ -220,7 +221,11 @@ export function runAccountPolicy(): void {
       candidate && pendingModels.refusedModel(session.id) === candidate ? null : candidate
     const action = decideAccountAction({
       alive: session.alive,
-      accountPinned: session.accountPinned === true,
+      // A Claude tab of a workspace naming a Claude account counts as pinned
+      // (PRDCT-6183): the policy never offers nor takes an account rung for
+      // it, so it never lands on another project's sign-in. A person's pick
+      // from the tab's menu still moves it (`switchSessionAccount`).
+      accountPinned: session.accountPinned === true || heldByWorkspaceAccount(session),
       modelPinned: session.modelPinned === true,
       // A move in flight, an account's restart or a model switch the
       // provider has not confirmed yet, holds the policy off the tab.

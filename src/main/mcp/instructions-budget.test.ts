@@ -74,6 +74,19 @@ describe('MCP server instructions', () => {
     expect(line).toMatch(/version per turn/)
   })
 
+  it("names the workspace's brand before a page is made, in the words the budget leaves (PRDCT-6496)", () => {
+    // The Mac's block had two characters left: the clause is short here, and
+    // clave_open_artefact's description carries the whole sentence.
+    const line =
+      instructions()
+        .split('\n')
+        .find((l) => l.includes('clave_open_artefact')) ?? ''
+    expect(line).toMatch(/Its look, first: slideless brand pull\.$/)
+    expect(readFileSync(join(__dirname, 'standalone-mcp.ts'), 'utf8')).toContain(
+      'Before you make one: slideless brand pull, its AGENT.md gives the look and the format.'
+    )
+  })
+
   it("holds a server's block under the budget, and names clave_open_artefact (PRDCT-4472)", () => {
     const src = readFileSync(join(__dirname, 'standalone-mcp.ts'), 'utf8')
     const at = src.indexOf("'Your Clave tools run on this server")

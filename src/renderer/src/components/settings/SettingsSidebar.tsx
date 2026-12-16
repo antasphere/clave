@@ -20,7 +20,6 @@ import {
 import { useUpdaterStore } from '../../store/updater-store'
 import { useSessionStore, type SettingsSection } from '../../store/session-store'
 import { SETTINGS_SECTION_LABELS } from '../../lib/view-sections'
-import { WordmarkStrip } from '../layout/Wordmark'
 import { MachinePicker } from './MachinePicker'
 
 type Row = {
@@ -77,12 +76,6 @@ export function SettingsSidebar(): React.JSX.Element {
 
   return (
     <div className="flex flex-col h-full bg-surface-50">
-      {/* The same top band the sessions sidebar opens with — traffic-light
-          clearance, the mark, and the offset the panel below starts at. This
-          view replaces that sidebar whole, so the band has to come with it or
-          the app's only mark disappears the moment you step in here. */}
-      <WordmarkStrip />
-
       {/* Header: back to sessions + title, in the launcher's own panel so the
           settings sidebar opens with the same band the sessions sidebar does. */}
       <div className="px-2 pb-1 flex-shrink-0">

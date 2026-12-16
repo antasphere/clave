@@ -26,7 +26,7 @@ import type {
   RoutineView,
   RoutinesListing
 } from '@clave/contract/routines'
-import { RUNS_EVERYWHERE } from '@clave/contract/server-name'
+import { RUNS_EVERYWHERE, routineWorkspace } from '@clave/contract/server-name'
 
 export interface RoutineMachineWorkspace {
   readonly id: string
@@ -140,10 +140,13 @@ async function workspaceOf(
 export interface RoutineRow {
   key: string
   name: string
-  workspace: { id: string; name: string }
+  /** Its workspace; id null for a routine of the machine itself (PRDCT-6246). */
+  workspace: { id: string | null; name: string }
   machine: { id: string; label: string; ownName: string | null }
   origin: 'file' | 'created'
   file: string | null
+  /** Where a routine no file declares comes from (PRDCT-6246): `addon:<id>`. */
+  source: string | null
   paused: boolean
   schedule: string
   runsOn: string | null
@@ -158,10 +161,11 @@ const rowOf = (view: RoutineView, l: Listed, problems: string[]): RoutineRow => 
   return {
     key: d.key,
     name: d.name,
-    workspace: { id: d.workspaceId, name: d.workspaceName },
+    workspace: { id: routineWorkspace(d.workspaceId) ?? null, name: d.workspaceName },
     machine: { id: l.machine.id, label: l.machine.label, ownName: l.listing?.server?.name ?? null },
     origin: d.origin ?? 'file',
     file: (d.origin ?? 'file') === 'file' ? d.file : null,
+    source: d.source ?? null,
     paused: d.paused === true,
     schedule: d.schedule,
     runsOn: d.runsOn ?? null,
@@ -233,6 +237,21 @@ export function rowsOf(
         continue
       const problems: string[] = []
       if (d.invalid) problems.push(d.invalid)
+      // Placed on a workspace (PRDCT-6246): the machine holding a workspace
+      // with that key runs it; its row stands, this twin is dropped.
+      if (d.runsHere === false && d.runsOn && lower(d.runsOn).startsWith('workspace:')) {
+        const owned = listed.some(
+          (o) =>
+            o !== l &&
+            o.listing?.routines.some((v) => v.routine.key === d.key && v.routine.runsHere !== false)
+        )
+        if (owned) continue
+        problems.push(
+          `runs on the server holding the workspace "${d.runsOn.slice('workspace:'.length)}", which none of the reachable servers lists`
+        )
+        rows.push(rowOf(view, l, problems))
+        continue
+      }
       if (d.runsHere === false && d.runsOn && lower(d.runsOn) !== RUNS_EVERYWHERE) {
         if (ownerLists(d, listed)) continue
         problems.push(
@@ -538,7 +557,9 @@ const launchArgs = {
     .string()
     .max(128)
     .optional()
-    .describe('An account id or label, or "any" for the pool; the workspace default otherwise'),
+    .describe(
+      'An account id or label, or "any" for the pool; the workspace default otherwise. In a workspace that names a Claude account, "any" gets that account: it is not a pick. An account named explicitly (a label or an id) still wins, whoever names it.'
+    ),
   effort: z.string().max(32).optional().describe("Claude's reasoning effort"),
   dangerous: z
     .boolean()
@@ -697,7 +718,7 @@ export function registerRoutineTools(server: McpServer, deps: RoutineToolDeps): 
     'clave_routine_pause',
     {
       description:
-        'Put a created routine on hold (listed, never run) or take it off hold. A routine a .clave file declares is refused: pause it by editing the file.',
+        "Put a created routine, or an add-on's routine, on hold (listed, never run) or take it off hold. A routine a .clave file declares is refused: pause it by editing the file.",
       inputSchema: {
         key: z.string().min(1).max(500),
         paused: z.boolean().describe('true to hold, false to resume'),
@@ -716,7 +737,7 @@ export function registerRoutineTools(server: McpServer, deps: RoutineToolDeps): 
     'clave_routine_run',
     {
       description:
-        "Run a routine now, on the machine that runs it, outside its schedule (the toolbar's Run now). Refused while a run is in flight, on a paused routine, or on a machine that is not the one the routine names.",
+        "Run a routine now, on the machine that runs it, outside its schedule (the toolbar's Run now). Refused while a run is in flight, on a paused routine (an add-on's paused routine runs), or on a machine that is not the one the routine names.",
       inputSchema: {
         key: z.string().min(1).max(500),
         machine: machineArg

@@ -305,6 +305,7 @@ export const settingsHandlers = [
         {
           rootDir: p.rootDir,
           ...(p.key !== undefined && { key: p.key }),
+          ...(p.claudeAccount !== undefined && { claudeAccount: p.claudeAccount }),
           ...(p.name !== undefined && { name: p.name }),
           ...(p.profileFile !== undefined && { profileFile: p.profileFile })
         },

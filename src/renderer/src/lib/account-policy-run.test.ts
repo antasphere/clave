@@ -28,6 +28,8 @@ const fake = vi.hoisted(() => ({
   switched: [] as [string, string, unknown][],
   limitListener: null as null | ((payload: { id: string; report: unknown }) => void),
   clearedListener: null as null | ((payload: { id: string }) => void),
+  /** The workspaces of this Mac that name a Claude account (PRDCT-6183). */
+  namingAccount: new Set<string>(),
   noopStore: { subscribe: () => () => {}, getState: () => ({}) }
 }))
 vi.mock('./fleet-identity', () => ({ isRemoteKey: () => false }))
@@ -89,6 +91,8 @@ vi.mock('./session-accounts', () => ({
 }))
 vi.mock('./switch-account', () => ({
   accountProviderOf: (s: Session) => (s.claudeMode ? 'claude' : s.codexMode ? 'codex' : null),
+  heldByWorkspaceAccount: (s: Session) =>
+    !!s.claudeMode && !!s.workspaceId && fake.namingAccount.has(s.workspaceId),
   nextAccountFor: () => fake.next,
   sessionAccountExhausted: () => fake.exhausted,
   sessionAccountId: () => 'work',
@@ -178,6 +182,7 @@ beforeEach(() => {
   fake.onFamilyLimit = 'switch-model'
   fake.exhausted = false
   fake.next = 'play'
+  fake.namingAccount = new Set()
   fake.account = accountView('Fable')
   fake.view = fableView()
   vi.stubGlobal('window', {
@@ -335,6 +340,64 @@ describe('runAccountPolicy', () => {
       reason: 'reported',
       rungs: [{ kind: 'account', accountId: 'play', label: 'Play' }]
     })
+  })
+})
+
+// PRDCT-6183, verifier F1: a Claude tab of a workspace naming a Claude
+// account is never moved to another account by the policy at a limit, in
+// automatic mode or in propose mode; the model rung is unchanged.
+describe('a tab of a workspace naming a Claude account, at its limit', () => {
+  it('automatic mode takes no account action, on a shared cap and on a family cap set to the account', async () => {
+    fake.mode = 'automatic'
+    fake.onFamilyLimit = 'switch-account'
+    fake.namingAccount = new Set(['acme'])
+    fake.view = {
+      ...fableView(),
+      tightest: w({ usedPercentage: 100, severity: 'critical' }),
+      shared: w({ usedPercentage: 100, severity: 'critical' })
+    } as unknown as AccountUsageSummary
+    fake.sessions = [chat({ workspaceId: 'acme', limitReported: { scope: 'shared' } })]
+    runAccountPolicy()
+    await flush()
+    expect(fake.switched).toEqual([])
+    // A family's cap: the model rung is still taken, never the account.
+    fake.view = fableView()
+    fake.sessions = [chat({ workspaceId: 'acme', limitReported: { scope: { family: 'Fable' } } })]
+    runAccountPolicy()
+    await flush()
+    expect(fake.switched).toEqual([])
+    expect(fake.writes).toEqual([
+      [idOf(), { type: 'set_model', model: 'claude-opus-5-5', remember: false }]
+    ])
+  })
+  it('propose mode offers no account rung, the model rung still', () => {
+    fake.namingAccount = new Set(['acme'])
+    fake.sessions = [chat({ workspaceId: 'acme', limitReported: { scope: { family: 'Fable' } } })]
+    runAccountPolicy()
+    expect(lastProposal()).toEqual({
+      reason: 'reported',
+      rungs: [{ kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' }]
+    })
+    // A terminal tab, which takes no model rung, is offered nothing at all.
+    fake.proposals = []
+    fake.sessions = [
+      chat({
+        workspaceId: 'acme',
+        launchProfileId: 'claude-work',
+        limitReported: { scope: { family: 'Fable' } }
+      })
+    ]
+    runAccountPolicy()
+    expect(fake.proposals).toEqual([])
+  })
+  it('the same tab in a workspace naming none is moved as before', async () => {
+    fake.mode = 'automatic'
+    fake.onFamilyLimit = 'switch-account'
+    fake.namingAccount = new Set(['acme'])
+    fake.sessions = [chat({ workspaceId: 'bare', limitReported: { scope: { family: 'Fable' } } })]
+    runAccountPolicy()
+    await flush()
+    expect(fake.switched).toEqual([[idOf(), 'play', { resendRejected: true }]])
   })
 })
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 
 /**
  * Whether THIS window is in macOS fullscreen.
@@ -13,19 +13,30 @@ import { useEffect, useState } from 'react'
  * window's state, not the app's, and two windows are rarely in the same one.
  */
 export function useFullScreen(): boolean {
-  const [fullScreen, setFullScreen] = useState(false)
+  return useSyncExternalStore(subscribe, () => fullScreen)
+}
 
-  useEffect(() => {
-    let alive = true
-    window.electronAPI?.windowIsFullScreen?.().then((value) => {
-      if (alive) setFullScreen(value)
-    })
-    const off = window.electronAPI?.onWindowFullScreenChanged?.(setFullScreen)
-    return () => {
-      alive = false
-      off?.()
-    }
-  }, [])
+/* ONE answer for the window, shared by every reader. Each reader used to ask on its own
+   mount and start from `false` until main answered: a strip mounted in fullscreen (the
+   sidebar swapping to Settings) drew the traffic lights' clearance for a frame, and the
+   mark jumped right and back. Asked once, kept by the event, read at once by a reader
+   mounted later. */
+let fullScreen = false
+let started = false
+const listeners = new Set<() => void>()
 
-  return fullScreen
+function set(value: boolean): void {
+  if (value === fullScreen) return
+  fullScreen = value
+  for (const listener of listeners) listener()
+}
+
+function subscribe(listener: () => void): () => void {
+  if (!started) {
+    started = true
+    void window.electronAPI?.windowIsFullScreen?.().then(set)
+    window.electronAPI?.onWindowFullScreenChanged?.(set)
+  }
+  listeners.add(listener)
+  return () => listeners.delete(listener)
 }

@@ -297,6 +297,7 @@ describe.each(eachTestPorts())('WorkspaceManager on %s', (_name, makePorts) => {
         ok: true,
         created: false,
         changed: false,
+        accountChanged: false,
         workspace: first.workspace
       })
       // And a folder reached through the link is inside it.
@@ -410,6 +411,7 @@ describe.each(eachTestPorts())('WorkspaceManager on %s', (_name, makePorts) => {
         ok: true,
         created: false,
         changed: false,
+        accountChanged: false,
         workspace: (first as { workspace: Workspace }).workspace
       })
       expect(manager.add({ rootDir: root, key: 'acme' })).toMatchObject({
@@ -431,12 +433,138 @@ describe.each(eachTestPorts())('WorkspaceManager on %s', (_name, makePorts) => {
         ok: true,
         created: false,
         changed: true,
+        accountChanged: false,
         workspace: { ...first.workspace, key: 'acme' }
       })
       expect(manager.load().revision).toBe(2)
       expect(new WorkspaceManager(ports).getWorkspaces()).toEqual([
         { ...first.workspace, key: 'acme' }
       ])
+    })
+
+    // PRDCT-6183: the workspace's Claude account, by label.
+    const accounts = [
+      { id: 'default', label: 'Default' },
+      { id: 'acct-build', label: 'Build login' },
+      { id: 'acct-a', label: 'Twin login' },
+      { id: 'acct-b', label: 'Twin login' },
+      { id: 'acct-other', label: 'Other login' }
+    ]
+
+    it("stores a new workspace's Claude account, and reads it back", () => {
+      const ports = makePorts()
+      const manager = new WorkspaceManager(ports)
+      const root = folder()
+      const added = manager.add({ rootDir: root, claudeAccount: 'Build login' }, accounts)
+      expect(added).toMatchObject({
+        ok: true,
+        created: true,
+        changed: true,
+        accountChanged: false,
+        workspace: { claudeAccount: 'Build login' }
+      })
+      const id = (added as { workspace: Workspace }).workspace.id
+      expect(manager.claudeAccountOf(id)).toBe('Build login')
+      expect(new WorkspaceManager(ports).claudeAccountOf(id)).toBe('Build login')
+      // A workspace naming none, an unknown id, no id: none.
+      const bare = manager.add({ rootDir: folder() }) as { workspace: Workspace }
+      expect(bare.workspace).not.toHaveProperty('claudeAccount')
+      expect(manager.claudeAccountOf(bare.workspace.id)).toBeUndefined()
+      expect(manager.claudeAccountOf('nope')).toBeUndefined()
+      expect(manager.claudeAccountOf(null)).toBeUndefined()
+    })
+
+    it("replaces a registered root's Claude account when another is given, and says so", () => {
+      const manager = new WorkspaceManager(makePorts())
+      const root = folder()
+      const first = manager.add({ rootDir: root, key: 'acme' }, accounts) as {
+        workspace: Workspace
+      }
+      // Named on a root registered without one.
+      expect(manager.add({ rootDir: root, claudeAccount: 'Build login' }, accounts)).toEqual({
+        ok: true,
+        created: false,
+        changed: true,
+        accountChanged: true,
+        workspace: { ...first.workspace, claudeAccount: 'Build login' }
+      })
+      expect(manager.load().revision).toBe(2)
+      // The same one again: nothing written.
+      expect(
+        manager.add({ rootDir: root, key: 'acme', claudeAccount: 'Build login' }, accounts)
+      ).toMatchObject({ ok: true, created: false, changed: false, accountChanged: false })
+      // None given: the stored one stays.
+      expect(manager.add({ rootDir: root })).toMatchObject({
+        changed: false,
+        accountChanged: false,
+        workspace: { claudeAccount: 'Build login' }
+      })
+      expect(manager.load().revision).toBe(2)
+      // Another one replaces it, the key and the rest untouched.
+      expect(manager.add({ rootDir: root, claudeAccount: 'Other login' }, accounts)).toEqual({
+        ok: true,
+        created: false,
+        changed: true,
+        accountChanged: true,
+        workspace: { ...first.workspace, claudeAccount: 'Other login' }
+      })
+      // A key added with an account: both land.
+      const other = folder()
+      manager.add({ rootDir: other })
+      expect(
+        manager.add({ rootDir: other, key: 'beta', claudeAccount: 'Build login' }, accounts)
+      ).toMatchObject({
+        changed: true,
+        accountChanged: true,
+        workspace: { key: 'beta', claudeAccount: 'Build login' }
+      })
+    })
+
+    it('refuses a Claude account that is malformed, the Default, unknown or on two accounts', () => {
+      const manager = new WorkspaceManager(makePorts())
+      const root = folder()
+      for (const bad of ['', '   ', 'a\u0007b', 'x'.repeat(121)])
+        expect(refusal(manager.add({ rootDir: root, claudeAccount: bad }, accounts))).toEqual({
+          reason: 'invalid-account',
+          message:
+            'A Claude account label is not blank, holds no control character and is 120 characters at most.'
+        })
+      for (const own of ['Default', 'default', ' DEFAULT '])
+        expect(refusal(manager.add({ rootDir: root, claudeAccount: own }, accounts))?.reason).toBe(
+          'default-account'
+        )
+      expect(
+        refusal(manager.add({ rootDir: root, claudeAccount: 'Gone login' }, accounts))
+      ).toEqual({
+        reason: 'unknown-account',
+        message:
+          'No Claude account is labelled "Gone login" on this server: add it first (clave account add).'
+      })
+      // Labels match exactly.
+      expect(
+        refusal(manager.add({ rootDir: root, claudeAccount: 'build login' }, accounts))?.reason
+      ).toBe('unknown-account')
+      expect(
+        refusal(manager.add({ rootDir: root, claudeAccount: 'Twin login' }, accounts))
+      ).toEqual({
+        reason: 'ambiguous-account',
+        message:
+          '2 Claude accounts are labelled "Twin login": rename one in Clave, then run this again.'
+      })
+      expect(manager.getWorkspaces()).toEqual([])
+      // A registered root keeps its account through a refusal.
+      manager.add({ rootDir: root, claudeAccount: 'Build login' }, accounts)
+      expect(
+        refusal(manager.add({ rootDir: root, claudeAccount: 'Gone login' }, accounts))?.reason
+      ).toBe('unknown-account')
+      expect(manager.getWorkspaces()[0].claudeAccount).toBe('Build login')
+      // The 120th character is allowed.
+      const long = 'y'.repeat(120)
+      expect(
+        refusal(
+          manager.add({ rootDir: folder(), claudeAccount: long }, [{ id: 'acct-y', label: long }])
+        )
+      ).toBeNull()
     })
 
     it('refuses another key on a keyed root, and a key that names another root', () => {

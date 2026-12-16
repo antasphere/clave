@@ -21,19 +21,18 @@ import https from 'node:https'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { pipeline, type Duplex } from 'node:stream'
-import { WebSocket, WebSocketServer, type RawData } from 'ws'
+import type { WebSocket } from 'ws'
 import {
-  FORWARD_HOLD_LIMIT,
   FORWARD_ORIGIN_HEADER,
   FORWARD_PATH,
   FORWARD_REFUSED,
   FORWARD_REFUSED_HEADER,
   FORWARD_SELF_ORIGIN,
   HOP_BY_HOP_HEADERS,
-  connectionListed,
-  relayCloseCode
+  connectionListed
 } from '@clave/contract/forward'
 import { type AwayReason, awayPage } from './away-page'
+import { SocketPages, relaySocket } from './socket-relay'
 
 /** The header main adds to the requests of Clave's own windows; the listener refuses a request without it. */
 export const WINDOW_HEADER = 'x-clave-window'
@@ -65,7 +64,7 @@ export interface OpenedForward {
 }
 
 /** Equal in constant time, whatever the lengths: both sides are hashed first. */
-const safeEqual = (presented: string, expected: string): boolean =>
+export const safeEqual = (presented: string, expected: string): boolean =>
   timingSafeEqual(
     createHash('sha256').update(presented).digest(),
     createHash('sha256').update(expected).digest()
@@ -119,18 +118,11 @@ export class LoopbackForwards {
   private readonly open_ = new Map<string, Listener>()
   private readonly changeListeners = new Set<() => void>()
   private readonly log: (line: string) => void
-  /** The protocol the page's side of a relayed socket is answered with: the
-   *  one the server's side chose, keyed by the upgrade request. */
-  private readonly chosenProtocol = new WeakMap<http.IncomingMessage, string>()
-  private readonly pages: WebSocketServer
+  /** The page's side of the relayed sockets (`socket-relay.ts`). */
+  private readonly pages = new SocketPages()
 
   constructor(deps?: { readonly log?: (line: string) => void }) {
     this.log = deps?.log ?? (() => undefined)
-    this.pages = new WebSocketServer({
-      noServer: true,
-      perMessageDeflate: false,
-      handleProtocols: (_offered, request) => this.chosenProtocol.get(request) ?? false
-    })
   }
 
   async open(input: OpenForwardInput): Promise<OpenedForward> {
@@ -410,7 +402,7 @@ export class LoopbackForwards {
   }
 
   /** The server's socket first, the page's handshake only once it is open,
-   *  so a refusal is still an HTTP answer to the page. */
+   *  so a refusal is still an HTTP answer to the page (`socket-relay.ts`). */
   private relaySocket(
     listener: Listener,
     req: http.IncomingMessage,
@@ -420,96 +412,20 @@ export class LoopbackForwards {
     refuse: () => void
   ): void {
     const { url, path, secure } = target(upstream, listener.lease, req.url ?? '/')
-    const offered = (one(req.headers['sec-websocket-protocol']) ?? '')
-      .split(',')
-      .map((p) => p.trim())
-      .filter((p) => p.length > 0)
     const headers = this.upHeaders(listener, req, upstream.token)
     const sent: Record<string, string> = { authorization: headers['authorization']! }
     if (headers[FORWARD_ORIGIN_HEADER] !== undefined)
       sent[FORWARD_ORIGIN_HEADER] = headers[FORWARD_ORIGIN_HEADER]
-    const server = new WebSocket(`${secure ? 'wss' : 'ws'}://${url.host}${path}`, offered, {
+    relaySocket({
+      pages: this.pages,
+      req,
+      socket,
+      head,
+      url: `${secure ? 'wss' : 'ws'}://${url.host}${path}`,
       headers: sent,
-      perMessageDeflate: false,
-      // A server that takes the connection and never answers the handshake.
-      handshakeTimeout: 30_000
-    })
-    listener.sockets.add(server)
-    let held: Array<{ data: Buffer; binary: boolean }> = []
-    let heldBytes = 0
-    let page: WebSocket | null = null
-    const early = (data: RawData, binary: boolean): void => {
-      const buffer = asBuffer(data)
-      heldBytes += buffer.length
-      if (heldBytes > FORWARD_HOLD_LIMIT) {
-        server.close(1009)
-        refuse()
-      } else held.push({ data: buffer, binary })
-    }
-    let decided = false
-    const fail = (): void => {
-      if (decided) return
-      decided = true
-      listener.sockets.delete(server)
-      server.terminate()
-      refuse()
-    }
-    socket.once('close', () => {
-      if (!decided) fail()
-    })
-    server.once('unexpected-response', (request, response) => {
-      response.resume()
-      request.destroy()
-      fail()
-    })
-    server.on('error', () => {
-      if (!decided) fail()
-      else if (page && page.readyState === WebSocket.OPEN) page.close(1011)
-    })
-    server.on('message', (data, binary) => {
-      if (page) page.send(asBuffer(data), { binary })
-      else early(data, binary)
-    })
-    server.once('open', () => {
-      if (decided || listener.closed || socket.destroyed) {
-        decided = true
-        server.close(1001)
-        return
-      }
-      decided = true
-      this.chosenProtocol.set(req, server.protocol)
-      this.pages.handleUpgrade(req, socket, head, (accepted) => {
-        page = accepted
-        listener.sockets.add(page)
-        for (const frame of held) page.send(frame.data, { binary: frame.binary })
-        held = []
-        heldBytes = 0
-        page.on('message', (data, binary) => {
-          if (server.readyState === WebSocket.OPEN) server.send(asBuffer(data), { binary })
-        })
-        page.on('close', (code, reason) => {
-          listener.sockets.delete(accepted)
-          if (server.readyState === WebSocket.OPEN || server.readyState === WebSocket.CONNECTING)
-            server.close(relayCloseCode(code), reason)
-        })
-        page.on('error', () => {
-          if (server.readyState === WebSocket.OPEN) server.close(1011)
-        })
-        // The server's side may have closed while the handshake was taken.
-        if (server.readyState !== WebSocket.OPEN) page.close(1011)
-      })
-    })
-    server.on('close', (code, reason) => {
-      listener.sockets.delete(server)
-      if (page && (page.readyState === WebSocket.OPEN || page.readyState === WebSocket.CONNECTING))
-        page.close(relayCloseCode(code), reason)
+      sockets: listener.sockets,
+      closed: () => listener.closed,
+      refuse
     })
   }
 }
-
-const asBuffer = (data: RawData): Buffer =>
-  Buffer.isBuffer(data)
-    ? data
-    : Array.isArray(data)
-      ? Buffer.concat(data)
-      : Buffer.from(data as ArrayBuffer)

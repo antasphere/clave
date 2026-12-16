@@ -12,15 +12,24 @@ import {
 } from '../store/account-policy-store'
 import { useCodexAccountStore } from '../store/codex-account-store'
 import { useClaudeProfileStore } from '../store/claude-profile-store'
+import { useWorkspaceStore } from '../store/workspace-store'
+import { LOCAL_SERVER_ID, resourceKey } from '@clave/contract/fleet'
 import {
   sessionAccountExhausted,
   sessionAccountUsage,
   sessionSwitchTargets,
   accountForLaunch,
   nextAccountFor,
+  landingForSession,
   resolveAccountRef,
-  connectionsForModel
+  connectionsForModel,
+  heldByWorkspaceAccount,
+  resolveSessionAccountRef,
+  switchSessionAccount,
+  workspaceClaudeAccountId
 } from './switch-account'
+import { useSessionStore } from '../store/session-store'
+import { useServerSettingsStore, type ServerSettings } from '../store/server-settings-state'
 
 vi.mock('../store/session-store', () => ({ useSessionStore: {} }))
 
@@ -208,6 +217,343 @@ describe('the launch picks its account for the model it will run', () => {
     })
     expect(accountForLaunch('claude', undefined, 'claude-opus-5-5').id).toBe('spare')
     expect(accountForLaunch('claude').id).toBe('spare')
+  })
+})
+
+// PRDCT-6183: a workspace of this Mac names the Claude account its sessions
+// run on when none is picked.
+describe("the window's launch in a workspace naming a Claude account", () => {
+  const workspace = (id: string, claudeAccount?: string): Record<string, unknown> => ({
+    id,
+    name: id === 'acme' ? 'Client A' : id,
+    rootDir: `/work/${id}`,
+    profileFile: null,
+    createdAt: 1,
+    ...(claudeAccount !== undefined && { claudeAccount })
+  })
+  const build = { ...originalProfiles[0], id: 'build', label: 'Build login', hasToken: true }
+  const spare = { ...originalProfiles[0], id: 'spare', label: 'Spare', hasToken: true }
+  afterEach(() => {
+    useWorkspaceStore.setState({ workspaces: [], serverWorkspaces: {} })
+    useClaudeProfileStore.setState({ selectedProfileId: 'default' })
+    useAccountPolicyStore.setState({ useRecommendedAccount: false })
+  })
+  const setUp = (
+    label: string | undefined,
+    profiles = [...originalProfiles, build, spare]
+  ): void => {
+    useClaudeProfileStore.setState({ profiles, selectedProfileId: 'default' })
+    useWorkspaceStore.setState({
+      workspaces: [workspace('acme', label), workspace('bare')] as never
+    })
+  }
+  it('nothing picked starts on its account; another workspace on the selection', () => {
+    setUp('Build login')
+    expect(accountForLaunch('claude', undefined, undefined, 'acme').id).toBe('build')
+    expect(accountForLaunch('claude', undefined, undefined, 'bare').id).toBe('default')
+    expect(accountForLaunch('claude').id).toBe('default')
+    // The pinned groups' and the agents' road: nothing named, the workspace's.
+    expect(resolveAccountRef('claude', undefined, undefined, 'acme').id).toBe('build')
+  })
+  it('an explicit pick wins, the Default included; "any" is not a pick and stays on it (F4)', () => {
+    setUp('Build login')
+    expect(accountForLaunch('claude', 'spare', undefined, 'acme').id).toBe('spare')
+    expect(accountForLaunch('claude', 'default', undefined, 'acme').id).toBe('default')
+    expect(resolveAccountRef('claude', 'Spare', undefined, 'acme').id).toBe('spare')
+    expect(resolveAccountRef('claude', 'any', undefined, 'acme').id).toBe('build')
+    // Elsewhere, `any` is the pool's pick as before.
+    expect(resolveAccountRef('claude', 'any', undefined, 'bare').id).toBe('default')
+  })
+  it("a remembered pick that is no account any more is nothing picked: the workspace's account (verifier F3)", () => {
+    // The verifier's case: "acme" naming "Spare login", a remembered id gone.
+    setUp('Spare login', [...originalProfiles, build, { ...spare, label: 'Spare login' }])
+    expect(accountForLaunch('claude', 'removed-account-id', undefined, 'acme').id).toBe('spare')
+    expect(accountForLaunch('claude', undefined, undefined, 'acme').id).toBe('spare')
+    // Outside such a workspace, the pool's pick as before (the verifier saw build).
+    expect(accountForLaunch('claude', 'removed-account-id', undefined, 'bare').id).toBe('build')
+    // An account on this Mac picked by a person is kept, even with no sign-in.
+    setUp('Spare login', [
+      ...originalProfiles,
+      { ...build, hasToken: false },
+      { ...spare, label: 'Spare login' }
+    ])
+    expect(accountForLaunch('claude', 'build', undefined, 'acme').id).toBe('build')
+  })
+  it("the launcher suggests the workspace's account, at its limit too; none when its label is gone; elsewhere as before", () => {
+    setUp('Build login')
+    useClaudeAccountsUsage.setState({ byAccount: { build: summary } })
+    const suggested = (workspaceId?: string): string[] =>
+      connectionsForModel('claude', 'claude-fable-5', LOCAL_SERVER_ID, workspaceId)
+        .filter((c) => c.suggested)
+        .map((c) => c.id)
+    // Its Fable week spent, "Build login" is still where a plain launch goes.
+    expect(suggested('acme')).toEqual(['build'])
+    expect(suggested('bare')).toEqual(suggested())
+    expect(suggested('bare')).not.toContain('build')
+    setUp('Gone login')
+    expect(suggested('acme')).toEqual([])
+  })
+  it("a move to Claude lands on the workspace's account; a gone label is refused; elsewhere and for Codex, as before", () => {
+    setUp('Build login')
+    const tab = (workspaceId?: string): Session =>
+      ({ ...session('opus'), id: 'tab-1', ...(workspaceId && { workspaceId }) }) as Session
+    const before = landingForSession(tab(), 'claude')?.account.id
+    expect(before).not.toBe('build')
+    expect(landingForSession(tab('acme'), 'claude')?.account.id).toBe('build')
+    expect(landingForSession(tab('bare'), 'claude')?.account.id).toBe(before)
+    expect(landingForSession(tab('acme'), 'codex')?.account.id).toEqual(
+      landingForSession(tab(), 'codex')?.account.id
+    )
+    setUp('Gone login')
+    expect(() => landingForSession(tab('acme'), 'claude')).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine'
+    )
+  })
+  it("a Codex launch's suggestion ignores the workspace's Claude account", () => {
+    setUp('Build login')
+    const codex = (workspaceId?: string): string[] =>
+      connectionsForModel('codex', undefined, LOCAL_SERVER_ID, workspaceId)
+        .filter((c) => c.suggested)
+        .map((c) => c.id)
+    expect(codex('acme')).toEqual(codex())
+    expect(codex('acme')).toHaveLength(1)
+  })
+  it("a pin saved with no account follows the workspace's account when it changes", () => {
+    setUp('Build login')
+    expect(resolveAccountRef('claude', undefined, undefined, 'acme').id).toBe('build')
+    // `clave workspace add --account Spare` changed it.
+    setUp('Spare')
+    expect(resolveAccountRef('claude', undefined, undefined, 'acme').id).toBe('spare')
+  })
+  it('holds a Claude tab of such a workspace against the policy, not a Codex one, not elsewhere (F1)', () => {
+    setUp('Build login')
+    const tabIn = (workspaceId: string, over: Partial<Session> = {}): Session =>
+      ({ ...session('opus'), workspaceId, ...over }) as Session
+    expect(heldByWorkspaceAccount(tabIn('acme'))).toBe(true)
+    expect(heldByWorkspaceAccount(tabIn('bare'))).toBe(false)
+    expect(heldByWorkspaceAccount(tabIn('acme', { claudeMode: false, codexMode: true }))).toBe(
+      false
+    )
+    // A label that no longer resolves still names one: the tab is held.
+    setUp('Gone login')
+    expect(heldByWorkspaceAccount(tabIn('acme'))).toBe(true)
+  })
+  it("a person's pick from the tab's menu moves a held tab: it is not the policy's road (F1)", async () => {
+    setUp('Build login')
+    const tab = {
+      ...session('opus'),
+      id: 'tab-acme',
+      workspaceId: 'acme',
+      claudeProfileId: 'build'
+    } as Session
+    expect(heldByWorkspaceAccount(tab)).toBe(true)
+    const restarts: unknown[][] = []
+    const store = {
+      sessions: [tab],
+      activeView: 'terminals',
+      selectedSessionIds: [tab.id],
+      setSessionRestarting: () => {},
+      applySessionRestart: () => {}
+    }
+    Object.assign(useSessionStore, { getState: () => store })
+    vi.stubGlobal('window', {
+      electronAPI: {
+        restartSession: async (...args: unknown[]) => {
+          restarts.push(args)
+          return { resumed: true, requestId: args[2], claudeSessionId: null }
+        }
+      }
+    })
+    try {
+      // The Sidebar's menu calls this directly (Sidebar.tsx), never through
+      // `accountPinned` or the policy: the held tab moves.
+      expect(await switchSessionAccount(tab.id, 'spare')).toEqual({ ok: true, resumed: true })
+      expect(restarts).toHaveLength(1)
+      expect(restarts[0][1]).toMatchObject({
+        claudeProfileId: 'spare',
+        claudeProfileLabel: 'Spare'
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('an agent\'s "any" on a tab of such a workspace is its account; a label is that label (F1, F4)', () => {
+    setUp('Build login')
+    const tab = { ...session('opus'), workspaceId: 'acme', claudeProfileId: 'spare' } as Session
+    expect(resolveSessionAccountRef(tab, 'claude', 'any').id).toBe('build')
+    expect(resolveSessionAccountRef(tab, 'claude', 'Spare').id).toBe('spare')
+    setUp('Gone login')
+    expect(() => resolveSessionAccountRef(tab, 'claude', 'any')).toThrow(
+      'names the Claude account "Gone login"'
+    )
+  })
+  it("a Codex launch ignores the workspace's Claude account (verifier F3)", () => {
+    setUp('Build login')
+    // The Claude account's id is a Codex account's too: a Codex launch must
+    // still land on its own selection, never on the Claude account's id.
+    const codexBefore = useCodexAccountStore.getState()
+    useCodexAccountStore.setState({
+      accounts: [
+        { id: 'default', label: 'Default', kind: 'chatgpt', hasCredential: true },
+        { id: 'build', label: 'Codex build', kind: 'chatgpt', hasCredential: true }
+      ],
+      selectedAccountId: 'default'
+    })
+    try {
+      expect(accountForLaunch('codex', undefined, undefined, 'acme').id).toBe('default')
+      expect(resolveAccountRef('codex', undefined, undefined, 'acme').id).toBe('default')
+      // Even a Claude label that no longer resolves refuses no Codex launch.
+      setUp('Gone login')
+      expect(accountForLaunch('codex', undefined, undefined, 'acme').id).toBe('default')
+    } finally {
+      useCodexAccountStore.setState({
+        accounts: codexBefore.accounts,
+        selectedAccountId: codexBefore.selectedAccountId
+      })
+    }
+  })
+  it('is strict at its limit: kept, with the recommendation on as well', () => {
+    const full = { ...windows[0], usedPercentage: 100, severity: 'critical' as const }
+    const spent: AccountUsageSummary = {
+      status: 'ready',
+      error: null,
+      windows: [full],
+      tightest: full
+    }
+    setUp('Build login')
+    useAccountPolicyStore.setState({ useRecommendedAccount: true })
+    useClaudeAccountsUsage.setState({ byAccount: { build: spent } })
+    expect(accountForLaunch('claude', undefined, undefined, 'acme').id).toBe('build')
+    expect(accountForLaunch('claude', undefined, 'claude-opus-5-5', 'acme').id).toBe('build')
+    expect(resolveAccountRef('claude', undefined, undefined, 'acme').id).toBe('build')
+    // Out of the workspace, the pool still rotates off a spent selection.
+    useClaudeProfileStore.setState({ selectedProfileId: 'build' })
+    expect(accountForLaunch('claude', undefined, 'claude-opus-5-5').id).not.toBe('build')
+  })
+  it("a label that no longer resolves refuses the launch in one sentence; a server workspace is its server's", () => {
+    setUp('Gone login')
+    expect(() => accountForLaunch('claude', undefined, undefined, 'acme')).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+    expect(() => resolveAccountRef('claude', undefined, undefined, 'acme')).toThrow(
+      'names the Claude account "Gone login"'
+    )
+    // An explicit pick still launches; `any` is no pick, and is refused too.
+    expect(accountForLaunch('claude', 'spare', undefined, 'acme').id).toBe('spare')
+    expect(() => resolveAccountRef('claude', 'any', undefined, 'acme')).toThrow(
+      'names the Claude account "Gone login"'
+    )
+    setUp('Build login', [...originalProfiles, build, { ...spare, label: 'Build login' }])
+    expect(() => workspaceClaudeAccountId('acme')).toThrow(
+      'The workspace "Client A" names the Claude account "Build login", which 2 accounts carry: rename one in Clave, then start again.'
+    )
+    setUp('build login')
+    expect(() => workspaceClaudeAccountId('acme')).toThrow('"build login", which is no account')
+    // A server's workspace names an account of THAT server, never this Mac's pool.
+    setUp(undefined)
+    const remote = resourceKey('workspace', 'srv', 'acme')
+    useWorkspaceStore.setState({
+      serverWorkspaces: { srv: [{ ...workspace(remote, 'Build login') }] as never }
+    })
+    expect(workspaceClaudeAccountId(remote)).toBeUndefined()
+  })
+})
+
+describe('an agent\'s "any" on a server tab of a server workspace naming a Claude account', () => {
+  const SERVER = 'srv'
+  const remote = resourceKey('workspace', SERVER, 'acme')
+  const week = (used: number): AccountUsageSummary => {
+    const w = { ...windows[0], usedPercentage: used }
+    return { status: 'ready', error: null, windows: [w], tightest: w }
+  }
+  const account = (id: string, label: string): ServerSettings['claude'][number] =>
+    ({
+      id,
+      label,
+      hasToken: true,
+      tokenSetAt: null,
+      tokenExpiresAt: null,
+      tokenInvalid: false
+    }) as ServerSettings['claude'][number]
+  const setUp = (claudeAccount: string | undefined): Session => {
+    useServerSettingsStore.setState({
+      byServer: {
+        [SERVER]: {
+          status: 'ready',
+          error: null,
+          claude: [
+            { ...account('default', 'Default'), hasToken: false },
+            account('srv-build', 'Build login'),
+            account('srv-spare', 'Spare login'),
+            account('srv-other', 'Other login')
+          ],
+          codex: [
+            { id: 'default', label: 'Default', kind: 'chatgpt', hasCredential: true }
+          ] as never,
+          migrated: [],
+          profiles: { customProfiles: [] } as unknown as ServerSettings['profiles'],
+          listed: { claude: true, codex: true },
+          // The pool's next from "Build login" is "Other login", the most headroom.
+          usage: {
+            claude: { 'srv-build': week(97), 'srv-spare': week(90), 'srv-other': week(10) },
+            codex: {}
+          }
+        } as ServerSettings
+      }
+    })
+    useWorkspaceStore.setState({
+      workspaces: [],
+      serverWorkspaces: {
+        [SERVER]: [
+          {
+            id: remote,
+            name: 'Client A',
+            rootDir: '/work/acme',
+            profileFile: null,
+            createdAt: 1,
+            ...(claudeAccount !== undefined && { claudeAccount })
+          }
+        ]
+      }
+    })
+    return {
+      ...session('opus'),
+      id: resourceKey('session', SERVER, 'tab-1'),
+      workspaceId: remote,
+      claudeProfileId: 'srv-build'
+    } as Session
+  }
+  afterEach(() => {
+    useServerSettingsStore.setState({ byServer: {} })
+    useWorkspaceStore.setState({ workspaces: [], serverWorkspaces: {} })
+  })
+  it("gets the server's account of that label, not the pool's next", () => {
+    const tab = setUp('Spare login')
+    expect(resolveSessionAccountRef(tab, 'claude', 'any')).toMatchObject({ id: 'srv-spare' })
+  })
+  it('throws the refusal when the label is no account of that server', () => {
+    const tab = setUp('Gone login')
+    expect(() => resolveSessionAccountRef(tab, 'claude', 'any')).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account of this machine: add it (clave account add) or name another (clave workspace add --account).'
+    )
+  })
+  it("a server tab's move to Claude lands on that server's account of the label, never its Default", () => {
+    const tab = setUp('Spare login')
+    expect(landingForSession(tab, 'claude')?.account.id).toBe('srv-spare')
+    expect(() => landingForSession(setUp('Gone login'), 'claude')).toThrow(
+      'The workspace "Client A" names the Claude account "Gone login", which is no account'
+    )
+    // Naming none: the old pick, the server's Default preferred.
+    const bare = setUp(undefined)
+    const old = landingForSession({ ...bare, workspaceId: undefined } as Session, 'claude')
+    expect(landingForSession(bare, 'claude')?.account.id).toBe(old?.account.id)
+    // A move to Codex in a workspace naming a Claude account: as before.
+    const named = setUp('Spare login')
+    expect(landingForSession(named, 'codex')?.account.id).toBe('default')
+  })
+  it("a server workspace naming none goes to the pool's next, as before", () => {
+    const tab = setUp(undefined)
+    expect(resolveSessionAccountRef(tab, 'claude', 'any')).toMatchObject({ id: 'srv-other' })
   })
 })
 
