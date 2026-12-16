@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Artefact } from '@clave/contract/artefacts/model'
 
-vi.mock('../../store/artefact-store', () => ({ useArtefactStore: () => undefined }))
-vi.mock('../../store/session-store', () => ({ useSessionStore: () => undefined }))
 vi.mock('../../lib/artefact-version', () => ({ shortTime: (at: string) => at.slice(11, 16) }))
 
-import { pickerItems } from './ArtefactPicker'
+import { pickerItems } from './picker-items'
 
 /** One picker of what the panel beside a tab shows (PRDCT-5022, PRDCT-6508). */
 const a = (target: string, openedAt: string): Artefact => ({
