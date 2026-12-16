@@ -74,6 +74,7 @@ export function createRevealSettler(): { observe: (el: Element) => () => void } 
   let observer: ResizeObserver | null = null
   const ensure = (): ResizeObserver => {
     observer ??= new ResizeObserver((entries) => {
+      const newlyRevealed: Element[] = []
       for (const entry of entries) {
         const box = entry.borderBoxSize?.[0]
         const area = box
@@ -81,8 +82,19 @@ export function createRevealSettler(): { observe: (el: Element) => () => void } 
           : entry.contentRect.width * entry.contentRect.height
         const previous = areas.get(entry.target)
         areas.set(entry.target, area)
-        if (revealed(previous, area))
-          settle(entry.target as unknown as Parameters<typeof settle>[0])
+        if (revealed(previous, area)) newlyRevealed.push(entry.target)
+      }
+      if (newlyRevealed.length === 0) return
+      // A revealed tile and its inner content slot often arrive in the same
+      // batch; settling the outer ancestor already covers every descendant.
+      const toSettle =
+        newlyRevealed.length === 1
+          ? newlyRevealed
+          : newlyRevealed.filter(
+              (target) => !newlyRevealed.some((other) => other !== target && other.contains(target))
+            )
+      for (const target of toSettle) {
+        settle(target as unknown as Parameters<typeof settle>[0])
       }
     })
     return observer

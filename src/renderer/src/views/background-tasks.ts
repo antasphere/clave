@@ -1,5 +1,5 @@
 import type { BackgroundTask } from '../../../shared/session-model'
-import { useConversationStore, type SessionLog } from './conversation-store'
+import { useBackgroundTasksStore, type SessionLog } from './conversation-store'
 
 const none: BackgroundTask[] = []
 
@@ -16,5 +16,5 @@ export function latestBackgroundTasks(log: SessionLog | undefined): BackgroundTa
 /** The session's background work, for as long as the host holds its log (the
  *  sidebar's count reads it; the cards under the composer read the stream). */
 export function useBackgroundTasks(sessionId: string): BackgroundTask[] {
-  return useConversationStore((state) => latestBackgroundTasks(state.logs[sessionId]))
+  return useBackgroundTasksStore((state) => state.bySession[sessionId] ?? none)
 }

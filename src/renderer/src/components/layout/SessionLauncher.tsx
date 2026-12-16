@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useAgentStore } from '../../store/agent-store'
 import { useLocationStore } from '../../store/location-store'
 import { useClaudeProfileStore } from '../../store/claude-profile-store'
@@ -186,7 +186,9 @@ function describeSetup(setup: AgentSetup, connectionLabel?: string): string {
  * border and surface, whose top edge the sidebar aligns with the first content
  * card. The sidebar's own top spacer owns that alignment, not this component.
  */
-export function SessionLauncher({ onRemoteLaunch }: SessionLauncherProps): React.JSX.Element {
+export const SessionLauncher = memo(function SessionLauncher({
+  onRemoteLaunch
+}: SessionLauncherProps): React.JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false)
   const [agentPickerOpen, setAgentPickerOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -1213,4 +1215,4 @@ export function SessionLauncher({ onRemoteLaunch }: SessionLauncherProps): React
       )}
     </div>
   )
-}
+})

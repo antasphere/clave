@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { attachSessionLog, useConversationStore, type SessionLog } from './conversation-store'
+import {
+  attachSessionLog,
+  useBackgroundTasksStore,
+  useConversationStore,
+  type SessionLog
+} from './conversation-store'
 import type { Session, SessionStream } from '../../../shared/session-model'
 
 type StreamListener = (stream: SessionStream) => void
@@ -127,5 +132,26 @@ describe('the host-owned session log', () => {
     release()
     expect(bridge.subscribe).not.toHaveBeenCalled()
     expect(useConversationStore.getState().logs).toEqual({})
+  })
+  it('skips retaining streamed events under recordEvents: false while keeping background tasks live', async () => {
+    const release = attachSessionLog('bg', { recordEvents: false })
+    await Promise.resolve()
+    emit('bg', 'ignored text event')
+    expect(heldLog('bg').events).toEqual([])
+    const tasks = [
+      {
+        id: 't1',
+        kind: 'shell' as const,
+        description: 'Running tests',
+        command: 'npm test',
+        startedAt: 1
+      }
+    ]
+    for (const listener of bridge.streams.get('bg') ?? [])
+      listener({ kind: 'event', event: { type: 'background_tasks', tasks } })
+    expect(useBackgroundTasksStore.getState().bySession['bg']).toEqual(tasks)
+    expect(heldLog('bg').events).toEqual([])
+    release()
+    expect(useBackgroundTasksStore.getState().bySession['bg']).toBeUndefined()
   })
 })

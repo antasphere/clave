@@ -1,8 +1,9 @@
 import { memo, useContext, useEffect, useMemo, useState } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import { type Components } from 'react-markdown'
 import { PhotoIcon, XMarkIcon } from '@heroicons/react/24/outline'
-import { createEntryMarkdownPlugins } from './markdown-append'
+import { MarkdownContent } from './markdown-blocks'
 import { chatUrlTransform, rehypeSafeHtml } from './rehype-safe-html'
+import { findById } from '../../../src/renderer/src/lib/by-id'
 import {
   ChatMarkdownContext,
   DIRECT_IMAGE_URL_RE,
@@ -27,7 +28,7 @@ function useChatCwd(explicit?: string): string | undefined {
   const focusedCwd = useViewSessionStore((state) => {
     if (explicit !== undefined || fromContext !== undefined) return undefined
     const id = state.focusedSessionId
-    return id ? state.sessions.find((s) => s.id === id)?.cwd : undefined
+    return id ? findById(state.sessions, id)?.cwd : undefined
   })
   return explicit ?? fromContext ?? focusedCwd
 }
@@ -205,7 +206,6 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   onError: (error: unknown) => void
 }): React.JSX.Element {
   const effectiveCwd = useChatCwd(cwd)
-  const remarkPlugins = useMemo(() => createEntryMarkdownPlugins(streaming), [streaming])
   const components = useMemo<Components>(
     () => ({
       code: ChatCode,
@@ -274,13 +274,12 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   )
 
   return (
-    <ReactMarkdown
-      remarkPlugins={remarkPlugins}
+    <MarkdownContent
+      text={children}
+      streaming={streaming}
       rehypePlugins={REHYPE_PLUGINS}
       urlTransform={chatUrlTransform}
       components={components}
-    >
-      {children}
-    </ReactMarkdown>
+    />
   )
 })

@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 
 /** What the reader has typed into a session's composer and not sent, held by
@@ -23,6 +23,15 @@ import { create } from 'zustand'
  *  another window picks its draft up through the `storage` event. */
 interface DraftState {
   drafts: Record<string, string>
+}
+
+/** Monotonic per-session revision incremented on every draft write other than
+ *  history recall (`keepHistory: true`), kept outside Zustand state so
+ *  no-op writes never allocate or notify subscribers. */
+const draftRevisions = new Map<string, number>()
+
+function bumpDraftRevision(sessionId: string): void {
+  draftRevisions.set(sessionId, (draftRevisions.get(sessionId) ?? 0) + 1)
 }
 
 /** The prefix of every draft's localStorage key; the session id follows it. */
@@ -102,6 +111,7 @@ export const useDraftStore = create<DraftState>(() => ({ drafts: readPersistedDr
 /** Point the store at another storage and reload from it: for tests only. */
 export function setDraftStorageForTests(next: DraftStorage | null): void {
   storage = next
+  draftRevisions.clear()
   useDraftStore.setState({ drafts: readPersistedDrafts(next) })
 }
 
@@ -117,6 +127,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
       const drafts = { ...state.drafts }
       if (text) drafts[sessionId] = text
       else delete drafts[sessionId]
+      bumpDraftRevision(sessionId)
       return { drafts }
     })
   })
@@ -124,7 +135,12 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 type Update = string | ((current: string) => string)
 
-export function setSessionDraft(sessionId: string, next: Update): void {
+export function setSessionDraft(
+  sessionId: string,
+  next: Update,
+  options?: { keepHistory?: boolean }
+): void {
+  if (!options?.keepHistory) bumpDraftRevision(sessionId)
   let changed: string | null = null
   useDraftStore.setState((state) => {
     const current = state.drafts[sessionId] ?? ''
@@ -138,6 +154,7 @@ export function setSessionDraft(sessionId: string, next: Update): void {
 /** Drop a session's draft, when the session itself is closed. */
 export function clearSessionDraft(sessionId: string): void {
   persist(sessionId, '')
+  draftRevisions.delete(sessionId)
   useDraftStore.setState((state) => {
     if (!(sessionId in state.drafts)) return state
     const drafts = { ...state.drafts }
@@ -145,10 +162,56 @@ export function clearSessionDraft(sessionId: string): void {
     return { drafts }
   })
 }
+export function getSessionDraft(sessionId: string): string {
+  return useDraftStore.getState().drafts[sessionId] ?? ''
+}
+export function getSessionDraftRevision(sessionId: string): number {
+  return draftRevisions.get(sessionId) ?? 0
+}
+export function createDraftSnapshotCache(
+  initialSessionId: string,
+  initialValue: string
+): {
+  read: (sessionId: string, active: boolean) => string
+  commit: (sessionId: string, value: string) => void
+} {
+  let cachedSessionId = initialSessionId
+  let cachedValue = initialValue
+  return {
+    read: (sessionId, active) => {
+      if (active) return useDraftStore.getState().drafts[sessionId] ?? ''
+      return cachedSessionId === sessionId ? cachedValue : ''
+    },
+    commit: (sessionId, value) => {
+      cachedSessionId = sessionId
+      cachedValue = value
+    }
+  }
+}
+
 /** The composer's value and setter for one session, in the shape `useState`
- *  gave the views, functional updates included. */
-export function useSessionDraft(sessionId: string): [string, (next: Update) => void] {
-  const draft = useDraftStore((state) => state.drafts[sessionId] ?? '')
-  const set = useCallback((next: Update) => setSessionDraft(sessionId, next), [sessionId])
-  return [draft, set]
+ *  gave the views, functional updates included. When `active` is false (a
+ *  hidden view), skips subscribing to keystrokes while retaining the last
+ *  rendered value so switching tabs preserves textarea caret, selection, and
+ *  native undo history. */
+export function useSessionDraft(
+  sessionId: string,
+  active = true
+): [string, (next: Update, options?: { keepHistory?: boolean }) => void] {
+  const [cache] = useState(() => createDraftSnapshotCache(sessionId, getSessionDraft(sessionId)))
+  const subscribe = useCallback(
+    (listener: () => void) => (active ? useDraftStore.subscribe(listener) : () => {}),
+    [active]
+  )
+  const getSnapshot = useCallback(() => cache.read(sessionId, active), [cache, sessionId, active])
+  const shown = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  useLayoutEffect(() => {
+    if (active) cache.commit(sessionId, shown)
+  }, [cache, active, sessionId, shown])
+  const set = useCallback(
+    (next: Update, options?: { keepHistory?: boolean }) =>
+      setSessionDraft(sessionId, next, options),
+    [sessionId]
+  )
+  return [shown, set]
 }

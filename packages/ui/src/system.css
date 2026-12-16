@@ -3685,6 +3685,7 @@ button.extension-card:hover {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  contain: style;
   background-color: var(--surface-0);
   --chat-column: var(--container-3xl);
   --chat-code-size: calc(var(--text-sm) - var(--spacing) / 4);
@@ -3818,6 +3819,12 @@ button.extension-card:hover {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+/* Full-pane transcripts have an explicit flex-bounded box, so size containment
+   isolates streaming reflows without collapsing auto-sized peek popovers
+   (.term-peek-scroll.chat-scroll). */
+.chat-transcript > .chat-scroll {
+  contain: layout style size;
 }
 /* The transcript runs right down to the composer and fades out over its
    last stretch instead of stopping on a hard edge: the ground's own colour

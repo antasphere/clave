@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { emptyConversation, type Conversation } from '../../../../plugins/chat-view/src/reducer'
+import {
+  emptyConversation,
+  reduceConversation,
+  type Conversation
+} from '../../../../plugins/chat-view/src/reducer'
 import {
   unfinishedTextOnly,
   makePresentationSchedule
 } from '../../../../plugins/chat-view/src/presentation-policy'
+import { createThrottledConversationStore } from '../../../../plugins/chat-view/src/presentation'
 
 const initial = (): Conversation => ({
   ...emptyConversation,
@@ -139,5 +144,134 @@ describe('bounded presentation clock', () => {
     schedule.cancel()
     vi.advanceTimersByTime(200)
     expect(paint).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createThrottledConversationStore', () => {
+  it('suppresses hidden unfinished text notifications while keeping latest current and revealing immediately', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const store = createThrottledConversationStore(initial(), false, Date.now)
+    const onNotify = vi.fn()
+    store.subscribe(onNotify)
+
+    store.dispatch({ event: { type: 'assistant_text', delta: 'more ', final: false }, at: 2 })
+    store.dispatch({ event: { type: 'assistant_text', delta: 'words', final: false }, at: 2 })
+    vi.advanceTimersByTime(500)
+    expect(onNotify).not.toHaveBeenCalled()
+    expect(store.getLatest().entries.at(-1)).toMatchObject({ text: 'first more words' })
+    expect(store.read(false).presentation.entries.at(-1)).toMatchObject({ text: 'first ' })
+
+    // Pure reveal read does not mutate store visibility or frozen presentation
+    // if React aborts the render before layout effects commit.
+    expect(store.read(true).presentation.entries.at(-1)).toMatchObject({
+      text: 'first more words'
+    })
+    expect(store.read(false).presentation.entries.at(-1)).toMatchObject({ text: 'first ' })
+    store.dispatch({ event: { type: 'assistant_text', delta: '!', final: false }, at: 2 })
+    vi.advanceTimersByTime(500)
+    expect(onNotify).not.toHaveBeenCalled()
+
+    // Committing visibility reuses the reveal snapshot identity (zero redundant
+    // useSyncExternalStore re-render) and resumes bounded visible cadence.
+    const preCommitReveal = store.read(true)
+    store.syncVisible(true)
+    expect(store.read(true)).toBe(preCommitReveal)
+    expect(store.read(true).presentation.entries.at(-1)).toMatchObject({
+      text: 'first more words!'
+    })
+
+    // Hiding also reuses the hidden snapshot identity on commit.
+    const preCommitHide = store.read(false)
+    store.syncVisible(false)
+    expect(store.read(false)).toBe(preCommitHide)
+    store.syncVisible(true)
+    vi.advanceTimersByTime(50)
+    store.dispatch({ event: { type: 'assistant_text', delta: ' live', final: false }, at: 2 })
+    expect(onNotify).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(100)
+    expect(onNotify).toHaveBeenCalledTimes(1)
+    expect(store.read(true).presentation.entries.at(-1)).toMatchObject({
+      text: 'first more words! live'
+    })
+  })
+
+  it('keeps visible streaming alive after an aborted hide read and StrictMode cancelPending', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const store = createThrottledConversationStore(initial(), true, Date.now)
+    const onNotify = vi.fn()
+    store.subscribe(onNotify)
+
+    // Aborted render with visible=false must not stall future streaming.
+    expect(store.read(false).presentation.entries.at(-1)).toMatchObject({ text: 'first ' })
+    // StrictMode layout-effect cleanup cancels timers without dropping listeners.
+    store.cancelPending()
+    store.syncVisible(true)
+
+    vi.advanceTimersByTime(50)
+    store.dispatch({ event: { type: 'assistant_text', delta: 'next', final: false }, at: 2 })
+    vi.advanceTimersByTime(150)
+    expect(onNotify).toHaveBeenCalledTimes(1)
+    expect(store.read(true).presentation.entries.at(-1)).toMatchObject({ text: 'first next' })
+  })
+
+  it('notifies non-text events immediately while hidden without mutating frozen presentation', () => {
+    const store = createThrottledConversationStore(initial(), false, Date.now)
+    const onNotify = vi.fn()
+    store.subscribe(onNotify)
+
+    store.dispatch({ event: { type: 'state_change', state: 'done' }, at: 3 })
+    expect(onNotify).toHaveBeenCalledTimes(1)
+    const snap = store.read(false)
+    expect(snap.conversation.state).toBe('done')
+    expect(snap.presentation.state).toBe('working')
+  })
+
+  it('does not treat un-withdrawing an earlier user message as unfinishedTextOnly', () => {
+    let state = reduceConversation(emptyConversation, {
+      event: { type: 'state_change', state: 'working' },
+      at: 1
+    })
+    state = reduceConversation(state, {
+      event: { type: 'user_message', text: 'hello' },
+      at: 2
+    })
+    state = reduceConversation(state, {
+      event: { type: 'assistant_text', delta: '\n', final: false },
+      at: 3
+    })
+    state = reduceConversation(state, { withdraw: true })
+    expect(state.entries[0]).toMatchObject({ kind: 'user', withdrawn: true })
+
+    const restored = reduceConversation(state, {
+      event: { type: 'assistant_text', delta: 'Hello', final: false },
+      at: 4
+    })
+    expect(restored.entries[0]).toMatchObject({ kind: 'user', withdrawn: undefined })
+    expect(unfinishedTextOnly(state, restored)).toBe(false)
+  })
+
+  it('tracks append-only prefix and text lineage cleanly across 50+ deltas', () => {
+    let state = reduceConversation(emptyConversation, {
+      event: { type: 'state_change', state: 'working' },
+      at: 1
+    })
+    state = reduceConversation(state, {
+      event: { type: 'user_message', text: 'go' },
+      at: 2
+    })
+    state = reduceConversation(state, {
+      event: { type: 'assistant_text', delta: 'start', final: false },
+      at: 3
+    })
+    const baseline = state
+    for (let i = 0; i < 60; i++) {
+      state = reduceConversation(state, {
+        event: { type: 'assistant_text', delta: ` w${i}`, final: false },
+        at: 3
+      })
+    }
+    expect(unfinishedTextOnly(baseline, state)).toBe(true)
   })
 })

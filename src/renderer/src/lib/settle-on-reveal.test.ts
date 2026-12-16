@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
-import { revealed, settle } from './settle-on-reveal'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createRevealSettler, revealed, settle } from './settle-on-reveal'
 
 describe('a pane that comes back (PRDCT-4419)', () => {
+  afterEach(() => vi.unstubAllGlobals())
   it('is revealed when its box appears, first measured or after none', () => {
     expect(revealed(undefined, 1200)).toBe(true)
     expect(revealed(0, 1200)).toBe(true)
@@ -49,10 +50,48 @@ describe('a pane that comes back (PRDCT-4419)', () => {
     expect(settle({ getAnimations: () => [flash, entry] })).toBe(1)
     expect(flash.finish).not.toHaveBeenCalled()
     expect(entry.finish).toHaveBeenCalledOnce()
-    vi.unstubAllGlobals()
   })
 
   it('does nothing where no animation can be read', () => {
     expect(settle({})).toBe(0)
+  })
+
+  it('deduplicates ancestor and descendant reveals in the same ResizeObserver batch', () => {
+    let cb: ResizeObserverCallback | null = null
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          cb = callback
+        }
+        observe = vi.fn()
+        unobserve = vi.fn()
+        disconnect = vi.fn()
+      }
+    )
+    const childGetAnimations = vi.fn(() => [])
+    const parentGetAnimations = vi.fn(() => [])
+    const child = {
+      contains: () => false,
+      getAnimations: childGetAnimations
+    } as unknown as Element
+    const parent = {
+      contains: (other: Node) => other === child,
+      getAnimations: parentGetAnimations
+    } as unknown as Element
+    const settler = createRevealSettler()
+    const stopParent = settler.observe(parent)
+    const stopChild = settler.observe(child)
+    cb!(
+      [
+        { target: parent, borderBoxSize: [{ inlineSize: 400, blockSize: 300 }] },
+        { target: child, borderBoxSize: [{ inlineSize: 400, blockSize: 260 }] }
+      ] as unknown as ResizeObserverEntry[],
+      {} as ResizeObserver
+    )
+    expect(parentGetAnimations).toHaveBeenCalledOnce()
+    expect(childGetAnimations).not.toHaveBeenCalled()
+    stopParent()
+    stopChild()
   })
 })

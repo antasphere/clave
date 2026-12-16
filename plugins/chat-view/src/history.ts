@@ -1,9 +1,13 @@
 import { useCallback, useRef, type KeyboardEvent, type SetStateAction } from 'react'
-import { useSessionDraft } from '../../../src/renderer/src/views/draft-store'
+import {
+  getSessionDraftRevision,
+  useSessionDraft
+} from '../../../src/renderer/src/views/draft-store'
 import type { Entry } from './reducer'
 import { hasProvenanceHeader } from '../../../src/shared/exchange-provenance'
 
 type Browsing = { messages: string[]; index: number }
+type TrackedBrowsing = Browsing & { revision: number }
 type HistoryKey = Pick<KeyboardEvent, 'key'> &
   Partial<Pick<KeyboardEvent, 'shiftKey' | 'altKey' | 'ctrlKey' | 'metaKey'>> & {
     isComposing?: boolean
@@ -45,14 +49,19 @@ export function recallMessage(
  * or programmatic draft replacement ends browsing; attachments stay untouched. */
 export function useMessageHistory(
   sessionId: string,
-  entries: Entry[]
+  entries: Entry[] | (() => Entry[]),
+  active = true
 ): {
   draft: string
   setDraft: (value: SetStateAction<string>) => void
+  clearBrowsing: () => void
   recall: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => string | null
 } {
-  const [draft, setValue] = useSessionDraft(sessionId)
-  const browsing = useRef<Browsing | null>(null)
+  const [draft, setValue] = useSessionDraft(sessionId, active)
+  const browsing = useRef<TrackedBrowsing | null>(null)
+  const clearBrowsing = useCallback((): void => {
+    browsing.current = null
+  }, [])
   const setDraft = useCallback(
     (value: SetStateAction<string>): void => {
       browsing.current = null
@@ -61,7 +70,12 @@ export function useMessageHistory(
     [setValue]
   )
   const recall = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>): string | null => {
-    const result = recallMessage(entries, browsing.current, draft, {
+    const currentRevision = getSessionDraftRevision(sessionId)
+    if (browsing.current && browsing.current.revision !== currentRevision) {
+      browsing.current = null
+    }
+    const list = typeof entries === 'function' ? entries() : entries
+    const result = recallMessage(list, browsing.current, draft, {
       key: event.key,
       shiftKey: event.shiftKey,
       altKey: event.altKey,
@@ -71,9 +85,9 @@ export function useMessageHistory(
     })
     if (!result) return null
     event.preventDefault()
-    browsing.current = result.browsing
-    setValue(result.text)
+    browsing.current = result.browsing ? { ...result.browsing, revision: currentRevision } : null
+    setValue(result.text, { keepHistory: true })
     return result.text
   }
-  return { draft, setDraft, recall }
+  return { draft, setDraft, clearBrowsing, recall }
 }

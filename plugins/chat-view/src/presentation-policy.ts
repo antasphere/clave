@@ -1,4 +1,4 @@
-import type { Conversation } from './reducer'
+import { hasSameEntryPrefix, isAppendedAnswer, type Conversation } from './reducer'
 
 export const PRESENTATION_INTERVAL_MS = 150
 
@@ -8,28 +8,40 @@ export function unfinishedTextOnly(before: Conversation, after: Conversation): b
   if (
     before.state !== 'working' ||
     after.state !== before.state ||
+    after.run !== before.run ||
     after.model !== before.model ||
+    after.pendingModel !== before.pendingModel ||
     after.effort !== before.effort ||
     after.permissionMode !== before.permissionMode ||
+    after.askedMode !== before.askedMode ||
+    after.launchedMode !== before.launchedMode ||
+    after.explained !== before.explained ||
     after.exitCode !== before.exitCode ||
+    after.waiting !== before.waiting ||
+    after.takes !== before.takes ||
+    after.returned !== before.returned ||
     after.first !== before.first ||
     after.entries.length !== before.entries.length
   )
     return false
   const last = before.entries.length - 1
   if (last < 0) return false
-  for (let i = 0; i < last; i++) if (before.entries[i] !== after.entries[i]) return false
   const previous = before.entries[last],
     next = after.entries[last]
-  return (
-    previous.kind === 'assistant' &&
-    next.kind === 'assistant' &&
-    !previous.final &&
-    !next.final &&
-    previous.at === next.at &&
-    next.text !== previous.text &&
-    next.text.startsWith(previous.text)
+  if (
+    previous.kind !== 'assistant' ||
+    next.kind !== 'assistant' ||
+    previous.final ||
+    next.final ||
+    previous.at !== next.at ||
+    next.text === previous.text
   )
+    return false
+  if (!hasSameEntryPrefix(before.entries, after.entries)) {
+    for (let i = 0; i < last; i++) if (before.entries[i] !== after.entries[i]) return false
+  }
+  if (isAppendedAnswer(previous, next)) return true
+  return next.text.startsWith(previous.text)
 }
 
 /** One deadline, replaced snapshot. More input never postpones that deadline.

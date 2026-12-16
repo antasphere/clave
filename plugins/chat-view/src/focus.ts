@@ -17,7 +17,35 @@ export function useComposerFocus(
   const focused = useViewSessionStore((s) => s.focusedSessionId === sessionId)
   useEffect(() => {
     if (!focused || !enabled) return
+    const target = field.current
+    if (!target || document.activeElement === target) return
     if (document.activeElement?.closest('[data-testid="linked-document-panel"]')) return
-    field.current?.focus({ preventScroll: true })
+    const activeAtSchedule = document.activeElement
+    // Defer focus until after the first paint of a revealed pane so
+    // `Element.focus()` does not force a synchronous full-tree layout before
+    // BeginMainFrame lays out the newly unhidden tab. If focus moved
+    // deliberately in the meantime (e.g. dialog, menu, pane search, or another
+    // input), leave it where the user put it.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => {
+        const el = field.current
+        if (!el || document.activeElement === el) return
+        const currentActive = document.activeElement
+        if (
+          currentActive &&
+          currentActive !== document.body &&
+          currentActive !== activeAtSchedule
+        ) {
+          return
+        }
+        if (currentActive?.closest('[data-testid="linked-document-panel"]')) return
+        el.focus({ preventScroll: true })
+      }, 0)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }, [focused, enabled, field])
 }

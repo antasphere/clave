@@ -2,6 +2,7 @@ import { hasLanding, openGroupLanding } from '../../store/page-store'
 import { FleetRequestHost } from '../fleet/FleetControls'
 import { closeTab } from '../../lib/close-tab'
 import { ownerOf, isRemoteKey } from '../../lib/fleet-identity'
+import { findById } from '../../lib/by-id'
 import { requestGroupDissolve } from '../../lib/group-dissolve'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -878,20 +879,21 @@ export function Sidebar(): React.JSX.Element {
   // agents its own way. Empty when it has none.
   const nestedRowsOf = (id: string): Session[] | undefined =>
     work.entryByAnchor.has(id) ? undefined : subagents.descendants.get(id)
+  const selectedSessionSet = useMemo(() => new Set(selectedSessionIds), [selectedSessionIds])
   const representedSelection = (id: string): boolean => {
-    if (selectedSessionIds.includes(id)) return true
+    if (selectedSessionSet.has(id)) return true
     // A folded nest lights its parent for a selected tab inside it; an open
     // one shows that tab's own row selected, and the parent only for itself.
     if (
       !(expandedNests[id] && nestedRowsOf(id)) &&
-      subagents.descendants.get(id)?.some((s) => selectedSessionIds.includes(s.id))
+      subagents.descendants.get(id)?.some((s) => selectedSessionSet.has(s.id))
     )
       return true
     const entry = work.entryByAnchor.get(id)
     return (
       !!entry &&
-      (entry.members.some((m) => selectedSessionIds.includes(m)) ||
-        entry.agents.some((a) => selectedSessionIds.includes(a.id)))
+      (entry.members.some((m) => selectedSessionSet.has(m)) ||
+        entry.agents.some((a) => selectedSessionSet.has(a.id)))
     )
   }
 
@@ -2334,15 +2336,15 @@ export function Sidebar(): React.JSX.Element {
                         isDragging && shouldShowGapBefore(dropIndicator, itemId, prevItemId)
 
                       if (item.type === 'fileTab') {
-                        const fileTab = fileTabs.find((f) => f.id === item.fileTabId)
+                        const fileTab = findById(fileTabs, item.fileTabId)
                         if (!fileTab) return null
                         return (
                           <div key={fileTab.id}>
                             <DropGap active={gapBefore} />
                             <FileTabItem
                               fileTab={fileTab}
-                              isSelected={selectedSessionIds.includes(fileTab.id)}
-                              dimmed={hasSelection && !selectedSessionIds.includes(fileTab.id)}
+                              isSelected={selectedSessionSet.has(fileTab.id)}
+                              dimmed={hasSelection && !selectedSessionSet.has(fileTab.id)}
                               onClick={(modifiers) => handleSessionClick(fileTab.id, modifiers)}
                               onContextMenu={(e) => handleFileTabContextMenu(e, fileTab.id)}
                               forceEditing={renamingId === fileTab.id}
@@ -2363,7 +2365,7 @@ export function Sidebar(): React.JSX.Element {
                           </div>
                         )
                       } else if (item.type === 'session') {
-                        const session = sessions.find((s) => s.id === item.sessionId)
+                        const session = sessionsById.get(item.sessionId)
                         if (!session) return null
                         const entry = work.entryByAnchor.get(session.id)
                         return (
@@ -2398,11 +2400,11 @@ export function Sidebar(): React.JSX.Element {
                           </div>
                         )
                       } else {
-                        const group = groups.find((g) => g.id === item.groupId)
+                        const group = findById(groups, item.groupId)
                         if (!group) return null
                         const allGroupSelected =
                           group.sessionIds.length > 0 &&
-                          group.sessionIds.every((id) => selectedSessionIds.includes(id))
+                          group.sessionIds.every((id) => selectedSessionSet.has(id))
                         const groupColorHex = resolveColorHex(group.color)
                         const rowIds = group.sessionIds.filter(
                           (id) =>

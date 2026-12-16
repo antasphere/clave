@@ -53,13 +53,13 @@ export function useEarlier(
   // After the commit that settled the last page (`loading` back to false),
   // and a frame later: the check must see the height that page added.
   useEffect(() => {
-    if (loading) return
+    if (loading || !more) return
     const frame = requestAnimationFrame(() => check.current())
     return () => cancelAnimationFrame(frame)
   }, [content, more, loading])
   useEffect(() => {
     const el = scroll.current
-    if (!el) return
+    if (!el || !more) return
     const onChange = (): void => check.current()
     const observer = new ResizeObserver(onChange)
     el.addEventListener('scroll', onChange, { passive: true })
@@ -68,6 +68,6 @@ export function useEarlier(
       el.removeEventListener('scroll', onChange)
       observer.disconnect()
     }
-  }, [scroll])
+  }, [scroll, more])
   return { loading }
 }
