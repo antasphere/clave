@@ -389,6 +389,41 @@ describe('the proxy of a server pages: the relay', () => {
     expect(holds).toHaveLength(0)
   })
 
+  it('refuses an opaque Origin unless the browser says same-origin, and another site even then', async () => {
+    const cases: Record<string, string>[] = [
+      { origin: 'null', 'sec-fetch-site': 'cross-site' },
+      { origin: 'null', 'sec-fetch-site': 'same-site' },
+      { origin: 'null' },
+      { origin: 'https://other.example', 'sec-fetch-site': 'same-origin' }
+    ]
+    for (const headers of cases) {
+      expect((await ask(`http://${PAGE}/login`, { method: 'POST', headers })).status).toBe(403)
+      expect(await socketThrough('/socket', headers)).toEqual({ status: 403 })
+    }
+    expect(fake.seen).toHaveLength(0)
+    expect(fake.sockets).toHaveLength(0)
+    expect(holds).toHaveLength(0)
+  })
+
+  it("lets a same-origin form POST of a no-referrer page through, its literal null Origin carried (the app's to judge)", async () => {
+    const answer = await ask(`http://${PAGE}/login`, {
+      method: 'POST',
+      body: 'user=ada',
+      headers: { origin: 'null', 'sec-fetch-site': 'same-origin' }
+    })
+    expect(answer.status).toBe(200)
+    const got = fake.seen.at(-1)!
+    expect(got.headers[FORWARD_ORIGIN_HEADER]).toBe('null')
+    expect(got.headers.origin).toBeUndefined()
+    const socket = await socketThrough('/socket', {
+      origin: 'null',
+      'sec-fetch-site': 'same-origin'
+    })
+    expect('ws' in socket).toBe(true)
+    if ('ws' in socket) socket.ws.close()
+    expect(fake.sockets.at(-1)!.headers[FORWARD_ORIGIN_HEADER]).toBe('null')
+  })
+
   it('answers a refused hold with the 403 page and asks no lease again for that request', async () => {
     holdAnswer = async () => {
       throw Object.assign(new Error('no page names that port'), { refused: true })

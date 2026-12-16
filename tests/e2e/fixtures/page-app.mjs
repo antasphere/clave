@@ -5,8 +5,10 @@
  *
  *  - `/` redirects a visitor with no session to `/login`, by an ABSOLUTE
  *    address built from the `Host` it received;
- *  - `POST /login` refuses a request whose `Origin` is not its own address or
- *    whose `Host` is not the one it was started for, then sets three cookies
+ *  - `POST /login` refuses a request whose `Origin` is not its own address
+ *    (or the `null` of a same-origin form POST of a no-referrer page, vouched
+ *    for by `sec-fetch-site: same-origin`) or whose `Host` is not the one it
+ *    was started for, then sets three cookies
  *    in three `Set-Cookie` lines (a plain session cookie, a `Secure` one and a
  *    `__Host-` one, one of them holding a comma in its expiry);
  *  - the home page carries a strict content policy that forbids framing, and
@@ -145,7 +147,12 @@ export async function startPageApp({
         policy
       )
     if (url.pathname === '/login' && req.method === 'POST') {
-      if (!own(req) || req.headers.origin !== origin()) {
+      // Its own Origin, or the opaque `null` a browser sends on a same-origin
+      // form POST of a no-referrer page, which only the browser's own
+      // `sec-fetch-site: same-origin` vouches for. Anything else is refused.
+      const sameOriginForm =
+        req.headers.origin === 'null' && req.headers['sec-fetch-site'] === 'same-origin'
+      if (req.headers.host !== authority() || (req.headers.origin !== origin() && !sameOriginForm)) {
         seen.refusedLogins += 1
         return html(res, 403, `<h1 id="refused">Refused: not this app's own address</h1>`)
       }
