@@ -187,6 +187,23 @@ const loopbackOrigin = (origin: string): boolean => {
   }
 }
 
+/**
+ * Whether a request's Origin may reach the server's loopback: a loopback
+ * page's, or the opaque `null` a browser sends on a same-origin form POST
+ * when the page says `Referrer-Policy: no-referrer` (a common hardening
+ * default). That `null` passes only with `sec-fetch-site: same-origin`, a
+ * header the browser sets itself and a page's script cannot: an opaque or
+ * sandboxed frame inside the page is `cross-site`, and stays refused
+ * (PRDCT-4500). No Origin at all is a read the browser makes for the page.
+ */
+export const originAdmitted = (
+  origin: string | undefined,
+  fetchSite: string | undefined
+): boolean =>
+  origin === undefined ||
+  loopbackOrigin(origin) ||
+  (origin === 'null' && fetchSite === 'same-origin')
+
 /** The server's base, the forwarded path, and the module that speaks to it. */
 const forwardTarget = (
   upstream: ForwardUpstream,
@@ -422,7 +439,7 @@ export class ServerPageProxies {
     res.socket?.setNoDelay(true)
     if (!isLoopbackHost(target.host)) return this.direct(proxy, req, res, target)
     const origin = one(req.headers.origin)
-    if (origin !== undefined && !loopbackOrigin(origin)) return deny(403, 'Forbidden')
+    if (!originAdmitted(origin, one(req.headers['sec-fetch-site']))) return deny(403, 'Forbidden')
     const port = loopbackPortOf(`http://${target.authority}/`)
     if (port === undefined) return deny(400, 'Bad Request')
     this.relay(proxy, req, res, target, port, false)
@@ -675,7 +692,7 @@ export class ServerPageProxies {
     if (!target) return deny('400 Bad Request')
     if (!isLoopbackHost(target.host)) return deny('403 Forbidden')
     const origin = one(req.headers.origin)
-    if (origin !== undefined && !loopbackOrigin(origin)) return deny('403 Forbidden')
+    if (!originAdmitted(origin, one(req.headers['sec-fetch-site']))) return deny('403 Forbidden')
     const port = loopbackPortOf(`http://${target.authority}/`)
     if (port === undefined) return deny('400 Bad Request')
     const refuse = (): void => {
