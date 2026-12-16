@@ -28,8 +28,8 @@
       "bytes": 7392
     },
     "events.json": {
-      "sha256": "8299a87aaea586b3f97d6fa914fbec787f29c6a7a43903f6a303e11b3f58e0be",
-      "bytes": 8685
+      "sha256": "f9df386854310ce54456adf7d319d52346ee6ee81c3719b86548e30f4863b5ae",
+      "bytes": 8729
     },
     "devices.json": {
       "sha256": "406fc99e2aae95bc4011ffed82c4740a3db1b3d1c67f88c7c891c613086f56b8",
@@ -44,12 +44,12 @@
       "bytes": 8583
     },
     "routes.json": {
-      "sha256": "ce0d1a3c4f9a910ea56256352ffb82c648331207ab1030790c9e5bd737c8d926",
-      "bytes": 43434
+      "sha256": "e6499bb254734e397fa8010ce02181e5d783b74799f8c4bedad349795516856d",
+      "bytes": 44861
     },
     "shapes.json": {
-      "sha256": "46ac6ca7fdb695a7a95b8fa3cce5134bc30300150ffeff71719cac5b8bc3f319",
-      "bytes": 892188
+      "sha256": "86670b7e79dd7351b367bfb492addd7d504897dae2bdb80002403a3f100c1ff1",
+      "bytes": 905521
     }
   }
 }

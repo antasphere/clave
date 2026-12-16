@@ -9,6 +9,62 @@
   ],
   "routes": [
     {
+      "group": "addons",
+      "name": "list",
+      "method": "GET",
+      "path": "/addons",
+      "device": false
+    },
+    {
+      "group": "addons",
+      "name": "add",
+      "method": "POST",
+      "path": "/addons/add",
+      "device": false
+    },
+    {
+      "group": "addons",
+      "name": "remove",
+      "method": "POST",
+      "path": "/addons/remove",
+      "device": false
+    },
+    {
+      "group": "addons",
+      "name": "holdPage",
+      "method": "POST",
+      "path": "/pages/hold",
+      "device": false
+    },
+    {
+      "group": "addons",
+      "name": "rebuildPage",
+      "method": "POST",
+      "path": "/pages/rebuild",
+      "device": false
+    },
+    {
+      "group": "addons",
+      "name": "releasePage",
+      "method": "POST",
+      "path": "/pages/release",
+      "device": false
+    },
+    {
+      "group": "addons",
+      "name": "pageState",
+      "method": "GET",
+      "path": "/pages/state",
+      "device": false
+    },
+    {
+      "group": "addons",
+      "name": "pageVariants",
+      "method": "GET",
+      "path": "/pages/variants",
+      "device": false
+    },
+    {
       "group": "agentTools",
       "name": "announce",
       "method": "POST",
@@ -671,6 +727,20 @@
       "name": "search",
       "method": "GET",
       "path": "/history/search",
+      "device": false
+    },
+    {
+      "group": "loopback",
+      "name": "hold",
+      "method": "POST",
+      "path": "/loopback/hold",
+      "device": false
+    },
+    {
+      "group": "loopback",
+      "name": "release",
+      "method": "POST",
+      "path": "/loopback/release",
       "device": false
     },
     {
@@ -1942,7 +2012,8 @@
       "artefact.changed",
       "artefact.present_requested",
       "artefact.preview_exited",
-      "slideless.state_changed"
+      "slideless.state_changed",
+      "page.changed"
     ],
     "heardPrefixes": [
       "session.",

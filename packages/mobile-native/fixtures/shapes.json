@@ -14427,6 +14427,9 @@
                 },
                 "key": {
                   "type": "string"
+                },
+                "claudeAccount": {
+                  "type": "string"
                 }
               }
             }
@@ -14525,6 +14528,9 @@
                 },
                 "key": {
                   "type": "string"
+                },
+                "claudeAccount": {
+                  "type": "string"
                 }
               }
             }
@@ -14601,6 +14607,9 @@
             "type": "number"
           },
           "key": {
+            "type": "string"
+          },
+          "claudeAccount": {
             "type": "string"
           }
         }
@@ -17786,6 +17795,9 @@
                             },
                             "key": {
                               "type": "string"
+                            },
+                            "claudeAccount": {
+                              "type": "string"
                             }
                           }
                         }
@@ -18219,6 +18231,16 @@
                                     }
                                   ]
                                 },
+                                "launchPrompt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "rootSession": {
                                   "type": "boolean"
                                 },
@@ -18261,6 +18283,19 @@
                                               "type": "null"
                                             }
                                           ]
+                                        },
+                                        "ports": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "integer",
+                                            "description": "a number between 1 and 65535",
+                                            "title": "between(1, 65535)",
+                                            "minimum": 1,
+                                            "maximum": 65535
+                                          },
+                                          "description": "an array of at most 16 item(s)",
+                                          "title": "maxItems(16)",
+                                          "maxItems": 16
                                         }
                                       }
                                     },
@@ -18268,6 +18303,47 @@
                                       "type": "null"
                                     }
                                   ]
+                                },
+                                "pages": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "key",
+                                      "id",
+                                      "title",
+                                      "serverId"
+                                    ],
+                                    "properties": {
+                                      "key": {
+                                        "type": "string"
+                                      },
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "title": {
+                                        "type": "string"
+                                      },
+                                      "icon": {
+                                        "type": "string"
+                                      },
+                                      "color": {
+                                        "type": "string"
+                                      },
+                                      "serverId": {
+                                        "type": "string"
+                                      },
+                                      "source": {
+                                        "type": "string"
+                                      },
+                                      "placement": {
+                                        "type": "string",
+                                        "enum": [
+                                          "toolbar"
+                                        ]
+                                      }
+                                    }
+                                  }
                                 },
                                 "workspaceId": {
                                   "type": "string"
@@ -18408,6 +18484,12 @@
                         "items": {
                           "type": "string"
                         }
+                      },
+                      "pages": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
                       }
                     }
                   },
@@ -18470,6 +18552,19 @@
                               },
                               "cwd": {
                                 "type": "string"
+                              },
+                              "ports": {
+                                "type": "array",
+                                "items": {
+                                  "type": "integer",
+                                  "description": "a number between 1 and 65535",
+                                  "title": "between(1, 65535)",
+                                  "minimum": 1,
+                                  "maximum": 65535
+                                },
+                                "description": "an array of at most 16 item(s)",
+                                "title": "maxItems(16)",
+                                "maxItems": 16
                               }
                             }
                           },
@@ -19326,6 +19421,83 @@
                             "type": "boolean"
                           }
                         }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "_tag",
+                      "key",
+                      "state",
+                      "updated"
+                    ],
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "page.changed"
+                        ]
+                      },
+                      "key": {
+                        "type": "string"
+                      },
+                      "state": {
+                        "type": "object",
+                        "required": [
+                          "key",
+                          "phase",
+                          "rendered",
+                          "log",
+                          "changedAt",
+                          "error"
+                        ],
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "phase": {
+                            "type": "string",
+                            "enum": [
+                              "idle",
+                              "building",
+                              "ready",
+                              "failed"
+                            ]
+                          },
+                          "rendered": {
+                            "type": "boolean"
+                          },
+                          "log": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "changedAt": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "error": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "updated": {
+                        "type": "boolean"
                       }
                     }
                   }
@@ -20263,6 +20435,9 @@
                         },
                         "key": {
                           "type": "string"
+                        },
+                        "claudeAccount": {
+                          "type": "string"
                         }
                       }
                     }
@@ -20696,6 +20871,16 @@
                                 }
                               ]
                             },
+                            "launchPrompt": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "rootSession": {
                               "type": "boolean"
                             },
@@ -20738,6 +20923,19 @@
                                           "type": "null"
                                         }
                                       ]
+                                    },
+                                    "ports": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "integer",
+                                        "description": "a number between 1 and 65535",
+                                        "title": "between(1, 65535)",
+                                        "minimum": 1,
+                                        "maximum": 65535
+                                      },
+                                      "description": "an array of at most 16 item(s)",
+                                      "title": "maxItems(16)",
+                                      "maxItems": 16
                                     }
                                   }
                                 },
@@ -20745,6 +20943,47 @@
                                   "type": "null"
                                 }
                               ]
+                            },
+                            "pages": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "key",
+                                  "id",
+                                  "title",
+                                  "serverId"
+                                ],
+                                "properties": {
+                                  "key": {
+                                    "type": "string"
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "title": {
+                                    "type": "string"
+                                  },
+                                  "icon": {
+                                    "type": "string"
+                                  },
+                                  "color": {
+                                    "type": "string"
+                                  },
+                                  "serverId": {
+                                    "type": "string"
+                                  },
+                                  "source": {
+                                    "type": "string"
+                                  },
+                                  "placement": {
+                                    "type": "string",
+                                    "enum": [
+                                      "toolbar"
+                                    ]
+                                  }
+                                }
+                              }
                             },
                             "workspaceId": {
                               "type": "string"
@@ -20885,6 +21124,12 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "pages": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   }
                 }
               },
@@ -20947,6 +21192,19 @@
                           },
                           "cwd": {
                             "type": "string"
+                          },
+                          "ports": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer",
+                              "description": "a number between 1 and 65535",
+                              "title": "between(1, 65535)",
+                              "minimum": 1,
+                              "maximum": 65535
+                            },
+                            "description": "an array of at most 16 item(s)",
+                            "title": "maxItems(16)",
+                            "maxItems": 16
                           }
                         }
                       },
@@ -21803,6 +22061,83 @@
                         "type": "boolean"
                       }
                     }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "_tag",
+                  "key",
+                  "state",
+                  "updated"
+                ],
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": [
+                      "page.changed"
+                    ]
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "object",
+                    "required": [
+                      "key",
+                      "phase",
+                      "rendered",
+                      "log",
+                      "changedAt",
+                      "error"
+                    ],
+                    "properties": {
+                      "key": {
+                        "type": "string"
+                      },
+                      "phase": {
+                        "type": "string",
+                        "enum": [
+                          "idle",
+                          "building",
+                          "ready",
+                          "failed"
+                        ]
+                      },
+                      "rendered": {
+                        "type": "boolean"
+                      },
+                      "log": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "changedAt": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "error": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "updated": {
+                    "type": "boolean"
                   }
                 }
               }

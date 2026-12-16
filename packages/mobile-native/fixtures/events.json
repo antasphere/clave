@@ -56,7 +56,8 @@
       "artefact.changed",
       "artefact.present_requested",
       "artefact.preview_exited",
-      "slideless.state_changed"
+      "slideless.state_changed",
+      "page.changed"
     ],
     "heard": [
       "requests.changed",
@@ -108,7 +109,8 @@
       "artefact.changed",
       "artefact.present_requested",
       "artefact.preview_exited",
-      "slideless.state_changed"
+      "slideless.state_changed",
+      "page.changed"
     ]
   },
   "shapes": {
