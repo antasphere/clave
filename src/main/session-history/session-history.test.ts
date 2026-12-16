@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { WORK_DIGEST_MARKER } from '../../shared/work-digest'
 import { SPOKEN_MARKER, spokenPrompt } from '../../shared/spoken-rendering'
 import { PAGE_TITLE_MARKER, pageTitlePrompt } from '../../shared/page-title'
+import { ARTEFACT_NAME_MARKER } from '../../shared/artefact-name'
 import { SessionLedger, normalizeLedgerRow, type LedgerRow } from './ledger'
 import {
   captureEventsToRows,
@@ -350,6 +351,7 @@ describe('isTitleHelperConversation', () => {
     expect(isTitleHelperConversation(pageTitlePrompt('Why does the build fail?'))).toBe(true)
     expect(isTitleHelperConversation(`${SPOKEN_MARKER}.`)).toBe(true)
     expect(isTitleHelperConversation(`${PAGE_TITLE_MARKER}.`)).toBe(true)
+    expect(isTitleHelperConversation(`${ARTEFACT_NAME_MARKER}.`)).toBe(true)
     expect(isTitleHelperConversation('Say this answer aloud for me')).toBe(false)
   })
 })

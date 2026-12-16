@@ -64,7 +64,9 @@ const INPUTS: Record<string, unknown> = {
   },
   // Folio's two reads (`helpers/folio.ts`).
   'spoken-rendering': '# Done\n\nAll green.',
-  'page-title': 'Why does the build fail?'
+  'page-title': 'Why does the build fail?',
+  // The name of a page shown beside a session (`helpers/artefact.ts`, PRDCT-6516).
+  'artefact-name': 'Late parcels. One in forty leaves a day late.'
 }
 
 async function boot(mode: 'in-process' | 'separate' | 'attached'): Promise<{

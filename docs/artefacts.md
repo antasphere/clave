@@ -12,6 +12,12 @@ Asked to present one (`present: true`, or Present in the panel's ⋯ menu), Clav
 
 This works the same whether the session runs on this Mac or on a [Clave server](server-install.md) the Mac is attached to.
 
+## What a page is called
+
+A page is named by its own `<title>` (PRDCT-6516), read when it is opened and again at the end of each turn, since an agent often rewrites a page after opening it. Until then a page took the name of the folder it was opened from, and four pages of one session read « page », « page », « guide », « guides ». Nothing is passed by the agent: `clave_open_artefact` takes a path and no name.
+
+A page that carries no title, or one that names nothing (« Document », « Untitled »), shows under its folder's name, or the folder above when its own says nothing (`page`, `dist`, `out`). The **Page names** helper (`src/main/helpers/artefact.ts`, Settings → Helpers) is then asked once to name it from the text a reader sees, on the account the tab runs on; its answer replaces the folder's name when it comes, and a failure (switched off, a limit, no sign-in) leaves the folder's name. A title the page gains later wins over the helper's name. The reading is `src/main/artefacts/page-name.ts`; the same name is what a share link's deck is titled by default.
+
 ## The look: the workspace's brand
 
 A page a session makes should look like the person's company, not like the agent's taste of the day. Clave holds no brand and no layout: both are Slideless references of the workspace, a **brand** (the fonts, the colours, the voice, its engines) and **templates** (the formats: a guide, a presentation, a note). Clave only points at them (PRDCT-6496):

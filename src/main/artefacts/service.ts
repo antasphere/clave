@@ -40,7 +40,7 @@
  */
 import { spawn as spawnChild, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import type { ForwardRegistry } from '@clave/server/forward-registry'
 import type {
   Artefact,
@@ -56,6 +56,7 @@ import { finishesTurn } from '../../shared/turn-state'
 import { ArtefactDecks, DECKS_FILE, fileDecksStorage } from './artefact-decks'
 import { createArtefactShare } from './artefact-share'
 import { fileLinksStorage, type ArtefactLinks } from './links'
+import { nameOfPage, ownTitleOf, type PageName } from './page-name'
 import {
   createPreviewHolds,
   HOLD_TTL_MS,
@@ -112,6 +113,9 @@ export interface ArtefactDeps {
     readonly knows: (sessionId: string) => boolean
     readonly onState: (listener: (sessionId: string, state: AgentState) => void) => () => void
   }
+  /** Names a page that carries no `<title>` from the text a reader sees on it (PRDCT-6516: the
+   *  « Page names » helper), or answers null. Absent: such a page keeps its folder's name. */
+  readonly nameWith?: (text: string, sessionId: string) => Promise<string | null>
   /** Install Slideless in the background when it is missing, and once a run when Clave's own copy
    *  is older than the accounts' floor (off under test mode with no fixture registry). */
   readonly autoInstall: boolean
@@ -138,17 +142,18 @@ export interface ArtefactServiceHandle extends ArtefactsService {
 }
 
 /** The folder or file a path names, with its entry page, or the sentence why not. */
-function resolveArtefact(path: string): { target: string; page: string; title: string } {
+function resolveArtefact(path: string): { target: string; page: string; name: PageName } {
   if (!isAbsolute(path)) throw new ArtefactRefusal(NOT_ABSOLUTE)
   const target = resolve(path)
   if (!existsSync(target)) throw new ArtefactRefusal(`No such file or folder: ${target}`)
   const info = statSync(target)
   if (info.isFile()) {
     if (!/\.html?$/i.test(target)) throw new ArtefactRefusal(NOT_AN_ARTEFACT)
-    return { target, page: target, title: basename(target) }
+    return { target, page: target, name: nameOfPage(target, target) }
   }
   if (!info.isDirectory()) throw new ArtefactRefusal(NOT_AN_ARTEFACT)
-  return { target, page: entryOf(target), title: basename(target) }
+  const page = entryOf(target)
+  return { target, page, name: nameOfPage(target, page) }
 }
 
 /** A folder's entry page: index.html, else index.htm, else its one .html file. */
@@ -463,6 +468,33 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
     return servers.versions(link.target)
   }
 
+  // ── A page's name (PRDCT-6516) ──
+  /** Another name for one of the session's pages, told to the windows. */
+  const rename = (sessionId: string, target: string, title: string): void => {
+    if (!deps.links.retitle(sessionId, target, title)) return
+    tell({
+      _tag: 'artefact.changed',
+      sessionId,
+      artefact: linkOf(sessionId) ?? null,
+      artefacts: artefactsOf(sessionId)
+    })
+  }
+  /** A page with no title of its own: the helper names it from its text, once
+   *  per open. The answer is dropped when the page was closed meanwhile, or
+   *  named since (its own title read at a turn's end, or opened again). */
+  const askName = (sessionId: string, target: string, placed: string, text: string): void => {
+    if (!deps.nameWith || text.length === 0) return
+    deps
+      .nameWith(text, sessionId)
+      .then((name) => {
+        if (name === null || deps.links.find(sessionId, target)?.title !== placed) return
+        rename(sessionId, target, name)
+      })
+      .catch((error: unknown) =>
+        log(`[artefacts] no name for a page of ${sessionId}: ${String(error)}`)
+      )
+  }
+
   // ── A version at each finished turn ──
   const onState = (sessionId: string, next: AgentState): void => {
     const previous = previousState.get(sessionId)
@@ -471,6 +503,11 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
     const own = deps.links.list(sessionId)
     if (next === 'ended') for (const link of own) noteIfUnheld(link.target)
     if (!finishesTurn(previous, next)) return
+    // A page the turn rewrote may have changed its title, or gained one.
+    for (const link of own) {
+      const title = ownTitleOf(link.page)
+      if (title !== null) rename(sessionId, link.target, title)
+    }
     if (own.length === 0 || state().phase !== 'ready') return
     // A version of each artefact of the session: one the turn left unchanged saves none.
     for (const link of own)
@@ -487,7 +524,11 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
   return {
     open: async (sessionId, path, present) => {
       if (!deps.sessions.knows(sessionId)) throw new ArtefactRefusal(NO_SUCH_SESSION)
-      const { target, page, title } = resolveArtefact(path)
+      const { target, page, name } = resolveArtefact(path)
+      // Opened again, a page the helper named keeps that name: the folder's
+      // name does not come back for a moment, and the helper is not asked twice.
+      const before = deps.links.find(sessionId, target)?.title
+      const title = name.own ? name.title : (before ?? name.title)
       // The link replaces the session's previous one, and its holds with it:
       // written first, so the preview of a folder the session no longer
       // shows is stopped at once rather than kept waiting.
@@ -507,6 +548,7 @@ export function createArtefactService(deps: ArtefactDeps): ArtefactServiceHandle
       // After the change, so the window that presents it already lists it.
       if (present === true) tell({ _tag: 'artefact.present_requested', sessionId })
       installWhenNeeded()
+      if (!name.own && title === name.title) askName(sessionId, target, title, name.text)
       return artefact
     },
     close: async (sessionId, target) => {

@@ -28,6 +28,7 @@ import { type OwnServerName, ownServerName as keptServerName } from './server-na
 import type { EmbeddedServer, ServerPorts } from '@clave/server'
 import type { ForwardRegistry } from '@clave/server/forward-registry'
 import type { ArtefactServiceHandle } from '../artefacts/service'
+import type { DigestRecordOf } from '../exchange-digest'
 import { installE2eHooks } from '../sessions/e2e-hooks'
 import { followOpener } from '../sessions/lineage'
 import { type SessionManager, sessionManager } from '../sessions/session-manager'
@@ -306,14 +307,19 @@ function defaultServerName(host: string): string {
 async function inProcessArtefacts(
   options: { readonly dataDir: string; readonly autoInstall: boolean },
   manager: SessionManager,
-  recordOf: (sessionId: string) => unknown
+  recordOf: DigestRecordOf
 ): Promise<{ service: ArtefactServiceHandle; forwards: ForwardRegistry }> {
-  const [{ createArtefactService }, { ArtefactLinks, fileLinksStorage }, { ForwardRegistry }] =
-    await Promise.all([
-      import('../artefacts/service'),
-      import('../artefacts/links'),
-      import('@clave/server/forward-registry')
-    ])
+  const [
+    { createArtefactService },
+    { ArtefactLinks, fileLinksStorage },
+    { ForwardRegistry },
+    { pageNamer }
+  ] = await Promise.all([
+    import('../artefacts/service'),
+    import('../artefacts/links'),
+    import('@clave/server/forward-registry'),
+    import('../artefacts/page-namer')
+  ])
   const forwards = new ForwardRegistry()
   // Under test mode only: a spec registers a target of its own on this server.
   installE2eHooks({ forwards })
@@ -332,7 +338,9 @@ async function inProcessArtefacts(
           listener(id, stream.event.state)
         })
     },
-    autoInstall: options.autoInstall
+    autoInstall: options.autoInstall,
+    // PRDCT-6516: a page with no title of its own is named by a helper.
+    nameWith: pageNamer(recordOf)
   })
   return { service, forwards }
 }

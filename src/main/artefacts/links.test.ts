@@ -51,6 +51,20 @@ describe('the artefact links', () => {
     })
   })
 
+  it('gives an artefact another name where it stands, and says whether anything changed (PRDCT-6516)', () => {
+    const storage = memory()
+    const links = new ArtefactLinks(storage)
+    links.set('s1', link(1))
+    links.set('s1', link(2))
+    expect(links.retitle('s1', link(1).target, 'Late parcels')).toBe(true)
+    expect(links.list('s1')).toEqual([{ ...link(1), title: 'Late parcels' }, link(2)])
+    const written = storage.text
+    expect(links.retitle('s1', link(1).target, 'Late parcels')).toBe(false)
+    expect(links.retitle('s1', '/nowhere', 'x')).toBe(false)
+    expect(links.retitle('nobody', link(1).target, 'x')).toBe(false)
+    expect(storage.text).toBe(written)
+  })
+
   it('an artefact opened again comes to the front with its new open, never twice', () => {
     const links = new ArtefactLinks(memory())
     links.set('s1', link(1))
