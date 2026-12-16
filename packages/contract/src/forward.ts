@@ -36,6 +36,12 @@ export const FORWARD_AUTHORIZATION_HEADER = 'x-clave-forward-authorization'
  *  header bag that joins repeated names would merge them into one bad line. */
 export const FORWARD_SET_COOKIE_HEADER = 'x-clave-forward-set-cookie'
 
+/** On the answer of a page lease: this answer is the APP's, relayed. Only the
+ *  server's hop writes it, on every answer it relays in page mode, so the
+ *  Mac's hop can tell an app's own `401` (a sign-in wall, which the page must
+ *  see) from the server's refusal of the Mac's token, which carries none. */
+export const FORWARD_PAGE_HEADER = 'x-clave-forward-page'
+
 /** The `Set-Cookie` lines of an answer as one header value: the JSON array,
  *  with only what a header cannot hold percent-encoded (and `%` itself), so it
  *  is plain ASCII whatever a cookie holds and barely longer than the lines: a

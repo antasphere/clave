@@ -13,6 +13,7 @@ import {
   FORWARD_AUTHORIZATION_HEADER,
   FORWARD_COOKIE_HEADER,
   FORWARD_HOST_HEADER,
+  FORWARD_PAGE_HEADER,
   FORWARD_ORIGIN_HEADER,
   FORWARD_REFUSED,
   FORWARD_REFUSED_HEADER,
@@ -74,6 +75,12 @@ const startFakeServer = async (): Promise<FakeServer> => {
       return
     }
     const rest = url.slice(`/forward/${lease}`.length)
+    if (rest.startsWith('/private')) {
+      // The app's own sign-in wall, relayed: marked as the server's hop marks it.
+      res.writeHead(401, { 'www-authenticate': 'Basic realm="app"', [FORWARD_PAGE_HEADER]: '1' })
+      res.end('sign in first')
+      return
+    }
     if (rest.startsWith('/sse')) {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       res.flushHeaders()
@@ -400,6 +407,23 @@ describe('the proxy of a server pages: the relay', () => {
     expect(fake.seen).toHaveLength(0)
   })
 
+  it('says to update the server when it answered the hold and has no such road', async () => {
+    holdAnswer = async () => {
+      throw Object.assign(new Error('no such road'), { notCarried: true })
+    }
+    const page = await ask(`http://${PAGE}/`, { headers: { 'sec-fetch-mode': 'navigate' } })
+    expect(page.status).toBe(502)
+    expect(page.headers['content-type']).toContain('text/html')
+    expect(page.body).toContain('Studio box cannot show its own localhost here yet.')
+    expect(page.body).toContain('Update Clave on Studio box')
+    // No reload: an update is what changes it.
+    expect(page.body).not.toContain('http-equiv="refresh"')
+    const plain = await ask(`http://${PAGE}/api`, { headers: { accept: 'application/json' } })
+    expect(plain.status).toBe(502)
+    expect(plain.body).toContain('Studio box cannot show its own localhost here yet.')
+    expect(fake.seen).toHaveLength(0)
+  })
+
   it('reuses a hold inside its time to live, and renews it with its id after', async () => {
     await ask(`http://${PAGE}/one`)
     await ask(`http://${PAGE}/two`)
@@ -466,6 +490,16 @@ describe('the proxy of a server pages: the relay', () => {
     fake.mode = 'gone'
     const gone = await ask(`http://${PAGE}/`, { headers: { accept: 'text/html' } })
     expect(gone.body).toContain('The server stopped showing this page.')
+  })
+
+  it("gives the page the app's own 401, which is not the server's", async () => {
+    const wall = await ask(`http://${PAGE}/private`, { headers: { accept: 'text/html' } })
+    expect(wall.status).toBe(401)
+    expect(wall.headers['www-authenticate']).toBe('Basic realm="app"')
+    expect(wall.body).toBe('sign in first')
+    expect(Object.keys(wall.headers).filter((name) => name.startsWith('x-clave'))).toEqual([])
+    // A page behind a sign-in wall is up.
+    expect(await proxies.probe(SERVER, `http://${PAGE}/private`, 2_000)).toBe('up')
   })
 
   it('answers the unreachable page when the server cannot be reached', async () => {
@@ -561,39 +595,47 @@ describe('the proxy of a server pages: the relay', () => {
 })
 
 describe('the proxy of a server pages: probe', () => {
-  it('is true when the server shows the page', async () => {
-    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe(true)
+  it('is up when the server shows the page', async () => {
+    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe('up')
     expect(fake.seen.at(-1)!.headers[FORWARD_HOST_HEADER]).toBe(PAGE)
   })
 
-  it('is false for a port no page names, a 401, a dead server and a timeout', async () => {
+  it('is down for a port no page names, a 401, a dead server and a timeout', async () => {
     holdAnswer = async () => {
       throw Object.assign(new Error('refused'), { refused: true })
     }
-    expect(await proxies.probe(SERVER, 'http://localhost:4000/', 2_000)).toBe(false)
+    expect(await proxies.probe(SERVER, 'http://localhost:4000/', 2_000)).toBe('down')
     holdAnswer = grant
     fake.mode = 'unauthorized'
-    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe(false)
+    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe('down')
     fake.mode = 'gone'
-    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe(false)
+    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe('down')
     fake.mode = 'ok'
     const dead = new ServerPageProxies({
       hold: (_serverId, port, holdId) => grant(port, holdId),
       upstream: async () => ({ url: 'http://127.0.0.1:9', token: TOKEN })
     })
-    expect(await dead.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe(false)
+    expect(await dead.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe('down')
     const slow = new ServerPageProxies({
       hold: () => new Promise<ServerHold>(() => undefined),
       upstream: async () => ({ url: fake.url, token: TOKEN })
     })
     const started = Date.now()
-    expect(await slow.probe(SERVER, `http://${PAGE}/`, 100)).toBe(false)
+    expect(await slow.probe(SERVER, `http://${PAGE}/`, 100)).toBe('down')
     expect(Date.now() - started).toBeLessThan(1_000)
   })
 
-  it('is false for an address that is not http on a loopback host', async () => {
-    expect(await proxies.probe(SERVER, 'https://localhost:3000/', 2_000)).toBe(false)
-    expect(await proxies.probe(SERVER, 'http://example.com/', 2_000)).toBe(false)
+  it('says so when the server answered and has no road for its own pages', async () => {
+    holdAnswer = async () => {
+      throw Object.assign(new Error('no such road'), { notCarried: true })
+    }
+    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe('not-carried')
+    holdAnswer = grant
+  })
+
+  it('is down for an address that is not http on a loopback host', async () => {
+    expect(await proxies.probe(SERVER, 'https://localhost:3000/', 2_000)).toBe('down')
+    expect(await proxies.probe(SERVER, 'http://example.com/', 2_000)).toBe('down')
     expect(holds).toHaveLength(0)
   })
 })

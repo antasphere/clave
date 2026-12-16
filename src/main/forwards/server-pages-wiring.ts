@@ -4,7 +4,8 @@
  * client, the way main reads a saved server's version
  * (`ipc-handlers/server-handlers.ts`). The server answers only for a port its
  * own records name as a page; its tagged refusal becomes an error with
- * `refused: true`, which the proxy answers with the page that says so.
+ * `refused: true`, and the answer of a server that has no such road one with
+ * `notCarried: true`: the proxy answers each with the page that says so.
  */
 import type { ClaveApiClient } from '@clave/client'
 import type { ServerHold } from './server-pages'
@@ -52,9 +53,19 @@ export async function holdOnServer(
   try {
     return await api.loopback.hold(port, holdId)
   } catch (error) {
-    if ((error as { _tag?: unknown } | null)?._tag === REFUSED_TAG)
+    const tag = (error as { _tag?: unknown } | null)?._tag
+    if (tag === REFUSED_TAG)
       throw Object.assign(new Error('No page of this server names that port.'), { refused: true })
-    throw error
+    // The server did not answer, or said no to the token: the proxy's away
+    // pages say so. Anything else is a server that answered and has no such
+    // road (an older Clave lacks the route, one that forwards nothing says
+    // `CapabilityUnavailable`): the pane says to update it, not that the page
+    // is down.
+    if (tag === 'ServerUnreachable' || tag === 'ServerRefused') throw error
+    throw Object.assign(new Error('This server carries no page of its own loopback.'), {
+      notCarried: true,
+      cause: error
+    })
   }
 }
 

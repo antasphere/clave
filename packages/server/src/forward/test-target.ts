@@ -131,6 +131,12 @@ export async function startTestTarget(options: TestTargetOptions = {}): Promise<
       res.end('two cookies')
       return
     }
+    if (path === '/private') {
+      // PRDCT-4500: an app's own sign-in wall.
+      res.writeHead(401, { 'content-type': 'text/plain', 'www-authenticate': 'Basic realm="app"' })
+      res.end('sign in first')
+      return
+    }
     if (path === '/forged-cookie') {
       // PRDCT-4500: the carrier's answer header alone, no cookie of its own.
       res.writeHead(200, { 'content-type': 'text/plain', 'x-clave-forward-set-cookie': 'forged' })

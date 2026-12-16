@@ -37,6 +37,7 @@ import {
   FORWARD_COOKIE_HEADER,
   FORWARD_HOST_HEADER,
   FORWARD_ORIGIN_HEADER,
+  FORWARD_PAGE_HEADER,
   FORWARD_PATH,
   FORWARD_REFUSED,
   FORWARD_REFUSED_HEADER,
@@ -47,7 +48,14 @@ import {
   isLoopbackHost,
   loopbackPortOf
 } from '@clave/contract/forward'
-import { type AwayReason, awayPage, notAPage, notAPageTitle } from './away-page'
+import {
+  type AwayReason,
+  awayPage,
+  notAPage,
+  notAPageTitle,
+  notCarried,
+  notCarriedTitle
+} from './away-page'
 import { WINDOW_HEADER, safeEqual, type ForwardUpstream } from './loopback-forwards'
 import { SocketPages, relaySocket } from './socket-relay'
 
@@ -70,7 +78,8 @@ export interface ServerHold {
 
 export interface ServerPageProxiesDeps {
   /** Ask the server for a lease on one of its loopback ports. Rejects with an error whose
-   *  `refused` is true when the server says no page names that port. */
+   *  `refused` is true when the server says no page names that port, and with one whose
+   *  `notCarried` is true when the server answered and has no such road. */
   readonly hold: (serverId: string, port: number, holdId?: string) => Promise<ServerHold>
   /** The server's base URL and token, asked at every request. */
   readonly upstream: (serverId: string) => Promise<ForwardUpstream>
@@ -104,6 +113,25 @@ class NotAPage extends Error {
 const isRefusal = (error: unknown): boolean =>
   error instanceof NotAPage ||
   (typeof error === 'object' && error !== null && (error as { refused?: unknown }).refused === true)
+
+/** The server answered the hold with anything but a lease or a refusal: it
+ *  has no such road (a Clave older than this window's, or a server that
+ *  forwards nothing). Not the same as a server that cannot be reached. */
+class NotCarried extends Error {
+  constructor() {
+    super('This server carries no page of its own loopback.')
+  }
+}
+
+const isNotCarried = (error: unknown): boolean =>
+  error instanceof NotCarried ||
+  (typeof error === 'object' &&
+    error !== null &&
+    (error as { notCarried?: unknown }).notCarried === true)
+
+/** What a probe of a server's page says: it answers, it does not, or the
+ *  server has no road for it at all. */
+export type ServerPageProbe = 'up' | 'down' | 'not-carried'
 
 const one = (value: string | string[] | undefined): string | undefined =>
   Array.isArray(value) ? value.join(', ') : value
@@ -202,24 +230,24 @@ export class ServerPageProxies {
   }
 
   /** Whether the server shows a page at `url` (an http address on its loopback). */
-  async probe(serverId: string, url: string, timeoutMs: number): Promise<boolean> {
+  async probe(serverId: string, url: string, timeoutMs: number): Promise<ServerPageProbe> {
     const port = loopbackPortOf(url)
-    if (port === undefined) return false
+    if (port === undefined) return 'down'
     let parsed: URL
     try {
       parsed = new URL(url)
     } catch {
-      return false
+      return 'down'
     }
     let timer: NodeJS.Timeout | undefined
     let request: http.ClientRequest | undefined
-    const timeout = new Promise<boolean>((resolve) => {
+    const timeout = new Promise<ServerPageProbe>((resolve) => {
       timer = setTimeout(() => {
         request?.destroy()
-        resolve(false)
+        resolve('down')
       }, timeoutMs)
     })
-    const attempt = (async (): Promise<boolean> => {
+    const attempt = (async (): Promise<ServerPageProbe> => {
       const held = await this.lease(serverId, port)
       const upstream = await this.deps.upstream(serverId)
       const {
@@ -227,7 +255,7 @@ export class ServerPageProxies {
         path,
         secure
       } = forwardTarget(upstream, held.lease, `${parsed.pathname}${parsed.search}`)
-      return new Promise<boolean>((resolve) => {
+      return new Promise<ServerPageProbe>((resolve) => {
         request = (secure ? https : http).request(
           {
             protocol: base.protocol,
@@ -244,15 +272,19 @@ export class ServerPageProxies {
             answer.resume()
             if (answer.headers[FORWARD_REFUSED_HEADER] === FORWARD_REFUSED)
               this.forget(serverId, port)
+            // Any answer of the app's is a page that is up, its own `401`
+            // (a sign-in wall) included; the server's own is not.
+            const ownRefusal =
+              answer.statusCode === 401 && answer.headers[FORWARD_PAGE_HEADER] === undefined
             resolve(
-              answer.statusCode !== 401 && answer.headers[FORWARD_REFUSED_HEADER] === undefined
+              !ownRefusal && answer.headers[FORWARD_REFUSED_HEADER] === undefined ? 'up' : 'down'
             )
           }
         )
-        request.on('error', () => resolve(false))
+        request.on('error', () => resolve('down'))
         request.end()
       })
-    })().catch(() => false)
+    })().catch((error: unknown): ServerPageProbe => (isNotCarried(error) ? 'not-carried' : 'down'))
     try {
       return await Promise.race([attempt, timeout])
     } finally {
@@ -340,6 +372,7 @@ export class ServerPageProxies {
             this.holds.delete(key)
             throw new NotAPage()
           }
+          if (isNotCarried(error)) throw new NotCarried()
           throw error
         }
       )
@@ -525,6 +558,17 @@ export class ServerPageProxies {
     }
   }
 
+  private notCarried(proxy: Proxy, req: http.IncomingMessage, res: http.ServerResponse): void {
+    if (res.headersSent) return void res.destroy()
+    const label = this.label(proxy.serverId)
+    const navigation = isNavigation(req)
+    res.writeHead(502, {
+      'content-type': navigation ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
+      'cache-control': 'no-store'
+    })
+    res.end(navigation ? notCarried(label) : `${notCarriedTitle(label)}\n`)
+  }
+
   private relay(
     proxy: Proxy,
     req: http.IncomingMessage,
@@ -536,6 +580,7 @@ export class ServerPageProxies {
     const failed = (error: unknown): void => {
       req.resume()
       if (error instanceof NotAPage) return this.notAPage(proxy, req, res)
+      if (error instanceof NotCarried) return this.notCarried(proxy, req, res)
       this.log(`[server-pages] ${proxy.serverId}: the server did not answer`)
       this.away(req, res, 'unreachable')
     }
@@ -569,7 +614,10 @@ export class ServerPageProxies {
     out.setNoDelay(true)
     out.on('response', (answer) => {
       const status = answer.statusCode ?? 502
-      if (status === 401) {
+      // The server's own 401 is its refusal of this Mac's token. An app's
+      // 401 (a sign-in wall, an API that says "not signed in") carries the
+      // page mark and is the page's to read.
+      if (status === 401 && answer.headers[FORWARD_PAGE_HEADER] === undefined) {
         answer.resume()
         return this.away(req, res, 'refused')
       }

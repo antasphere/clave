@@ -1599,7 +1599,12 @@ export interface ElectronAPI extends FleetDesktopAPI {
   serverViewProfile: (serverId: string) => Promise<{ partition: string }>
   /** Whether the server shows a page at `url`, an http address on its own
    *  loopback, asked through the server (PRDCT-4500). */
-  probeServerViewUrl: (serverId: string, url: string, timeoutMs: number) => Promise<boolean>
+  /** `not-carried`: the server answered and has no road for its own pages (an older Clave). */
+  probeServerViewUrl: (
+    serverId: string,
+    url: string,
+    timeoutMs: number
+  ) => Promise<'up' | 'down' | 'not-carried'>
   // ── Lane B (server wave): a Mac as a server, the tailnet scan ──
   /** The tailnet's machines and which of them answer as a Clave server. */
   serverSetupScan: () => Promise<TailnetScan>

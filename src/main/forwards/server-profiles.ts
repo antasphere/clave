@@ -116,12 +116,12 @@ export function registerServerPageHandlers(
     'views:probe-server-url',
     async (_event, serverId: unknown, url: unknown, timeoutMs: unknown) => {
       const id = await known(serverId)
-      if (typeof url !== 'string') return false
+      if (typeof url !== 'string') return 'down'
       const timeout =
         typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
           ? Math.min(timeoutMs, 30_000)
           : 2_000
-      return proxies?.probe(id, url, timeout) ?? false
+      return proxies?.probe(id, url, timeout) ?? 'down'
     }
   )
 }

@@ -34,6 +34,16 @@ export const notAPageLine = (label: string): string =>
 export const notAPage = (label: string): string =>
   page(notAPageTitle(label), notAPageLine(label), false)
 
+/** The server answered, and has no way to carry a page of its own loopback
+ *  (PRDCT-4500): a Clave older than this window's. No reload: an update is
+ *  what changes it. */
+export const notCarriedTitle = (label: string): string =>
+  `${label} cannot show its own localhost here yet.`
+export const notCarriedLine = (label: string): string =>
+  `Its Clave is older than this window's. Update Clave on ${label}, then reload this page.`
+export const notCarried = (label: string): string =>
+  page(notCarriedTitle(label), notCarriedLine(label), false)
+
 const page = (title: string, line: string, reload: boolean): string => {
   const refresh = reload ? '<meta http-equiv="refresh" content="3">' : ''
   return `<!doctype html>

@@ -18,6 +18,9 @@ const PROBE_TIMEOUT_MS = 500
 /** A server's page is probed through the server: a lease asked, then the
  *  page, over the network. */
 const SERVER_PROBE_TIMEOUT_MS = 3_000
+/** A server that answered and has no road for its own pages. */
+const NOT_CARRIED =
+  "This server's Clave is older than this window's and cannot show its own localhost here yet. Update Clave on the server."
 const PROBE_INTERVAL_MS = 10_000
 const STARTING_PROBE_INTERVAL_MS = 2_000
 /** How long a start runs before the pane offers a way in (the terminal) and a
@@ -129,6 +132,9 @@ export function WebViewPane({
   const partition = ownProfile?.partition
   const profileError = ownProfile?.error ?? null
   const [probe, setProbe] = useState<ProbeState>(isFile ? 'up' : 'unknown')
+  // A server whose Clave is older than this window's cannot carry its own
+  // pages: said in the notice, in place of "down".
+  const [notCarried, setNotCarried] = useState(false)
   const [nonce, setNonce] = useState(0)
   // The frame whose page has painted: a served page keeps the notice over it
   // until its first load ends, and a remount (a new nonce) is a new wait.
@@ -160,9 +166,23 @@ export function WebViewPane({
 
   const probeNow = useCallback(async () => {
     if (isFile || !url) return
-    const ok = serverId
-      ? await window.electronAPI.probeServerViewUrl(serverId, url, SERVER_PROBE_TIMEOUT_MS)
-      : await window.electronAPI.probeServerUrl(url, PROBE_TIMEOUT_MS)
+    let ok: boolean
+    if (serverId) {
+      const state = await window.electronAPI.probeServerViewUrl(
+        serverId,
+        url,
+        SERVER_PROBE_TIMEOUT_MS
+      )
+      ok = state === 'up'
+      setNotCarried(state === 'not-carried')
+      if (state === 'not-carried') {
+        // The server has no road for its own pages: the page may well be up
+        // there, so nothing is started; the notice says what to do.
+        setStartedAt(null)
+        setProbe('down')
+        return
+      }
+    } else ok = await window.electronAPI.probeServerUrl(url, PROBE_TIMEOUT_MS)
     if (probeRef.current === 'starting') {
       // A start ends when the server answers — never on a clock. The command
       // is still running; the notice says for how long.
@@ -449,7 +469,7 @@ export function WebViewPane({
             elapsedMs={elapsedMs}
             patient={patient}
             command={start?.command}
-            error={profileError ?? startError}
+            error={profileError ?? (notCarried ? NOT_CARRIED : null) ?? startError}
             startLabel={attempts > 0 ? 'Restart' : 'Start'}
             onStart={start ? handleStart : undefined}
             onShowTerminal={start?.show}

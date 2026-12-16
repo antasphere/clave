@@ -43,6 +43,7 @@ import {
   FORWARD_HOLD_LIMIT,
   FORWARD_HOST_HEADER,
   FORWARD_ORIGIN_HEADER,
+  FORWARD_PAGE_HEADER,
   FORWARD_PATH,
   FORWARD_REFUSED,
   FORWARD_REFUSED_HEADER,
@@ -204,13 +205,15 @@ export const pageUpstreamHeaders = (
 
 /** The headers of the app's answer in page mode: as a preview's, with its
  *  `Set-Cookie` lines as ONE encoded header (a header bag that joins
- *  repeated names would merge them into one bad line), which only this hop
- *  writes. */
+ *  repeated names would merge them into one bad line), and the mark that
+ *  says the answer is the app's. Only this hop writes either. */
 export const pageDownstreamHeaders = (
   incoming: http.IncomingHttpHeaders
 ): Record<string, string> => {
   const out = downstreamHeaders(incoming)
   delete out[FORWARD_SET_COOKIE_HEADER]
+  // Whatever the app answered, a `401` included, it is the app that said it.
+  out[FORWARD_PAGE_HEADER] = '1'
   const lines = incoming['set-cookie']
   if (lines !== undefined && lines.length > 0)
     out[FORWARD_SET_COOKIE_HEADER] = encodeSetCookies(lines)

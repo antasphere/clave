@@ -2460,7 +2460,9 @@ const electronAPI = {
   serverViewProfile: (serverId: string) =>
     ipcRenderer.invoke('views:server-profile', serverId) as Promise<{ partition: string }>,
   probeServerViewUrl: (serverId: string, url: string, timeoutMs: number) =>
-    ipcRenderer.invoke('views:probe-server-url', serverId, url, timeoutMs) as Promise<boolean>,
+    ipcRenderer.invoke('views:probe-server-url', serverId, url, timeoutMs) as Promise<
+      'up' | 'down' | 'not-carried'
+    >,
   // ── Lane B (server wave): a Mac as a server, the tailnet scan ──
   serverSetupScan: () => ipcRenderer.invoke('server-setup:scan') as Promise<TailnetScan>,
   serverSetupInstallStatus: () =>

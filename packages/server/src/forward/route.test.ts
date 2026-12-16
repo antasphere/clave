@@ -436,6 +436,28 @@ describe('a page lease (PRDCT-4500)', () => {
     expect(spoof.headers['x-clave-forward']).toBeUndefined()
   })
 
+  it("marks every answer it relays as the app's, a 401 included, and never its own refusals", async () => {
+    const wall = await ask(port, `/forward/${page}/private`, { headers: pageHeaders() })
+    expect(wall.status).toBe(401)
+    expect(wall.headers['www-authenticate']).toBe('Basic realm="app"')
+    expect(wall.headers['x-clave-forward-page']).toBe('1')
+    const missing = await ask(port, `/forward/${page}/missing`, { headers: pageHeaders() })
+    expect(missing.status).toBe(404)
+    expect(missing.headers['x-clave-forward-page']).toBe('1')
+    // The server's own 401 (no token) and its refusal of an unknown lease carry no such mark.
+    const noToken = await ask(port, `/forward/${page}/private`, {
+      headers: { ...pageHeaders(), authorization: 'Bearer wrong' }
+    })
+    expect(noToken.status).toBe(401)
+    expect(noToken.headers['x-clave-forward-page']).toBeUndefined()
+    const unknown = await ask(port, `/forward/${'0'.repeat(32)}/private`, { headers: pageHeaders() })
+    expect(unknown.status).toBe(404)
+    expect(unknown.headers['x-clave-forward-page']).toBeUndefined()
+    // A preview lease's answers are not a page's.
+    const preview = await ask(port, `/forward/${lease}/echo`, { headers: auth() })
+    expect(preview.headers['x-clave-forward-page']).toBeUndefined()
+  })
+
   it('still streams an event stream, the first tick within 1 s', async () => {
     const tick = await firstTick(port, `/forward/${page}/sse`, pageHeaders())
     expect(tick.ms).toBeLessThan(1000)
