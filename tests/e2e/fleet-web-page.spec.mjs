@@ -303,6 +303,13 @@ export async function run(t) {
 
     // ── 2. The Mac attaches and shows the page, at the app's own address ──
     let mac = await world.mac('a')
+    // Nothing here may reach the system browser: a real browser window on
+    // this machine is the person's.
+    const keepBrowserShut = (m) =>
+      m.app.evaluate(({ shell }) => {
+        shell.openExternal = async () => {}
+      })
+    await keepBrowserShut(mac)
     await connectMac(mac, world.servers, { ui: false })
     const tabKey = owned('session', mac.owners[0].id, tab.id)
     const groupKey = owned('group', mac.owners[0].id, created?.groupId ?? '')
@@ -354,10 +361,16 @@ export async function run(t) {
       /^persist:view-server-[0-9a-f]{16}$/.test(partition ?? ''),
       partition
     )
-    t.equal(
+    // The page menu of the bar (PRDCT-6508) has no Open in browser here.
+    await mac.win.locator('[aria-label="Page menu"]').first().click()
+    const menuRows = await mac.win
+      .locator('[role="menu"][aria-label="Page menu"] [role="menuitem"]')
+      .allTextContents()
+    await mac.win.keyboard.press('Escape')
+    t.check(
       'no Open in browser for the server’s own address',
-      await mac.win.locator('[data-testid="view-open-external"]').count(),
-      0
+      menuRows.length > 0 && !menuRows.some((row) => /Open in browser/.test(row)),
+      menuRows
     )
     const shownUrl = () =>
       mac.win
@@ -440,7 +453,7 @@ export async function run(t) {
     t.equal('Back returns home', await wait(() => textIn(mac, APP, 'home')), 'Notes of ada')
     const visits = async () => Number(((await textIn(mac, APP, 'visits')) ?? '').replace(/\D/g, ''))
     const before = await wait(async () => (await visits()) || null)
-    await mac.win.getByTitle('Reload', { exact: true }).first().click()
+    await mac.win.locator('[data-testid="view-reload"]').first().click()
     const after = await wait(async () => {
       const n = await visits()
       return n > (before ?? 0) && (await textIn(mac, APP, 'home')) === 'Notes of ada' ? n : null
@@ -545,6 +558,7 @@ export async function run(t) {
     mac = await step('the Mac starts again on its profile folder', () =>
       world.mac('a', { reuse: dir })
     )
+    await keepBrowserShut(mac)
     mac.owners = await mac.win.evaluate(() => window.electronAPI.fleetList())
     await wait(async () => {
       try {
