@@ -241,6 +241,7 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   'pages.release': routed,
   'pages.rebuild': routed,
   'pages.state': routed,
+  'pages.variants': routed,
   'pages.onChanged': routed,
   'presentation.show': localBecause(
     "the window is this Mac's: a server tab's preview reaches it through the forward its hold opened"
