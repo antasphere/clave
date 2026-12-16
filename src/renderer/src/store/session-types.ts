@@ -622,6 +622,9 @@ export interface GroupPage {
   source?: string
   /** An add-on's page declared for its workspace's toolbar (PRDCT-6340). */
   placement?: 'toolbar'
+  /** The page offers variants (PRDCT-6489): an arrow beside its button lists
+   *  them, each a page of its own (`lib/page-variants.ts`). */
+  variants?: boolean
 }
 
 /** A page of a `.clave` group (PRDCT-6246), as the server's read gives it:
@@ -644,6 +647,9 @@ export interface PinnedGroupPage {
   /** Set by the server's read for an add-on's toolbar page (PRDCT-6340);
    *  `lib/page-placement.ts` decides where it shows. Never written. */
   placement?: 'toolbar'
+  /** Set by the server's read for an add-on's page that offers variants
+   *  (PRDCT-6489); the list command stays on the server. Never written. */
+  variants?: boolean
 }
 
 /** An add-on applied to a group by the server (PRDCT-6246): read-only. */

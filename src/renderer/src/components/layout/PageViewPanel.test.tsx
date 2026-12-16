@@ -11,6 +11,7 @@ import { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createRoot } from 'react-dom/client'
 import { withVersion } from '../../lib/artefact-version'
+import { variantPage } from '../../lib/page-variants'
 import { PageFrame, PageViewPanel } from './PageViewPanel'
 import { type FakeNode, withFakeDom } from '../../lib/fake-dom'
 
@@ -98,5 +99,18 @@ describe('a kept page hidden and shown again (PRDCT-6340)', () => {
       expect(hide).toHaveBeenCalledTimes(1)
       await act(async () => root.unmount())
     })
+  })
+})
+
+describe('a variant’s view (PRDCT-6489)', () => {
+  it('reads the page’s title and the variant’s in its bar', () => {
+    const sync = { key: 'tasks/acme/sync', id: 'sync', title: 'Sync', serverId: 'local' }
+    const variant = variantPage(sync, {
+      id: '01',
+      label: 'Cycle 01 · closed',
+      key: 'tasks/acme/sync~01'
+    })
+    const html = renderToStaticMarkup(<PageViewPanel page={variant} />)
+    expect(html).toContain('data-testid="page-view-title">Sync · Cycle 01 · closed</span>')
   })
 })

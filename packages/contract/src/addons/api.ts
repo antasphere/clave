@@ -6,6 +6,7 @@ import {
   GetPageState,
   HoldPage,
   ListAddons,
+  ListPageVariants,
   RebuildPage,
   ReleasePage,
   RemoveAddon
@@ -20,3 +21,4 @@ export const addonsGroup = ApiGroup.make('addons')
   .add(HttpCqrs.commandEndpoint('releasePage', '/pages/release', ReleasePage))
   .add(HttpCqrs.commandEndpoint('rebuildPage', '/pages/rebuild', RebuildPage))
   .add(HttpCqrs.queryEndpoint('pageState', '/pages/state', GetPageState))
+  .add(HttpCqrs.queryEndpoint('pageVariants', '/pages/variants', ListPageVariants))

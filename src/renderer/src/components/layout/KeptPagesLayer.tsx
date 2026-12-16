@@ -4,8 +4,8 @@
  * do and take no click, so leaving a page and coming back loads nothing again.
  * Drawn in the order first shown, never reordered: a moved iframe reloads.
  *
- * A kept page lives while some pin still carries a page with its key for its
- * server (its add-on removed, its file or its server's workspace gone drops
+ * A kept page lives while some pin still carries a page with its key (a
+ * variant's page's key, PRDCT-6489) for its server (its add-on removed, its file or its server's workspace gone drops
  * it). A change of workspace drops none: page-store.ts says why.
  */
 import { useEffect } from 'react'
@@ -13,6 +13,7 @@ import { LOCAL_SERVER_ID } from '@clave/contract/fleet'
 import { pageId, usePageStore, type KeptPages } from '../../store/page-store'
 import { workspaceServer } from '../../store/workspace-store'
 import type { PinnedGroup } from '../../store/session-types'
+import { pageKeyOf } from '../../lib/page-variants'
 import { PageViewPanel } from './PageViewPanel'
 
 export function KeptPagesLayer({
@@ -33,7 +34,10 @@ export function KeptPagesLayer({
         return (pin.pages ?? []).flatMap((p) => (p.key ? [pageId(serverId, p.key)] : []))
       })
     )
-    usePageStore.getState().prune(({ page }) => carried.has(pageId(page.serverId, page.key)))
+    // A kept variant lives while its page does (PRDCT-6489).
+    usePageStore
+      .getState()
+      .prune(({ page }) => carried.has(pageId(page.serverId, pageKeyOf(page.key))))
   }, [pins])
   return (
     <>

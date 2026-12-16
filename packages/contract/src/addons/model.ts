@@ -16,6 +16,9 @@
  *   `ReleasePage` lets go, `RebuildPage` builds it again now, `GetPageState`
  *   reads where its build stands. `page.changed` tells the windows a page's
  *   build moved and whether its folder changed.
+ * - `ListPageVariants`: the variants an add-on's page offers (PRDCT-6489),
+ *   its `variants` command run at the ask; each variant is a page of its own
+ *   whose key is the page's, `~` and the variant's id.
  *
  * The file's own rules (the ids, the tokens, the placements) are
  * `./rules.ts`, pure and shared by the server and the tests. This file is
@@ -41,7 +44,12 @@ export const AddonPage = Schema.Struct({
   /** Where an add-on's page shows (PRDCT-6340): `toolbar`, on the toolbar of
    *  the workspace the file's `workspace` names; `group` (the default), on
    *  the project's group row. Not a field of a `.clave` group's own page. */
-  placement: Schema.optional(Schema.Literal('toolbar', 'group'))
+  placement: Schema.optional(Schema.Literal('toolbar', 'group')),
+  /** A command that prints the page's variants as JSON (PRDCT-6489): each
+   *  one a page of its own, built by the page's `build` with `PAGE_VARIANT`
+   *  set to its id, only once chosen. A page with `build` only; not a field
+   *  of a `.clave` group's own page. */
+  variants: Schema.optional(Schema.String)
 })
 export type AddonPage = typeof AddonPage.Type
 
@@ -172,6 +180,22 @@ export const PageHold = Schema.Struct({
 })
 export type PageHold = typeof PageHold.Type
 
+/** One variant of a page: its id, its label, and its own page key. */
+export const PageVariant = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  key: Schema.String
+})
+export type PageVariant = typeof PageVariant.Type
+
+/** A page's variants, in the order its command gave them, and the one the
+ *  page itself shows when none is chosen (null when it does not say). */
+export const PageVariants = Schema.Struct({
+  variants: Schema.Array(PageVariant),
+  current: Schema.NullOr(Schema.String)
+})
+export type PageVariants = typeof PageVariants.Type
+
 /** A page the server will not serve: an unknown key, a preview that cannot start. */
 export class PageRefused extends Schema.TaggedError<PageRefused>()('PageRefused', {
   message: Schema.String
@@ -222,6 +246,14 @@ export const RebuildPage = Command.define('RebuildPage', {
 export const GetPageState = Query.define('GetPageState', {
   payload: Schema.Struct({ key: Schema.String }),
   success: PageState,
+  failure: Schema.Union(PageRefused, CapabilityUnavailable)
+})
+
+/** The variants of a page, its `variants` command run now: nothing is kept
+ *  between two asks, and nothing is built. */
+export const ListPageVariants = Query.define('ListPageVariants', {
+  payload: Schema.Struct({ key: Schema.String }),
+  success: PageVariants,
   failure: Schema.Union(PageRefused, CapabilityUnavailable)
 })
 

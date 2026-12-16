@@ -70,6 +70,7 @@ from someone you trust; remove it with `clave addon rm <id>`.
 | `prompt.before`, `prompt.after` | Optional text put before and after the root session's prompt.                                                                                                                                                                                                         |
 | `pages[]`                       | The pages (below). Ids unique in the file.                                                                                                                                                                                                                            |
 | `pages[].placement`             | Optional: `toolbar` (the toolbar of the workspace `workspace` names; refused in a file without `workspace`) or `group` (the project's row, the default).                                                                                                              |
+| `pages[].variants`              | Optional: a command that prints the page's variants as JSON ([Variants](#variants)). A page with `build` only, and an add-on's page only.                                                                                                                             |
 | `routines[]`                    | The routines (below). Names unique in the file, case aside.                                                                                                                                                                                                           |
 | `terminals[]`                   | Reserved: read and kept, never applied in this version.                                                                                                                                                                                                               |
 
@@ -103,6 +104,9 @@ is said: most repositories are not the tool's.
 | `{{record_path}}`  | The repository's absolute path | prompt, pages, project routines |
 | `{{project_path}}` | The group's own folder (`cwd`) | prompt, pages, project routines |
 | `{{page_dir}}`     | The page's output folder       | a page's `build` only           |
+
+A page's `variants` command takes the three project tokens and never `{{page_dir}}`: a
+list is printed, it has no folder.
 
 In a page's `build`, which runs in a shell, every token's value is put in for you as
 one quoted word of that shell: `--out {{page_dir}}` reaches the command as one
@@ -210,8 +214,9 @@ The server builds and serves every page, wherever the window is:
   after it ends, are the build's own writes and are ignored, so a build that writes
   into a folder it watches never loops. A `folder` page watches its folder.
 - **How.** The command runs in a shell, in the repository for an add-on's page and
-  in the group's folder for the group's own, with `PAGE_DIR` set; it is stopped after
-  120 seconds. Folders are watched recursively. **A watched path that does not exist
+  in the group's folder for the group's own, with `PAGE_DIR` set, and `PAGE_VARIANT`
+  set to the variant's id (empty for the page itself, [Variants](#variants)); it is
+  stopped after 120 seconds. Folders are watched recursively. **A watched path that does not exist
   yet is looked for again every 30 seconds** and watched from the moment it appears
   (its appearance counts as a change): a watch on its parent would hear every
   sibling's change, so the page waits a little longer for a folder nobody has made.
@@ -226,6 +231,47 @@ The server builds and serves every page, wherever the window is:
   was not on screen carries a dot on its button until it is opened again; a page
   never opened since the server started has no dot (there is nothing to compare
   with).
+
+### Variants
+
+An add-on's page may offer variants (PRDCT-6489): the same page drawn for one of
+several things, a cycle or a reader, chosen from its button. The page says `variants`,
+a command that prints the list. The window draws a small arrow right after such a
+page's button. A click on the button opens the page as before; a click on the arrow
+asks the server for the list, then and only then, and shows it as a menu. The list is
+asked at every open and kept nowhere between two.
+
+The command runs in a shell, in the repository, as a build does, with neither
+`PAGE_DIR` nor `PAGE_VARIANT`, and prints one JSON object:
+
+```json
+{
+  "variants": [
+    { "id": "02", "label": "Cycle 02 · at the gate" },
+    { "id": "01", "label": "Cycle 01 · closed" }
+  ],
+  "current": "02"
+}
+```
+
+An `id` matches `^[a-z0-9][a-z0-9.-]{0,62}$` and a `label` is a text that is not
+blank. An entry that breaks either is dropped, and so is a second entry with an id
+already listed. A label is cut at 120 characters and the list at 200 entries, in the
+order given. `current`, optional, is the id the page itself shows when no variant is
+chosen: the menu marks it with a check. A command that exits with an error, prints more
+than 512 KB or runs past 15 seconds is refused with a line saying why, and the menu
+shows that line; a list that is not this shape is refused too. An empty list reads
+« Nothing to choose yet ».
+
+A variant chosen is a page of its own. Its key is the page's, a `~` and its id
+(`tasks/acme-1a2b3c4d/sync~02`), its folder `<page id>~<variant id>` beside the
+page's. It is built only once chosen, by the page's same `build`, with `PAGE_VARIANT`
+set to its id; the page itself builds with `PAGE_VARIANT` empty. It shares the page's
+`watch`, and is watched, built again and kept mounted like any page. Its bar reads the
+page's title and the variant's label (`Sync · Cycle 02 · at the gate`), and the
+page's button reads pressed while it is on screen; a click on the button then shows the
+page itself. Listing builds nothing and holds nothing. A `.clave` group's own page has
+no variants: a `variants` written there is not read.
 
 ## Routines
 
@@ -268,6 +314,9 @@ person wrote it there.
 - **`workspace` and `placement`** (PRDCT-6340) are optional fields of `clave-addon/1.0`.
   A Clave older than them adds such a file, ignores both, and shows every page as a
   button of its project's row, as before.
+- **`variants`** (PRDCT-6489) is an optional field of `clave-addon/1.0`. A Clave older
+  than it adds such a file, ignores the field, and shows the page with no arrow, its
+  build run with no `PAGE_VARIANT`, which a tool must read as « the page itself ».
 - **An add-on file of another version** is refused when it is added. `parseAddon`
   answers the field `$schema` with the reason `must be "clave-addon/1.0"`, and
   `clave addon add` prints `$schema: must be "clave-addon/1.0".`
@@ -290,5 +339,6 @@ person wrote it there.
 | `POST /pages/release` | `{ key, holdId }`     |                                                                                                                                |
 | `POST /pages/rebuild` | `{ key }`             | the page's state                                                                                                               |
 | `GET /pages/state`    | `{ key }`             | `{ key, phase, rendered, log, changedAt, error }`                                                                              |
+| `GET /pages/variants` | `{ key }`             | `{ variants: [{ id, label, key }], current }`, each `key` the variant's own page key                                           |
 
 A page's change is pushed to every client as `page.changed { key, state, updated }`.
