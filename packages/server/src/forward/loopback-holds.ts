@@ -3,8 +3,9 @@
  * web page (PRDCT-4500), modelled on the artefacts' preview holds
  * (`src/main/artefacts/preview-holds.ts`). A window that shows a tab's page
  * or a group's view on `http://localhost:<port>` holds that port, renews the
- * hold before its time runs out, and releases it when it stops showing the
- * page; the hold answers a page lease (`ForwardRegistry.registerPage`) the
+ * hold before its time runs out, and stops renewing it when it stops showing
+ * the page (the hold then runs out; a release exists and a window may call
+ * it, none does today); the hold answers a page lease (`ForwardRegistry.registerPage`) the
  * window's requests then travel under.
  *
  * Only a port this server's own records name as a page may be held

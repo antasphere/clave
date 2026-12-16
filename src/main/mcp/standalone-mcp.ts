@@ -1727,24 +1727,6 @@ function buildServer(
       // Everything that can refuse refuses before anything stops or starts.
       const url = serverPageAddress(args.url)
       const ports = pagePorts(url, args.ports)
-      // A previous serving session is replaced, not leaked.
-      await stopServing(id)
-      const warnings: string[] = []
-      let servingSessionId: string | null = null
-      if (args.command) {
-        const record = recordOf(id)
-        servingSessionId = await startHidden(
-          args.cwd ?? record?.cwd ?? sessions.get(id)?.cwd ?? '',
-          {
-            claudeMode: false,
-            initialCommand: args.command,
-            autoExecute: true,
-            ...(record?.workspaceId ? { workspaceId: record.workspaceId } : {}),
-            link: { kind: 'session-view', ownerId: id }
-          },
-          warnings
-        )
-      }
       const page = {
         url,
         ...(args.title !== undefined ? { title: args.title } : {}),
@@ -1752,12 +1734,33 @@ function buildServer(
         ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
         ...(ports ? { ports } : {})
       }
-      try {
-        sessions.setPage(id, page)
-      } catch (error) {
-        // A tab that keeps no record keeps no page: what was started to serve it goes.
-        if (servingSessionId !== null) await sessions.stop(servingSessionId).catch(() => undefined)
-        throw error
+      // The record is the last thing that can refuse (a tab that keeps none
+      // keeps no page), so the page is written before anything stops or starts.
+      sessions.setPage(id, page)
+      // A previous serving session is replaced, not leaked.
+      await stopServing(id)
+      const warnings: string[] = []
+      let servingSessionId: string | null = null
+      if (args.command) {
+        const record = recordOf(id)
+        try {
+          servingSessionId = await startHidden(
+            args.cwd ?? record?.cwd ?? sessions.get(id)?.cwd ?? '',
+            {
+              claudeMode: false,
+              initialCommand: args.command,
+              autoExecute: true,
+              ...(record?.workspaceId ? { workspaceId: record.workspaceId } : {}),
+              link: { kind: 'session-view', ownerId: id }
+            },
+            warnings
+          )
+        } catch (error) {
+          // The page is attached and its terminal did not start: the windows
+          // are told of the page all the same, and the caller of the failure.
+          options.publish?.({ _tag: 'session.page_changed', id, page, servingSessionId: null })
+          throw error
+        }
       }
       // Told as the server's `SetSessionPage` tells it: these tools call the host past the bus.
       options.publish?.({ _tag: 'session.page_changed', id, page, servingSessionId })

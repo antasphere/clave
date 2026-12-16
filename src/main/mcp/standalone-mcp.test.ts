@@ -3647,7 +3647,7 @@ describe('the page tools on the server (PRDCT-4513)', () => {
     })
   }, 15_000)
 
-  it('refuses a page on a tab that keeps no record, stops what it started to serve it, and tells no window', async () => {
+  it('refuses a page on a tab that keeps no record before anything stops or starts, and tells no window', async () => {
     const { client, started, stopped, published } = await pageFixture({
       host: {
         setPage: () => {
@@ -3663,9 +3663,32 @@ describe('the page tools on the server (PRDCT-4513)', () => {
       })
     )
     expect(refused).toContain('This tab keeps no record, so a page cannot be attached to it')
-    expect(started).toHaveLength(1)
-    expect(stopped).toEqual(['started-1'])
+    expect(started).toEqual([])
+    expect(stopped).toEqual([])
     expect(published).toEqual([])
+  }, 15_000)
+
+  it('keeps the page and tells the windows of it when its serving terminal does not start', async () => {
+    const { client, pages, published } = await pageFixture({
+      host: {
+        start: async () => {
+          throw new Error('no shell on this machine')
+        }
+      }
+    })
+    const failed = errorText(
+      await call(client, 'clave_set_session_view', {
+        sessionId: 'mine',
+        url: 'http://localhost:3000',
+        command: 'npm run dev'
+      })
+    )
+    expect(failed).toContain('no shell on this machine')
+    const page = { url: 'http://localhost:3000', command: 'npm run dev' }
+    expect(pages).toEqual([['caller', page]])
+    expect(published).toEqual([
+      { _tag: 'session.page_changed', id: 'caller', page, servingSessionId: null }
+    ])
   }, 15_000)
 
   it('says a page on another machine shows from the person’s own machine, and starts nothing without a command', async () => {
