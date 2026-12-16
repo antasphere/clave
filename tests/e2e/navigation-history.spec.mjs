@@ -7,8 +7,9 @@
  * the real app.
  *
  * A place is what the content column shows plus the workspace: one tab or a
- * mosaic of several, Settings on a page, a group's or a tab's own page, a
- * plugin's page. The window records each one once it has settled for 300 ms,
+ * mosaic of several, Settings on a page, a group's page, a plugin's page. A
+ * tab's own page shows beside its terminal (PRDCT-6508) and is no place of
+ * its own: the row's page icon shows that tab alone, with its page. The window records each one once it has settled for 300 ms,
  * whoever moved there, and the toolbar's Back and Forward, ⌘[ and ⌘], the
  * mouse's side buttons and the list behind a right-click on either button
  * step through them. Every step below is asserted twice: on what the person
@@ -18,8 +19,8 @@
  *
  * The walk: three tabs stepped through by a row click, ⌘⇧], the buttons and
  * the keys; a mosaic whose focus moves without a new place; Settings on two
- * pages; a group's page and a tab's page, each left by Back for the mosaic
- * under it; the Analytics page; a tab an agent opens; a closed tab skipped;
+ * pages; a group's page left by Back for the mosaic under it; a tab's page
+ * shown by its row's icon, left by Back for the mosaic; the Analytics page; a tab an agent opens; a closed tab skipped;
  * a second workspace switched back to; the list behind the button, nearest
  * first; the mouse's side buttons; the code editor, which keeps ⌘[ and ⌘]
  * for its own outdent and indent; a page over the tabs, under which a tab an
@@ -99,7 +100,7 @@ const trail = (s) =>
   s
     ? s.places.map(
         (p, i) =>
-          `${i === s.index ? '>' : ''}${p.label} [${p.kind}] ${p.view}:${p.tabs.join('+') || '-'}${p.groupView ? ':group' : ''}${p.tabView ? ':tabpage' : ''}${p.plugin ? `:${p.plugin}` : ''}`
+          `${i === s.index ? '>' : ''}${p.label} [${p.kind}] ${p.view}:${p.tabs.join('+') || '-'}${p.groupView ? ':group' : ''}${p.plugin ? `:${p.plugin}` : ''}`
       )
     : null
 
@@ -156,14 +157,12 @@ function spotOf(p) {
   const covered =
     ['settings', 'extensions', 'ongoing'].includes(p.view) ||
     p.plugin !== null ||
-    p.groupView !== null ||
-    p.tabView !== null
+    p.groupView !== null
   return JSON.stringify([
     p.workspaceId,
     p.view,
     p.view === 'settings' || p.view === 'extensions' ? p.label : null,
     p.groupView,
-    p.tabView,
     p.plugin,
     p.beside,
     covered ? null : sorted(p.tabs)
@@ -309,6 +308,11 @@ async function walk(t) {
 
   const { app, win } = await launchApp(DIR, { server: 'in-process' })
   try {
+    // A tab's page is in the walk: nothing may reach the system browser, a
+    // real browser window on this machine is the person's.
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async () => {}
+    })
     const writesTo = writeJournal(DIR)
 
     // ── At launch: nothing recorded, nothing to step to ───────────────────
@@ -529,7 +533,7 @@ async function walk(t) {
       { typedInto: settingsTyped, focus: afterSettings }
     )
 
-    // ── 4. A group's page and a tab's page, each left for the mosaic ──────
+    // ── 4. A group's page, and a tab's page, each left for the mosaic ─────
     await win.click(`[data-sidebar-item-id="${groupId}"] > button`)
     s = await snapshotUntil(win, (x) => x.index === 7 && current(x)?.groupView === groupId)
     seen = await screenUntil(win, (x) => x.title === 'Board page')
@@ -555,21 +559,27 @@ async function walk(t) {
       { trail: trail(s), seen }
     )
 
+    // A tab's page is no place of its own (PRDCT-6508): the row's icon shows
+    // the tab alone, its page beside its terminal, and that is the place.
     const glyph = win.locator(`[data-sidebar-item-id="${A}"] .sidebar-tab-view[data-view]`)
     await glyph.click()
-    s = await snapshotUntil(win, (x) => x.index === 7 && current(x)?.tabView === A)
-    seen = await screenUntil(win, (x) => x.title === 'Dash')
-    t.check('a tab’s own page is a place', current(s)?.tabView === A && seen.title === 'Dash', {
-      trail: trail(s),
-      seen
-    })
+    s = await snapshotUntil(win, (x) => x.index === 7 && same(current(x)?.tabs, [A]))
+    seen = await screenUntil(win, (x) => x.title === 'Dash' && same(x.tiles, [A]))
+    t.check(
+      'the row’s page icon shows the tab alone with its page beside it, a place of that tab',
+      same(current(s)?.tabs, [A]) &&
+        !('tabView' in (current(s) ?? {})) &&
+        seen.title === 'Dash' &&
+        same(seen.tiles, [A]),
+      { trail: trail(s), seen }
+    )
     const dashIcons = await navIcons(win)
     t.check('nor like the tab’s page’s own pair', drawnApart(dashIcons), dashIcons)
     await win.click(BACK)
     s = await snapshotUntil(win, (x) => x.index === 6)
     seen = await screenUntil(win, (x) => x.title === null && x.tiles.length === 2)
     t.check(
-      'Back returns to the mosaic under the tab’s page',
+      'Back returns to the mosaic the tab was shown from',
       s?.index === 6 && same(sorted(seen.tiles), sorted([A, B])) && seen.title === null,
       { trail: trail(s), seen }
     )
@@ -715,11 +725,10 @@ async function walk(t) {
         p.view === 'extensions' ||
         p.view === 'ongoing' ||
         p.plugin ||
-        p.groupView ||
-        p.tabView
+        p.groupView
       return JSON.stringify(
         covered
-          ? ['page', p.workspaceId, p.view, p.label, p.groupView, p.tabView, p.plugin]
+          ? ['page', p.workspaceId, p.view, p.label, p.groupView, p.plugin]
           : ['tabs', p.workspaceId, p.view, p.tabs.filter((id) => id !== B).sort()]
       )
     }
@@ -727,7 +736,7 @@ async function walk(t) {
     let lastLook = looks(s.places[s.index])
     for (let i = s.index - 1; i >= 0; i--) {
       const p = s.places[i]
-      if (!(p.tabs.some((id) => id !== B) || p.groupView || p.tabView || p.plugin)) continue
+      if (!(p.tabs.some((id) => id !== B) || p.groupView || p.plugin)) continue
       if (looks(p) === lastLook) continue
       expected.push(i)
       lastLook = looks(p)
