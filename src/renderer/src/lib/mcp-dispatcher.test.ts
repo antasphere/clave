@@ -1063,6 +1063,22 @@ describe('resume and reach on the window road (PRDCT-4193)', () => {
     )
     expect(spawnSession).not.toHaveBeenCalled()
   })
+
+  it("keeps the ports a page names on the tab's view (PRDCT-4500)", async () => {
+    const remote = resourceKey('session', 'srv', 'viewed')
+    useSessionStore.setState({ sessions: [agent(remote)] })
+    const answer = await dispatch('setSessionView', {
+      callerSessionId: remote,
+      sessionId: remote,
+      url: 'http://localhost:4000',
+      ports: [4001]
+    })
+    expect(answer.ok).toBe(true)
+    expect(useSessionStore.getState().sessions.find((s) => s.id === remote)?.view).toMatchObject({
+      url: 'http://localhost:4000',
+      ports: [4001]
+    })
+  })
 })
 
 /* Round 1 of the lane's verifier: a stopped terminal asked to resume and

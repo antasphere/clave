@@ -16,6 +16,7 @@
  */
 import type { AccountOverride, Session } from '@clave/contract/sessions'
 import type { HandoverPreview } from '@clave/contract/handover-rules'
+import { pagePorts, portsOf } from './view-tools'
 import {
   type InheritableOpenArgs,
   answeredBy,
@@ -192,6 +193,9 @@ async function setSessionView(ctx: Ctx, _key: string, p: Payload): Promise<unkno
   } else if (!/^https?:\/\//i.test(url)) {
     throw new Error('url must be an http(s) URL or an absolute .html file path')
   }
+  // PRDCT-4500: the other loopback ports the page calls, a localhost page's
+  // alone; refused before anything stops or starts.
+  const ports = pagePorts(url, portsOf(p.ports))
   // A previous serving session is replaced, not leaked.
   await stopServing(ctx, id)
   const record = ctx.shell.record(id)
@@ -221,7 +225,8 @@ async function setSessionView(ctx: Ctx, _key: string, p: Payload): Promise<unkno
       url,
       ...(title !== undefined ? { title } : {}),
       ...(command !== undefined ? { command } : {}),
-      ...(cwd !== undefined ? { cwd } : {})
+      ...(cwd !== undefined ? { cwd } : {}),
+      ...(ports ? { ports } : {})
     },
     servingSessionId
   )
