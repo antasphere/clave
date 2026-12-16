@@ -9,9 +9,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 vi.mock('./ViewNotice', () => ({
-  ViewNotice: (props: { state: string }) => <div data-testid="view-notice" data-state={props.state} />
+  ViewNotice: (props: { state: string }) => (
+    <div data-testid="view-notice" data-state={props.state} />
+  )
 }))
-vi.mock('../../hooks/use-preview-url', () => ({ usePreviewUrl: () => ({ url: null, error: null }) }))
+vi.mock('../../hooks/use-preview-url', () => ({
+  usePreviewUrl: () => ({ url: null, error: null })
+}))
 vi.mock('../../hooks/use-file-changed', () => ({ useFileChanged: () => {} }))
 
 import { WebViewPane } from './WebViewPane'
