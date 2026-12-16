@@ -13,7 +13,9 @@
  *    its script posts to `/api/check` (origin and cookie checked), opens a
  *    WebSocket on `/ws` (origin and cookie checked at the handshake), reads
  *    an event stream on `/events`, and calls a second port, the app's API,
- *    with its cookies (CORS for the app's own origin only);
+ *    with its cookies (CORS for the app's own origin only); a worker and a
+ *    service worker post to `/api/check` too, and every page says
+ *    `Referrer-Policy: no-referrer`, so neither sends a referrer;
  *  - `/about` is linked by an absolute address of the app's own origin;
  *  - `/stranger` frames two pages that are not the app's (an opaque `data:`
  *    page and a sandboxed one), each trying to reach `/api/secret`: the app
