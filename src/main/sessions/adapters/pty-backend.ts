@@ -54,6 +54,7 @@ import {
   type PiThinkingLevel
 } from '../../../shared/agent-launch'
 import { antigravityWindowsArgs } from '../../../shared/agent-launch'
+import { sanitizePagePorts } from '../page-ports'
 
 const isWindows = process.platform === 'win32'
 
@@ -671,8 +672,10 @@ export interface SessionRecord {
    *  dashboard icon, restored at adoption. The hidden serving session's id is
    *  deliberately absent — it never survives a restart; the view's start
    *  action respawns the command. Mirrors displayName: renderer state dies
-   *  with the window, the record is what survives. */
-  view?: { url: string; title?: string; command?: string; cwd?: string }
+   *  with the window, the record is what survives. `ports` (PRDCT-4500) are
+   *  the other loopback ports the page calls, kept so a window attached to
+   *  this server may still have them carried after a restart. */
+  view?: { url: string; title?: string; command?: string; cwd?: string; ports?: number[] }
   /** What this session IS — absent means an ordinary tab, which is every
    *  session the user opened and every record written before this field
    *  existed. A session spawned as the hidden half of something else (a
@@ -816,7 +819,9 @@ function readSessionRecord(key: string): SessionRecord | null {
   const raw = readJson(lazyTerminalPorts.storage, recordDocument(key))
   return raw && typeof raw === 'object'
     ? withValidReport(
-        withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+        withValidProjects(
+          withValidWork(withValidView(migrateSessionAdapterRecord(raw as SessionRecord)))
+        )
       )
     : null
 }
@@ -846,6 +851,18 @@ function withValidWork(meta: SessionRecord): SessionRecord {
   const work = sanitizeWork(meta.work)
   if (work) meta.work = work
   else delete meta.work
+  return meta
+}
+
+/** The same rule for a page's extra ports (PRDCT-4500, `sanitizePagePorts`):
+ *  a malformed list is dropped alone, the page and the record load whole. */
+function withValidView(meta: SessionRecord): SessionRecord {
+  const view = meta.view as (SessionRecord['view'] & { ports?: unknown }) | undefined
+  if (!view || typeof view !== 'object' || !('ports' in view)) return meta
+  const ports = sanitizePagePorts(view.ports)
+  const page = { ...view }
+  delete page.ports
+  meta.view = ports ? { ...page, ports } : page
   return meta
 }
 
@@ -2032,13 +2049,60 @@ export class PtyBackend {
    *  record. Mirrors setSessionDisplayName — see SessionRecord.view. */
   setSessionViewRecord(
     id: string,
-    view: { url: string; title?: string; command?: string; cwd?: string } | null
+    view: {
+      url: string
+      title?: string
+      command?: string
+      cwd?: string
+      ports?: readonly number[]
+    } | null
   ): void {
     const key = this.recordKeyForSession(id)
     if (!key) return
     const meta = readSessionRecord(key)
     if (!meta) return
-    writeSessionRecord({ ...meta, view: view ?? undefined })
+    if (!view) {
+      writeSessionRecord({ ...meta, view: undefined })
+      return
+    }
+    // PRDCT-4500: the page's extra ports, kept only as the contract allows them.
+    const { ports: given, ...page } = view
+    const ports = sanitizePagePorts(given)
+    writeSessionRecord({ ...meta, view: ports ? { ...page, ports } : page })
+  }
+
+  /**
+   * The page of every record this machine keeps, running tab or stopped
+   * (PRDCT-4500): what a window attached to this server may have carried
+   * from the server's own loopback. Read and nothing more, as
+   * `recordedSessionIds` reads: no pruning, no tmux, no folder created. A
+   * record of no known shape, or a page that does not read as one, is skipped.
+   */
+  recordedPages(): { url: string; ports?: number[] }[] {
+    const storage = lazyTerminalPorts.storage
+    const pages: { url: string; ports?: number[] }[] = []
+    let files: string[]
+    try {
+      files = storage.list(SESSION_RECORDS_FOLDER)
+    } catch {
+      return pages
+    }
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue
+      let raw: unknown
+      try {
+        raw = readJson(storage, `${SESSION_RECORDS_FOLDER}/${file}`)
+      } catch {
+        continue
+      }
+      const view = raw && typeof raw === 'object' ? (raw as { view?: unknown }).view : undefined
+      if (!view || typeof view !== 'object') continue
+      const url = (view as { url?: unknown }).url
+      if (typeof url !== 'string' || url === '') continue
+      const ports = sanitizePagePorts((view as { ports?: unknown }).ports)
+      pages.push(ports ? { url, ports } : { url })
+    }
+    return pages
   }
 
   /** Every record's work assignment, by session id, read without touching
@@ -2370,7 +2434,9 @@ export class PtyBackend {
       const meta: SessionRecord | null =
         raw && typeof raw === 'object'
           ? withValidReport(
-              withValidProjects(withValidWork(migrateSessionAdapterRecord(raw as SessionRecord)))
+              withValidProjects(
+                withValidWork(withValidView(migrateSessionAdapterRecord(raw as SessionRecord)))
+              )
             )
           : null
       if (meta && meta.antigravityMode === undefined) {

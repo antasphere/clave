@@ -49,6 +49,8 @@ let running: EmbeddedServer | null = null
 let artefactService: { stop(): Promise<void> } | null = null
 /** PRDCT-6246: the pages it builds and serves, stopped with it. */
 let pageService: { stop(): void } | null = null
+/** PRDCT-4500: the holds on a page's loopback port, closed with it. */
+let loopbackHolds: { closeAll(): void } | null = null
 let starting: Promise<ClaveServerEndpoint> | null = null
 /** A stop under way (issue #407): a start asked meanwhile waits for it, so
  *  the relay client of the server going away is stopped before the next
@@ -109,7 +111,8 @@ async function start(options: StartOptions): Promise<ClaveServerEndpoint> {
   const manager = options.manager ?? sessionManager
   const { ports } = options
   if (options.dataDir) configureOwnServerName(options.dataDir)
-  const { startEmbedded, ServerInfoPort, fileWriteLedgerStorage } = await import('@clave/server')
+  const serverModule = await import('@clave/server')
+  const { startEmbedded, ServerInfoPort, fileWriteLedgerStorage } = serverModule
   // PRDCT-4327: the digests a client of this server asks for, read on this
   // process's own record of the session and filed in its own data folder.
   // PRDCT-4411: its speech, with this process's ElevenLabs key and voice.
@@ -147,6 +150,20 @@ async function start(options: StartOptions): Promise<ClaveServerEndpoint> {
     artefacts && ports.workspaceFiles
       ? (await import('../pages/service')).servePages(ports.workspaceFiles.pages, artefacts.service)
       : undefined
+  // PRDCT-4500: a window attached to this server holds the port of a page it
+  // shows, on the SAME registry the forward route reads; only a port this
+  // process's own records name: every tab's page, running or stopped, and
+  // every group's view and terminal address of the layouts it keeps.
+  const loopback = artefacts
+    ? new serverModule.LoopbackHolds({
+        forwards: artefacts.forwards,
+        allowed: () =>
+          serverModule.allowedLoopbackPorts({
+            pages: ptyManager.recordedPages(),
+            groups: ports.sidebar ? ports.sidebar.list().flatMap((layout) => layout.groups) : []
+          })
+      })
+    : undefined
   const server = await startEmbedded({
     ports: {
       digests: hostDigests(sessionLaunchOf(ptyManager)),
@@ -174,6 +191,7 @@ async function start(options: StartOptions): Promise<ClaveServerEndpoint> {
         conversationOf: (sessionId) => ptyManager.conversationIdOf(sessionId)
       }),
       ...(artefacts && { artefacts: artefacts.service, forwards: artefacts.forwards }),
+      ...(loopback && { loopback }),
       ...(pages && { pages }),
       ...(options.appVersion !== undefined && {
         serverInfo: ServerInfoPort.appRun(
@@ -197,6 +215,7 @@ async function start(options: StartOptions): Promise<ClaveServerEndpoint> {
     pages.start()
     pageService = pages
   }
+  if (loopback) loopbackHolds = loopback
   const endpoint: ClaveServerEndpoint = { url: server.url, token: server.token, mode: 'in-process' }
   setClaveServerEndpoint(endpoint)
   setServerEventPublisher((event) => server.publish(event))
@@ -340,6 +359,8 @@ async function stop(): Promise<void> {
   stopWrites = null
   pageService?.stop()
   pageService = null
+  loopbackHolds?.closeAll()
+  loopbackHolds = null
   const artefacts = artefactService
   artefactService = null
   await artefacts?.stop()
