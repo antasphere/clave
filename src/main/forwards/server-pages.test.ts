@@ -710,6 +710,24 @@ describe('the proxy of a server pages: probe', () => {
     holdAnswer = grant
   })
 
+  it('reads a hold that failed any other way as a server not answering, never one to update', async () => {
+    holdAnswer = async () => {
+      throw new Error('boom')
+    }
+    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe('down')
+    const page = await ask(`http://${PAGE}/`, { headers: { 'sec-fetch-mode': 'navigate' } })
+    expect(page.status).toBe(503)
+    expect(page.body).toContain('Clave cannot reach right now')
+    expect(page.body).not.toContain('Update Clave')
+    const plain = await ask(`http://${PAGE}/api`, { headers: { accept: 'application/json' } })
+    expect(plain.status).toBe(502)
+    expect(plain.body).not.toContain('cannot show its own localhost')
+    const socket = await socketThrough('/socket', ownOrigin)
+    expect(socket).toEqual({ status: 502 })
+    expect(fake.seen).toHaveLength(0)
+    holdAnswer = grant
+  })
+
   it('is down for an address that is not http on a loopback host', async () => {
     expect(await proxies.probe(SERVER, 'https://localhost:3000/', 2_000)).toBe('down')
     expect(await proxies.probe(SERVER, 'http://example.com/', 2_000)).toBe('down')
