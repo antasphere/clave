@@ -37,6 +37,7 @@ import {
 } from './harness.mjs'
 import { mkdirSync, writeFileSync, symlinkSync, existsSync } from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 
 const DIR = userDataDir('view-navigation')
 const ROOT = fixturePath('view-navigation-root')
@@ -654,6 +655,67 @@ export async function run(t) {
       dashTitle = await runInGuest(win, 'document.title', false)
     }
     t.equal('a change on disk reloads the file view by itself', dashTitle, 'Dash page v2')
+
+    // ---- A page on another host whose FIRST answer is a redirect (PRDCT-6510).
+    // The pane read its home off a history a first load does not have, so the
+    // hop was judged a link to another site: the address went to the system
+    // browser and the pane stayed on « Loading the page… » for ever. Played on
+    // an address of this machine that is not loopback, where a local page's
+    // grant does not hide it; a machine with none says so and skips.
+    const lan = Object.values(os.networkInterfaces())
+      .flat()
+      .find((a) => a && a.family === 'IPv4' && !a.internal)?.address
+    if (!lan) t.check('a first-load redirect: no address beside loopback here, not played', true)
+    else {
+      const far = http.createServer((req, res) => {
+        if (req.url.startsWith('/in/')) {
+          res.writeHead(302, { Location: '/pass?to=%2Fhome' })
+          return res.end()
+        }
+        if (req.url.startsWith('/pass')) {
+          res.writeHead(302, { Location: '/home' })
+          return res.end()
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        res.end('<html><head><title>Landed page</title></head><body>landed</body></html>')
+      })
+      await new Promise((resolve) => far.listen(0, lan, resolve))
+      try {
+        const FAR = `http://${lan}:${far.address().port}`
+        const openedFar = await callMcp(app, 'openSession', {
+          mode: 'terminal',
+          cwd: ROOT,
+          name: 'far'
+        })
+        await sleep(1500)
+        const beforeFar = (await external()).length
+        await callMcp(app, 'setSessionView', {
+          sessionId: openedFar?.sessionId,
+          url: `${FAR}/in/token`,
+          title: 'Far'
+        })
+        await sleep(800)
+        await win.click(
+          `[data-sidebar-item-id="${openedFar?.sessionId}"] .sidebar-tab-view[data-view]`
+        )
+        h = await untilAt(win, '/home', 'Landed page', 10000)
+        t.equal(
+          'a redirect on a page’s first load is followed in the pane',
+          (await guest(win))?.url,
+          `${FAR}/home`
+        )
+        t.equal('and the bar says where it landed', h.url, `${FAR}/home`)
+        t.equal('and nothing goes to the system browser', (await external()).length - beforeFar, 0)
+        const veil = await win.evaluate(() =>
+          [...document.querySelectorAll('[data-testid="web-page-panel"]')]
+            .filter((el) => !el.closest('[aria-hidden="true"]'))
+            .some((el) => /Loading the page/.test(el.textContent ?? ''))
+        )
+        t.equal('and the loading notice has left the pane', veil, false)
+      } finally {
+        far.close()
+      }
+    }
 
     // ---- An .html FILE TAB is the same guest: it follows the file, and reloads.
     const TAB = `${ROOT}/tab.html`
