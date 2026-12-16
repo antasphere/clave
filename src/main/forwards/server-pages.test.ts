@@ -362,6 +362,25 @@ describe('the proxy of a server pages: the relay', () => {
     expect(JSON.stringify(answer.headers)).not.toContain(TOKEN)
   })
 
+  it('drops the page names a page forges when it has no cookie, authorization or origin of its own', async () => {
+    // The page's own values would overwrite a forged one; with none of its
+    // own, only the drop on the way up keeps the forgery from riding through.
+    const answer = await ask(`http://${PAGE}/api/me`, {
+      headers: {
+        [FORWARD_COOKIE_HEADER]: 'session=forged-cookie',
+        [FORWARD_ORIGIN_HEADER]: 'http://forged-origin.example',
+        [FORWARD_AUTHORIZATION_HEADER]: 'Bearer forged-authorization'
+      }
+    })
+    expect(answer.status).toBe(200)
+    const got = fake.seen.at(-1)!
+    expect(got.headers[FORWARD_COOKIE_HEADER]).toBeUndefined()
+    expect(got.headers[FORWARD_ORIGIN_HEADER]).toBeUndefined()
+    expect(got.headers[FORWARD_AUTHORIZATION_HEADER]).toBeUndefined()
+    expect(JSON.stringify(got.headers)).not.toMatch(/forged/)
+    expect(got.headers.authorization).toBe(`Bearer ${TOKEN}`)
+  })
+
   it('keeps the path exactly as received: a .. is never resolved here', async () => {
     await ask(`http://${PAGE}/a/../b`)
     expect(fake.seen.at(-1)!.url).toMatch(/^\/forward\/[0-9a-f]{32}\/a\/\.\.\/b$/)
