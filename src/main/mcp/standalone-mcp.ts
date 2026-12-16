@@ -132,6 +132,22 @@ import {
 import type { ServerConversations } from '../session-history/server-conversations'
 import type { HistoryConversation } from '@clave/contract/history'
 import {
+  ADD_GROUP_TERMINAL_DESCRIPTION_SERVER,
+  ADD_GROUP_TERMINAL_TOOL,
+  GROUP_TERMINAL_SHAPE_SERVER,
+  GROUP_VIEW_SHAPE_SERVER,
+  PORTS_WITHOUT_GROUP_VIEW_REFUSAL,
+  SESSION_VIEW_SHAPE_SERVER,
+  SET_GROUP_VIEW_DESCRIPTION_SERVER,
+  SET_GROUP_VIEW_TOOL,
+  SET_SESSION_VIEW_DESCRIPTION_SERVER,
+  SET_SESSION_VIEW_TOOL,
+  pagePorts,
+  serverPageAddress
+} from './view-tools'
+import { loopbackPortOf } from '@clave/contract/forward'
+import type { SidebarGroup } from '@clave/contract/sidebar'
+import {
   OPEN_ARTEFACT_DESCRIPTION_SERVER,
   OPEN_ARTEFACT_TOOL,
   openArtefactSchema,
@@ -276,6 +292,9 @@ export const SWITCH_ACCOUNT_DESCRIPTION =
 export const OPEN_SESSION_DESCRIPTION = `Open a new tab on this server: an agent of one of its harnesses (${HARNESSES.map((h) => h.name).join(', ')}) or a plain terminal, in an absolute directory. ${CHAT_HARNESSES} open in Clave's CHAT VIEW (the conversation interface with message bubbles and a composer) or in the terminal: omit chat to open the way this server's launcher does (its interaction mode), chat: true forces a chat view, chat: false the terminal. Optionally a model, a connection (account), a launch profile, a name, a first prompt and a group; clave_launch_options lists what this machine can launch. With resume, the new tab continues a PAST conversation by its id. Returns the new sessionId; the tab is linked to its caller, so clave_list reports its parentId and clave_send_to_session and clave_read_session reach it.`
 export const SWITCH_PROPOSE_REFUSAL =
   'This server\'s switch mode is "propose", and a server has no window to propose to: move the tab from the Mac window, or set accountSwitchMode to "automatic" in the server\'s preferences.json, read when the server starts (a setting for it from the Mac\'s server pages is PRDCT-3318).'
+/** How the tools of this server name a group (PRDCT-4513, `groupRef`). */
+const GROUP_REF_DESCRIPTION =
+  'A group id from clave_create_group, an exact group name, or "mine" for the group your tab sits in'
 const text = (value: unknown): { content: { type: 'text'; text: string }[] } => ({
   content: [{ type: 'text', text: JSON.stringify(value) }]
 })
@@ -329,14 +348,29 @@ function buildServer(
     if (!sidebar) throw new Error('This server keeps no groups.')
     return sidebar
   }
-  const knownGroup = (groupId: string): string => {
-    if (
-      !groups()
-        .get(SERVER_LAYOUT_KEY)
-        .groups.some((g) => g.id === groupId)
-    )
-      throw new Error(`Unknown group "${groupId}".`)
-    return groupId
+  /**
+   * A group named by a tool of this server (PRDCT-4513): its id, its exact
+   * name, or "mine", the group the calling tab sits in. The one resolver of
+   * every tool here that takes a group: a wave on a server opens its
+   * successors in its own group by "mine".
+   */
+  const groupRef = (ref: string): SidebarGroup => {
+    const all = groups().get(SERVER_LAYOUT_KEY).groups
+    if (ref === 'mine') {
+      const holding = all.find((g) => g.sessionIds.includes(sessionId))
+      if (!holding)
+        throw new Error('groupId "mine" is the group your tab sits in, and it sits in none.')
+      return holding
+    }
+    const byId = all.find((g) => g.id === ref)
+    if (byId) return byId
+    const named = all.filter((g) => g.name === ref)
+    if (named.length === 1) return named[0]!
+    if (named.length > 1)
+      throw new Error(
+        `Group name "${ref}" names ${named.length} groups of this server: pass an id (${named.map((g) => g.id).join(', ')}).`
+      )
+    throw new Error(`Unknown group "${ref}".`)
   }
   const holds = (groupId: string, id: string): boolean =>
     groups()
@@ -471,7 +505,7 @@ function buildServer(
     { name: 'clave-server', version: '1' },
     {
       instructions:
-        'Your Clave tools run on this server without a desktop. Ask the person every question, value, choice, file or link to open with clave_request_input, never with your own question tool (a form in their chat that lives across your turns; fill it from what they say with clave_input_set; clave_input_result reads it), for approval with clave_request_approval, for a secret with clave_request_secret. Calls return a requestId. Poll clave_request_result or clave_secret_result while pending; clients can answer later. Secret values and action output are never returned. Delegate work to a new tab with clave_open_session, then message it with clave_send_to_session (target "parent" to report back to the tab that opened yours; "mine" logs a checkpoint, typed nowhere), read it with clave_read_session, resume a stopped one with clave_resume_session and close it with clave_close_session; clave_create_group, clave_move_session and clave_rename organize the tabs, clave_attach_session nests one under another; to hand your role to a successor, clave_open_session with handover. Sessions and paths are server-local. An HTML page, document or deck you made -> clave_open_artefact with its folder (index.html inside): open it ONCE, then edit its files; it reloads itself and keeps a version per turn. Before opening a tab, or to know which harness, model or connection has room -> clave_launch_options. ' +
+        'Your Clave tools run on this server without a desktop. Ask the person every question, value, choice, file or link to open with clave_request_input, never with your own question tool (a form in their chat that lives across your turns; fill it from what they say with clave_input_set; clave_input_result reads it), for approval with clave_request_approval, for a secret with clave_request_secret. Calls return a requestId. Poll clave_request_result or clave_secret_result while pending; clients can answer later. Secret values and action output are never returned. Delegate work to a new tab with clave_open_session, then message it with clave_send_to_session (target "parent" to report back to the tab that opened yours; "mine" logs a checkpoint, typed nowhere), read it with clave_read_session, resume a stopped one with clave_resume_session and close it with clave_close_session; clave_create_group, clave_move_session and clave_rename organize the tabs, clave_attach_session nests one under another; to hand your role to a successor, clave_open_session with handover. Sessions and paths are server-local. A web app or a page that is served (a dev server, a dashboard) -> clave_set_session_view with its http address, this server\'s own localhost included (clave_set_group_view for a group\'s); an HTML file you wrote -> clave_open_artefact. An HTML page, document or deck you made -> clave_open_artefact with its folder (index.html inside): open it ONCE, then edit its files; it reloads itself and keeps a version per turn. Before opening a tab, or to know which harness, model or connection has room -> clave_launch_options. ' +
         ROUTINE_TOOLS_INSTRUCTION.slice(2)
     }
   )
@@ -972,7 +1006,12 @@ function buildServer(
           .enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
           .optional()
           .describe(`${PI_NAME}'s thinking level. ${PI_NAME} only.`),
-        groupId: z.string().min(1).max(256).optional().describe('Group id from clave_create_group'),
+        groupId: z
+          .string()
+          .min(1)
+          .max(256)
+          .optional()
+          .describe(GROUP_REF_DESCRIPTION),
         handover: z.string().min(1).max(256).optional().describe(HANDOVER_ARG_DESCRIPTION),
         // Named so a desktop-shaped call fails clearly instead of being stripped.
         window: z.unknown().optional(),
@@ -1113,7 +1152,7 @@ function buildServer(
       if (!isAbsolute(args.cwd)) throw new Error('cwd must be an absolute path.')
       const directory = await stat(args.cwd).catch(() => undefined)
       if (!directory?.isDirectory()) throw new Error(`no such directory: ${args.cwd}`)
-      const groupId = args.groupId === undefined ? null : knownGroup(args.groupId)
+      const groupId = args.groupId === undefined ? null : groupRef(args.groupId).id
       const terminal = mode === 'terminal'
       // The new tab lands beside its caller (PRDCT-4150): the caller's
       // workspace, read from its record (the live session on the wire
@@ -1360,12 +1399,12 @@ function buildServer(
         "Move a session, with the tabs nested under it, into a group of this server's sidebar.",
       inputSchema: {
         sessionId: z.string().describe('Id of the session to move, or "mine" for the calling tab'),
-        groupId: z.string().describe('Group id from clave_create_group')
+        groupId: z.string().describe(GROUP_REF_DESCRIPTION)
       }
     },
     async (args) => {
       const id = known(args.sessionId)
-      const groupId = knownGroup(args.groupId)
+      const groupId = groupRef(args.groupId).id
       // With the tabs nested under it, as the sidebar's own move takes them
       // (PRDCT-4997): left behind, they would come out of the group as rows of
       // their own each time it folds (PRDCT-5484).
@@ -1641,6 +1680,201 @@ function buildServer(
         }
       }
     )
+  // ── PRDCT-4513: the page tools on this server's own tools. The meaning of
+  // the desktop's served tools (`setSessionView`, `setGroupView`,
+  // `addGroupTerminal`), over this host and this sidebar. A page on this
+  // server's own localhost is carried to the window by the forward road
+  // (PRDCT-4500); its extra ports are what the page names. ──
+  /** The hidden sessions serving a tab's page: the live ones whose record
+   *  links them to it (`session-view`), as the desktop's shell finds them. */
+  const servingSessionsOf = (ownerId: string): string[] => {
+    try {
+      const live = sessions.list().map((s) => s.id)
+      return sessions
+        .listAdoptableRecords(live)
+        .filter(
+          (r) =>
+            r.link?.kind === 'session-view' && r.link.ownerId === ownerId && !!sessions.get(r.id)
+        )
+        .map((r) => r.id)
+    } catch {
+      // A host with no records links nothing.
+      return []
+    }
+  }
+  const stopServing = async (ownerId: string): Promise<void> => {
+    for (const serving of servingSessionsOf(ownerId))
+      await sessions.stop(serving).catch(() => undefined)
+  }
+  /** A terminal with no pane, started and given its first size as the hidden
+   *  spawns of this file are; the size is best effort, said in `warnings`. */
+  const startHidden = async (
+    cwd: string,
+    spawn: SpawnOptions,
+    warnings: string[]
+  ): Promise<string> => {
+    const info = await sessions.start({ cwd, options: spawn })
+    await afterSpawn(warnings, 'size', () => sessions.resize(info.id, HIDDEN_COLS, HIDDEN_ROWS))
+    return info.id
+  }
+  server.registerTool(
+    SET_SESSION_VIEW_TOOL,
+    { description: SET_SESSION_VIEW_DESCRIPTION_SERVER, inputSchema: SESSION_VIEW_SHAPE_SERVER },
+    async (args) => {
+      const id = known(args.sessionId)
+      if (args.url === null) {
+        // Detach: the hidden serving session goes with the page, nothing else owns it.
+        await stopServing(id)
+        sessions.setPage(id, null)
+        options.publish?.({ _tag: 'session.page_changed', id, page: null, servingSessionId: null })
+        return text({ sessionId: id, view: null })
+      }
+      // Everything that can refuse refuses before anything stops or starts.
+      const url = serverPageAddress(args.url)
+      const ports = pagePorts(url, args.ports)
+      // A previous serving session is replaced, not leaked.
+      await stopServing(id)
+      const warnings: string[] = []
+      let servingSessionId: string | null = null
+      if (args.command) {
+        const record = recordOf(id)
+        servingSessionId = await startHidden(
+          args.cwd ?? record?.cwd ?? sessions.get(id)?.cwd ?? '',
+          {
+            claudeMode: false,
+            initialCommand: args.command,
+            autoExecute: true,
+            ...(record?.workspaceId ? { workspaceId: record.workspaceId } : {}),
+            link: { kind: 'session-view', ownerId: id }
+          },
+          warnings
+        )
+      }
+      const page = {
+        url,
+        ...(args.title !== undefined ? { title: args.title } : {}),
+        ...(args.command !== undefined ? { command: args.command } : {}),
+        ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
+        ...(ports ? { ports } : {})
+      }
+      sessions.setPage(id, page)
+      // Told as the server's `SetSessionPage` tells it: these tools call the host past the bus.
+      options.publish?.({ _tag: 'session.page_changed', id, page, servingSessionId })
+      return text(
+        withWarnings(
+          {
+            sessionId: id,
+            view: { url, title: args.title },
+            shown:
+              loopbackPortOf(url) !== undefined
+                ? "In the person's window, through this server: they click the page icon on the tab's row."
+                : "In the person's window, from their own machine: they click the page icon on the tab's row."
+          },
+          warnings
+        )
+      )
+    }
+  )
+  if (sidebar) {
+    server.registerTool(
+      SET_GROUP_VIEW_TOOL,
+      { description: SET_GROUP_VIEW_DESCRIPTION_SERVER, inputSchema: GROUP_VIEW_SHAPE_SERVER },
+      async (args) => {
+        const group = groupRef(args.groupId)
+        if (args.url === null) {
+          if (!sidebar.setGroupView(SERVER_LAYOUT_KEY, group.id, null).ok)
+            throw new Error(`Unknown group "${args.groupId}".`)
+          return text({ groupId: group.id, view: null })
+        }
+        const url = serverPageAddress(args.url)
+        const terminalId = args.terminalId
+        if (terminalId && !group.terminals.some((t) => t.id === terminalId))
+          throw new Error(`Group has no terminal "${terminalId}"`)
+        const ports = pagePorts(url, args.ports)
+        const view = {
+          url,
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          terminalId: terminalId ?? null,
+          ...(ports ? { ports } : {})
+        }
+        // The layouts tell the windows themselves (`sidebar.layout_changed`).
+        if (!sidebar.setGroupView(SERVER_LAYOUT_KEY, group.id, view).ok)
+          throw new Error(`Unknown group "${args.groupId}".`)
+        // The serving terminal is marked only when it serves this very page:
+        // one whose serverUrl points elsewhere would rebind the page later.
+        const linked = terminalId ? group.terminals.find((t) => t.id === terminalId) : undefined
+        if (linked && linked.serverUrl === url && !linked.groupView)
+          sidebar.updateTerminal(SERVER_LAYOUT_KEY, group.id, linked.id, { groupView: true })
+        return text({ groupId: group.id, view: { ...view, title: args.title } })
+      }
+    )
+    server.registerTool(
+      ADD_GROUP_TERMINAL_TOOL,
+      {
+        description: ADD_GROUP_TERMINAL_DESCRIPTION_SERVER,
+        inputSchema: GROUP_TERMINAL_SHAPE_SERVER
+      },
+      async (args) => {
+        const group = groupRef(args.groupId)
+        const serverUrl =
+          args.serverUrl === undefined ? undefined : serverPageAddress(args.serverUrl)
+        if (args.groupView && !serverUrl)
+          throw new Error('groupView requires a serverUrl: the group view shows that URL')
+        if (args.ports !== undefined && args.ports.length > 0 && !args.groupView)
+          throw new Error(PORTS_WITHOUT_GROUP_VIEW_REFUSAL)
+        const ports = args.groupView && serverUrl ? pagePorts(serverUrl, args.ports) : undefined
+        const groupCwd =
+          group.cwd ??
+          group.sessionIds
+            .map((id) => recordOf(id)?.cwd ?? sessions.get(id)?.cwd)
+            .find((cwd) => cwd !== undefined) ??
+          null
+        const cwd = args.cwd ?? groupCwd
+        if (!cwd) throw new Error('Group has no working directory: pass an explicit cwd')
+        if (!isAbsolute(cwd)) throw new Error('cwd must be an absolute path.')
+        // Minted as the desktop's served tool mints it.
+        const terminalId = `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        const added = sidebar.addTerminal(SERVER_LAYOUT_KEY, group.id, {
+          id: terminalId,
+          command: args.command,
+          commandMode: args.commandMode,
+          color: args.color,
+          icon: args.icon,
+          cwd: args.cwd && args.cwd !== groupCwd ? args.cwd : null,
+          ...(serverUrl !== undefined ? { serverUrl } : {}),
+          ...(args.groupView === true ? { groupView: true } : {}),
+          sessionId: null
+        })
+        if (!added.ok) throw new Error(`Unknown group "${args.groupId}".`)
+        if (args.groupView && serverUrl)
+          sidebar.setGroupView(SERVER_LAYOUT_KEY, group.id, {
+            url: serverUrl,
+            ...(args.command ? { title: args.command } : {}),
+            terminalId,
+            ...(ports ? { ports } : {})
+          })
+        if (args.launch === false) return text({ terminalId, groupId: group.id, sessionId: null })
+        const warnings: string[] = []
+        const sessionIdOfTerminal = await startHidden(
+          cwd,
+          {
+            claudeMode: false,
+            ...(args.command ? { initialCommand: args.command } : {}),
+            autoExecute: !!args.command && args.commandMode === 'auto',
+            ...(group.workspaceId !== undefined ? { workspaceId: group.workspaceId } : {}),
+            link: { kind: 'group-terminal', groupId: group.id, terminalId }
+          },
+          warnings
+        )
+        sidebar.updateTerminal(SERVER_LAYOUT_KEY, group.id, terminalId, {
+          sessionId: sessionIdOfTerminal
+        })
+        return text(
+          withWarnings({ terminalId, groupId: group.id, sessionId: sessionIdOfTerminal }, warnings)
+        )
+      }
+    )
+  }
   // ── PRDCT-4243: the routine tools, over this server alone ──
   if (options.routines && options.routineTools) {
     const { routines, routineTools } = options
