@@ -18,8 +18,19 @@
  * streams, so an event stream is relayed chunk by chunk and a large upload
  * is never collected in memory. `node:http` (and `ws` for an upgrade) runs
  * under Node and under Bun alike; `fetch` would buffer neither way.
+ *
+ * A PAGE lease (PRDCT-4500, `registry.ts`) is a web page a tab or a group of
+ * this server shows, a dev server the person signs in to. It must see the
+ * request its own browser would send, so nothing of it is rewritten: its
+ * `Host`, `Origin`, cookie and authorization ride from the Mac's hop under
+ * the carrier's names (`@clave/contract/forward`) and are put back under
+ * their own here, the server's bearer still stopping at this hop. Its
+ * `Set-Cookie` lines go back as one encoded header the Mac's hop unpacks.
+ * Such an app may listen on the IPv4 loopback alone or on the IPv6 one
+ * alone, so the address is found by trying both, once, and remembered.
  */
 import http from 'node:http'
+import net from 'node:net'
 import { Effect, Either, Runtime, Stream } from 'effect'
 import * as Socket from '@effect/platform/Socket'
 import * as HttpServerRequest from '@effect/platform/HttpServerRequest'
@@ -27,18 +38,24 @@ import * as HttpServerResponse from '@effect/platform/HttpServerResponse'
 import * as NodeStream from '@effect/platform-node/NodeStream'
 import { WebSocket, type RawData } from 'ws'
 import {
+  FORWARD_AUTHORIZATION_HEADER,
+  FORWARD_COOKIE_HEADER,
   FORWARD_HOLD_LIMIT,
+  FORWARD_HOST_HEADER,
   FORWARD_ORIGIN_HEADER,
   FORWARD_PATH,
   FORWARD_REFUSED,
   FORWARD_REFUSED_HEADER,
   FORWARD_SELF_ORIGIN,
+  FORWARD_SET_COOKIE_HEADER,
   HOP_BY_HOP_HEADERS,
   connectionListed,
+  encodeSetCookies,
+  isLoopbackHost,
   relayCloseCode
 } from '@clave/contract/forward'
 import { type Wrap, pathOf } from '../auth'
-import type { ForwardRegistry } from './registry'
+import type { ForwardRegistry, ForwardTarget, LoopbackAddress } from './registry'
 
 /** How long the page has to answer with its headers. */
 export const FORWARD_HEADERS_TIMEOUT_MS = 30_000
@@ -111,6 +128,151 @@ const downstreamHeaders = (incoming: http.IncomingHttpHeaders): Record<string, s
   return out
 }
 
+// ── PRDCT-4500: page mode ──
+
+/** The names a page-mode request never carries under the name it arrived
+ *  with: the hop's own, and the four the Mac's hop moved aside. */
+const PAGE_DROPPED_UP = new Set([
+  'authorization',
+  'cookie',
+  'host',
+  'origin',
+  FORWARD_ORIGIN_HEADER,
+  FORWARD_HOST_HEADER,
+  FORWARD_COOKIE_HEADER,
+  FORWARD_AUTHORIZATION_HEADER
+])
+
+const single = (value: string | readonly string[] | undefined): string | undefined =>
+  value === undefined ? undefined : Array.isArray(value) ? value.join(', ') : (value as string)
+
+/** What the page's `Host` says, when it is a loopback authority on the
+ *  lease's own port: the value to send, and the address it names when it is
+ *  a literal one. Anything else (another host, another port, a user part, a
+ *  path) is not the page's and falls back to `localhost:<port>`: a forged
+ *  header never steers this hop to a name of its choosing. */
+const pageAuthority = (
+  reported: string | undefined,
+  port: number
+): { readonly host: string; readonly literal: string | undefined } => {
+  const fallback = { host: `localhost:${port}`, literal: undefined }
+  if (reported === undefined || reported === '' || /[\s/\\?#@]/.test(reported)) return fallback
+  let url: URL
+  try {
+    url = new URL(`http://${reported}`)
+  } catch {
+    return fallback
+  }
+  if (url.username !== '' || url.password !== '' || !isLoopbackHost(url.hostname)) return fallback
+  const named = url.port === '' ? 80 : Number(url.port)
+  if (named !== port) return fallback
+  const bare = url.hostname.replace(/^\[|\]$/g, '')
+  const literal = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare) || bare === '::1' ? bare : undefined
+  return { host: reported, literal }
+}
+
+/** The headers of a page-mode request as the app should receive them, and
+ *  the literal loopback address its `Host` names, if any. */
+export const pageUpstreamHeaders = (
+  incoming: HeaderBag,
+  port: number,
+  options: { readonly socket?: boolean } = {}
+): { readonly headers: Record<string, string>; readonly literal: string | undefined } => {
+  const listed = connectionListed(incoming['connection'] as string | string[] | undefined)
+  const out: Record<string, string> = {}
+  for (const [name, value] of Object.entries(incoming)) {
+    const lower = name.toLowerCase()
+    if (value === undefined) continue
+    if (HOP_BY_HOP_HEADERS.has(lower) || listed.has(lower) || PAGE_DROPPED_UP.has(lower)) continue
+    // A socket's handshake is the `ws` client's own to write.
+    if (options.socket === true && lower.startsWith('sec-websocket-')) continue
+    out[lower] = Array.isArray(value) ? value.join(', ') : (value as string)
+  }
+  const authority = pageAuthority(single(incoming[FORWARD_HOST_HEADER]), port)
+  out['host'] = authority.host
+  // In page mode `self` is not special: the Mac's hop sends the literal
+  // origin, and a `self` that still arrives means the page's own.
+  const origin = single(incoming[FORWARD_ORIGIN_HEADER])
+  if (origin !== undefined)
+    out['origin'] = origin === FORWARD_SELF_ORIGIN ? `http://${authority.host}` : origin
+  const cookie = single(incoming[FORWARD_COOKIE_HEADER])
+  if (cookie !== undefined) out['cookie'] = cookie
+  const authorization = single(incoming[FORWARD_AUTHORIZATION_HEADER])
+  if (authorization !== undefined) out['authorization'] = authorization
+  return { headers: out, literal: authority.literal }
+}
+
+/** The headers of the app's answer in page mode: as a preview's, with its
+ *  `Set-Cookie` lines as ONE encoded header (a header bag that joins
+ *  repeated names would merge them into one bad line), which only this hop
+ *  writes. */
+export const pageDownstreamHeaders = (
+  incoming: http.IncomingHttpHeaders
+): Record<string, string> => {
+  const out = downstreamHeaders(incoming)
+  delete out[FORWARD_SET_COOKIE_HEADER]
+  const lines = incoming['set-cookie']
+  if (lines !== undefined && lines.length > 0)
+    out[FORWARD_SET_COOKIE_HEADER] = encodeSetCookies(lines)
+  return out
+}
+
+/** How long a probe of one loopback address may take. */
+const PROBE_TIMEOUT_MS = 3_000
+
+/** Whether something accepts a connection on `address:port`; the probe's
+ *  socket is closed at once. A plain connect, no happy eyeballs, so it runs
+ *  the same under Node and under Bun. */
+const accepts = (address: LoopbackAddress, port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = net.connect({ host: address, port })
+    const done = (ok: boolean): void => {
+      clearTimeout(timer)
+      socket.destroy()
+      resolve(ok)
+    }
+    const timer = setTimeout(() => done(false), PROBE_TIMEOUT_MS)
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+  })
+
+/** The loopback address a page target answers on: the one remembered, else
+ *  the IPv4 loopback, else the IPv6 one, the first that accepts; none when
+ *  neither does. */
+const pageAddress = async (target: ForwardTarget): Promise<LoopbackAddress | undefined> => {
+  if (target.address !== undefined) return target.address
+  for (const address of ['127.0.0.1', '::1'] as const)
+    if (await accepts(address, target.port)) {
+      target.address = address
+      return address
+    }
+  return undefined
+}
+
+/** Where a page-mode request goes: the literal address its `Host` names,
+ *  else the target's resolved one. `forget` drops a remembered address that
+ *  stopped accepting, so the next request resolves again. */
+const pageDestination = (
+  target: ForwardTarget,
+  literal: string | undefined
+): Effect.Effect<{ readonly address: string; readonly forget: () => void } | undefined> =>
+  literal !== undefined
+    ? Effect.succeed({ address: literal, forget: () => {} })
+    : Effect.map(
+        Effect.promise(() => pageAddress(target)),
+        (address) =>
+          address && {
+            address,
+            forget: () => {
+              if (target.address === address) delete target.address
+            }
+          }
+      )
+
+/** A connect that failed, as opposed to a connection that broke later. */
+const isConnectFailure = (error: unknown): boolean =>
+  (error as NodeJS.ErrnoException | undefined)?.syscall === 'connect'
+
 const isUpgrade = (request: HttpServerRequest.HttpServerRequest): boolean =>
   (request.headers['upgrade'] ?? '').toLowerCase() === 'websocket'
 
@@ -128,26 +290,84 @@ export const forwardRoute =
       if (!match || !target) return unknownForward()
       const tail = match[2] ?? '/'
       const rest = tail.startsWith('?') ? `/${tail}` : tail
-      if (isUpgrade(request)) return yield* relaySocket(request, target.port, rest)
-      return yield* relayHttp(request, target.port, rest)
+      if (target.mode === 'page') return yield* relayPage(request, target, rest)
+      if (isUpgrade(request))
+        return yield* relaySocket(request, {
+          address: '127.0.0.1',
+          port: target.port,
+          rest,
+          headers: {},
+          origin: targetOrigin(request.headers[FORWARD_ORIGIN_HEADER], target.port)
+        })
+      return yield* relayHttp(request, {
+        address: '127.0.0.1',
+        port: target.port,
+        rest,
+        headers: upstreamHeaders(request.headers, target.port),
+        answerHeaders: downstreamHeaders
+      })
     })
+
+/** A page lease's request: its own headers back under their names, to the
+ *  loopback address the app listens on. */
+const relayPage = (
+  request: HttpServerRequest.HttpServerRequest,
+  target: ForwardTarget,
+  rest: string
+): Effect.Effect<
+  HttpServerResponse.HttpServerResponse,
+  never,
+  HttpServerRequest.HttpServerRequest
+> =>
+  Effect.gen(function* () {
+    const socket = isUpgrade(request)
+    const { headers, literal } = pageUpstreamHeaders(request.headers, target.port, { socket })
+    const destination = yield* pageDestination(target, literal)
+    if (!destination) return targetGone()
+    if (socket)
+      return yield* relaySocket(request, {
+        address: destination.address,
+        port: target.port,
+        rest,
+        headers,
+        origin: undefined,
+        onConnectFailed: destination.forget
+      })
+    return yield* relayHttp(request, {
+      address: destination.address,
+      port: target.port,
+      rest,
+      headers,
+      answerHeaders: pageDownstreamHeaders,
+      onConnectFailed: destination.forget
+    })
+  })
+
+interface HttpUpstream {
+  readonly address: string
+  readonly port: number
+  readonly rest: string
+  readonly headers: Record<string, string>
+  readonly answerHeaders: (incoming: http.IncomingHttpHeaders) => Record<string, string>
+  /** Told when the connection to the page could not be made at all. */
+  readonly onConnectFailed?: () => void
+}
 
 /** One request to the page, its answer streamed back as it comes. */
 const relayHttp = (
   request: HttpServerRequest.HttpServerRequest,
-  port: number,
-  rest: string
+  to: HttpUpstream
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
   Effect.flatMap(Effect.runtime<never>(), (runtime) =>
     Effect.async<HttpServerResponse.HttpServerResponse>((resume) => {
       const build = (): http.ClientRequest | undefined => {
         try {
           return http.request({
-            host: '127.0.0.1',
-            port,
+            host: to.address,
+            port: to.port,
             method: request.method,
-            path: rest,
-            headers: upstreamHeaders(request.headers, port),
+            path: to.rest,
+            headers: to.headers,
             // One connection per request: an answer abandoned half-way is
             // destroyed, and a pooled socket would carry its remains.
             agent: false
@@ -176,9 +396,12 @@ const relayHttp = (
       }
       upstream.setNoDelay(true)
 
-      upstream.on('error', () => settle(targetGone()))
+      upstream.on('error', (error) => {
+        if (!settled && isConnectFailure(error)) to.onConnectFailed?.()
+        settle(targetGone())
+      })
       upstream.on('response', (answer) => {
-        const headers = downstreamHeaders(answer.headers)
+        const headers = to.answerHeaders(answer.headers)
         const status = answer.statusCode ?? 502
         if (request.method === 'HEAD' || status === 204 || status === 304) {
           answer.resume()
@@ -262,10 +485,19 @@ const asBuffer = (data: RawData): Buffer =>
  * handshake taken only once it is open, so a page that refuses is still an
  * HTTP answer (502) rather than a socket that opens and dies.
  */
+interface SocketUpstream {
+  readonly address: string
+  readonly port: number
+  readonly rest: string
+  /** Request headers for the page's handshake, `host` among them in page mode. */
+  readonly headers: Record<string, string>
+  readonly origin: string | undefined
+  readonly onConnectFailed?: () => void
+}
+
 const relaySocket = (
   request: HttpServerRequest.HttpServerRequest,
-  port: number,
-  rest: string
+  to: SocketUpstream
 ): Effect.Effect<
   HttpServerResponse.HttpServerResponse,
   never,
@@ -276,12 +508,13 @@ const relaySocket = (
       .split(',')
       .map((p) => p.trim())
       .filter((p) => p.length > 0)
-    const origin = targetOrigin(request.headers[FORWARD_ORIGIN_HEADER], port)
-    const target = new WebSocket(`ws://127.0.0.1:${port}${rest}`, offered, {
+    const authority = to.address.includes(':') ? `[${to.address}]` : to.address
+    const target = new WebSocket(`ws://${authority}:${to.port}${to.rest}`, offered, {
       perMessageDeflate: false,
       // A page that takes the connection and never answers the handshake.
       handshakeTimeout: FORWARD_HEADERS_TIMEOUT_MS,
-      ...(origin !== undefined && { origin })
+      headers: to.headers,
+      ...(to.origin !== undefined && { origin: to.origin })
     })
     // What the page sends before the caller's side is open is held, within
     // a bound: the page cannot make this server keep an unbounded backlog.
@@ -310,7 +543,10 @@ const relaySocket = (
         req.destroy()
         finish(false)
       })
-      target.on('error', () => finish(false))
+      target.on('error', (error) => {
+        if (!done && isConnectFailure(error)) to.onConnectFailed?.()
+        finish(false)
+      })
       return Effect.sync(() => target.terminate())
     })
     if (!opened) {

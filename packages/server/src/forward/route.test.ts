@@ -2,6 +2,7 @@ import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
+import { decodeSetCookies } from '@clave/contract/forward'
 import { startEmbedded, type EmbeddedServer } from '../embedded'
 import { FakeSource } from '../test-support'
 import { ForwardRegistry } from './registry'
@@ -303,3 +304,274 @@ describe('the forward route', () => {
     })
   })
 })
+
+// ── PRDCT-4500: a page lease, relayed in page mode ──
+
+/** Whether this machine can listen on the IPv6 loopback at all. */
+const hasIpv6Loopback = async (): Promise<boolean> => {
+  const probe = http.createServer()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      probe.once('error', reject)
+      probe.listen(0, '::1', resolve)
+    })
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+    return true
+  } catch {
+    return false
+  }
+}
+
+describe('a page lease (PRDCT-4500)', () => {
+  let page: string
+  let pageRelease: () => void
+  beforeAll(() => {
+    const leased = registry.registerPage(target.port)
+    page = leased.lease
+    pageRelease = leased.release
+  })
+  afterAll(() => pageRelease())
+
+  const pageHeaders = (extra: Record<string, string> = {}): Record<string, string> => ({
+    ...auth(),
+    'x-clave-forward-host': `localhost:${target.port}`,
+    ...extra
+  })
+
+  it("gives the app the page's own Host, Origin, Cookie and Authorization, never the server's bearer", async () => {
+    const answer = await ask(port, `/forward/${page}/echo`, {
+      headers: pageHeaders({
+        'x-clave-forward-origin': `http://localhost:${target.port}`,
+        'x-clave-forward-cookie': 'sid=abc; theme=dark',
+        'x-clave-forward-authorization': 'Basic cGFnZTpvd24=',
+        cookie: 'server=never',
+        origin: 'http://never.example',
+        referer: `http://localhost:${target.port}/from`
+      })
+    })
+    expect(answer.status).toBe(200)
+    const echo = echoOf(answer.body)
+    expect(echo.headers['host']).toBe(`localhost:${target.port}`)
+    expect(echo.headers['origin']).toBe(`http://localhost:${target.port}`)
+    expect(echo.headers['cookie']).toBe('sid=abc; theme=dark')
+    expect(echo.headers['authorization']).toBe('Basic cGFnZTpvd24=')
+    expect(echo.headers['referer']).toBe(`http://localhost:${target.port}/from`)
+    expect(JSON.stringify(echo.headers)).not.toContain(server.token)
+    for (const name of [
+      'x-clave-forward-host',
+      'x-clave-forward-origin',
+      'x-clave-forward-cookie',
+      'x-clave-forward-authorization'
+    ])
+      expect(echo.headers[name], name).toBeUndefined()
+  })
+
+  it('sends no cookie, no authorization and no origin the page did not send', async () => {
+    const echo = echoOf(
+      (
+        await ask(port, `/forward/${page}/echo`, {
+          headers: pageHeaders({ cookie: 'server=never', origin: 'http://never.example' })
+        })
+      ).body
+    )
+    expect(echo.headers['cookie']).toBeUndefined()
+    expect(echo.headers['authorization']).toBeUndefined()
+    expect(echo.headers['origin']).toBeUndefined()
+  })
+
+  it('reads a self origin as the page host', async () => {
+    const echo = echoOf(
+      (
+        await ask(port, `/forward/${page}/echo`, {
+          headers: pageHeaders({ 'x-clave-forward-origin': 'self' })
+        })
+      ).body
+    )
+    expect(echo.headers['origin']).toBe(`http://localhost:${target.port}`)
+  })
+
+  it('keeps a loopback Host the page names on its port, and falls back to localhost for any other', async () => {
+    const hostSeen = async (forged: string | undefined): Promise<string> =>
+      echoOf(
+        (
+          await ask(port, `/forward/${page}/echo`, {
+            headers: forged === undefined ? auth() : { ...auth(), 'x-clave-forward-host': forged }
+          })
+        ).body
+      ).headers['host']!
+    const fallback = `localhost:${target.port}`
+    expect(await hostSeen(`127.0.0.1:${target.port}`)).toBe(`127.0.0.1:${target.port}`)
+    expect(await hostSeen(`app.localhost:${target.port}`)).toBe(`app.localhost:${target.port}`)
+    expect(await hostSeen(undefined)).toBe(fallback)
+    expect(await hostSeen(`elsewhere.example:${target.port}`)).toBe(fallback)
+    expect(await hostSeen(`localhost:${target.port + 1}`)).toBe(fallback)
+    expect(await hostSeen('localhost')).toBe(fallback)
+    expect(await hostSeen(`someone@localhost:${target.port}`)).toBe(fallback)
+    expect(await hostSeen(`localhost:${target.port}/path`)).toBe(fallback)
+    expect(await hostSeen(`127.0.0.1.example:${target.port}`)).toBe(fallback)
+  })
+
+  it('carries two Set-Cookie lines back as one encoded header that decodes to both', async () => {
+    const answer = await ask(port, `/forward/${page}/cookies`, { headers: pageHeaders() })
+    expect(answer.status).toBe(200)
+    expect(answer.headers['set-cookie']).toBeUndefined()
+    const encoded = answer.headers['x-clave-forward-set-cookie']
+    expect(typeof encoded).toBe('string')
+    expect(encoded).not.toBe('forged')
+    expect(decodeSetCookies(encoded as string)).toEqual([
+      'sid=one; Path=/; HttpOnly',
+      'theme=dark, light; Path=/'
+    ])
+  })
+
+  it('never answers a raw set-cookie, and drops the carrier header a page set itself', async () => {
+    const echo = await ask(port, `/forward/${page}/echo`, { headers: pageHeaders() })
+    expect(echo.headers['set-cookie']).toBeUndefined()
+    expect(decodeSetCookies(echo.headers['x-clave-forward-set-cookie'] as string)).toEqual(['a=b'])
+    // A page with no cookie of its own cannot get one past this hop either.
+    const forged = await ask(port, `/forward/${page}/forged-cookie`, { headers: pageHeaders() })
+    expect(forged.status).toBe(200)
+    expect(forged.headers['x-clave-forward-set-cookie']).toBeUndefined()
+    const spoof = await ask(port, `/forward/${page}/spoof`, { headers: pageHeaders() })
+    expect(spoof.headers['x-clave-forward']).toBeUndefined()
+  })
+
+  it('still streams an event stream, the first tick within 1 s', async () => {
+    const tick = await firstTick(port, `/forward/${page}/sse`, pageHeaders())
+    expect(tick.ms).toBeLessThan(1000)
+    expect(tick.contentType).toBe('text/event-stream')
+  })
+
+  it('answers 502 refused when nothing listens on either loopback address', async () => {
+    const gone = registry.registerPage(await closedPort())
+    const answer = await ask(port, `/forward/${gone.lease}/echo`, { headers: auth() })
+    gone.release()
+    expect(answer.status).toBe(502)
+    expect(answer.headers['x-clave-forward']).toBe('refused')
+    expect(JSON.parse(answer.body.toString())).toMatchObject({ error: 'ForwardTargetGone' })
+  })
+
+  it('reaches an app listening on the IPv4 loopback only, and remembers the address', async () => {
+    // `target` listens on 127.0.0.1 alone.
+    const leased = registry.registerPage(target.port)
+    const answer = await ask(port, `/forward/${leased.lease}/echo`, { headers: auth() })
+    expect(answer.status).toBe(200)
+    expect(registry.resolve(leased.lease)?.address).toBe('127.0.0.1')
+    leased.release()
+  })
+
+  it('reaches an app listening on the IPv6 loopback only', async (context) => {
+    if (!(await hasIpv6Loopback())) context.skip('this machine has no IPv6 loopback to listen on')
+    const v6 = await startTestTarget({ host: '::1' })
+    const leased = registry.registerPage(v6.port)
+    try {
+      const answer = await ask(port, `/forward/${leased.lease}/echo`, {
+        headers: { ...auth(), 'x-clave-forward-host': `localhost:${v6.port}` }
+      })
+      expect(answer.status).toBe(200)
+      expect(echoOf(answer.body).headers['host']).toBe(`localhost:${v6.port}`)
+      expect(registry.resolve(leased.lease)?.address).toBe('::1')
+      // A Host naming the literal address goes straight to it.
+      const literal = await ask(port, `/forward/${leased.lease}/echo`, {
+        headers: { ...auth(), 'x-clave-forward-host': `[::1]:${v6.port}` }
+      })
+      expect(literal.status).toBe(200)
+      expect(echoOf(literal.body).headers['host']).toBe(`[::1]:${v6.port}`)
+    } finally {
+      leased.release()
+      await v6.stop()
+    }
+  })
+
+  it('forgets an address that stopped accepting, and finds the other one on the next request', async (context) => {
+    if (!(await hasIpv6Loopback())) context.skip('this machine has no IPv6 loopback to listen on')
+    const v4 = await startTestTarget()
+    const leased = registry.registerPage(v4.port)
+    let v6: TestTarget | undefined
+    try {
+      expect((await ask(port, `/forward/${leased.lease}/echo`, { headers: auth() })).status).toBe(
+        200
+      )
+      expect(registry.resolve(leased.lease)?.address).toBe('127.0.0.1')
+      await v4.stop()
+      // The same app comes back on the IPv6 loopback, on the same port.
+      v6 = await startOnPort('::1', v4.port)
+      const failed = await ask(port, `/forward/${leased.lease}/echo`, { headers: auth() })
+      expect(failed.status).toBe(502)
+      expect(registry.resolve(leased.lease)?.address).toBeUndefined()
+      const found = await ask(port, `/forward/${leased.lease}/echo`, { headers: auth() })
+      expect(found.status).toBe(200)
+      expect(registry.resolve(leased.lease)?.address).toBe('::1')
+    } finally {
+      leased.release()
+      await v6?.stop()
+    }
+  })
+
+  describe('a WebSocket', () => {
+    it("opens the app's socket with the page's Host, Origin, Cookie and Authorization", async () => {
+      const ws = opened(
+        await connect(
+          `/forward/${page}/ws`,
+          pageHeaders({
+            'x-clave-forward-origin': `http://localhost:${target.port}`,
+            'x-clave-forward-cookie': 'sid=abc',
+            'x-clave-forward-authorization': 'Bearer page-own',
+            'x-page-extra': 'kept'
+          }),
+          ['clave.test']
+        )
+      )
+      const seen = target.sockets.at(-1)!
+      expect(seen.url).toBe('/ws')
+      expect(seen.protocol).toBe('clave.test')
+      // The page's host, not the address the hop connected to.
+      expect(seen.headers['host']).toBe(`localhost:${target.port}`)
+      expect(seen.headers['origin']).toBe(`http://localhost:${target.port}`)
+      expect(seen.headers['cookie']).toBe('sid=abc')
+      expect(seen.headers['authorization']).toBe('Bearer page-own')
+      expect(seen.headers['x-page-extra']).toBe('kept')
+      expect(seen.headers['x-clave-forward-cookie']).toBeUndefined()
+      expect(JSON.stringify(seen.headers)).not.toContain(server.token)
+      const text = nextMessage(ws)
+      ws.send('hello')
+      expect((await text).data.toString()).toBe('hello')
+      const closed = closeOf(ws)
+      ws.close(1000)
+      await closed
+    })
+    it('refuses the handshake without the token, and answers 502 for a page with no socket there', async () => {
+      expect(await connect(`/forward/${page}/ws`, {})).toEqual({ status: 401 })
+      expect(await connect(`/forward/${page}/no-socket-here`, pageHeaders())).toEqual({
+        status: 502
+      })
+    })
+  })
+})
+
+/** The test target's echo on a given address and port: what an app that
+ *  came back on the other loopback looks like. */
+const startOnPort = async (host: '127.0.0.1' | '::1', onPort: number): Promise<TestTarget> => {
+  const echo = http.createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ method: req.method, url: req.url, headers: req.headers }))
+    })
+  })
+  await new Promise<void>((resolve, reject) => {
+    echo.once('error', reject)
+    echo.listen(onPort, host, resolve)
+  })
+  return {
+    port: onPort,
+    received: [],
+    sockets: [],
+    closeOf: () => new Promise<void>(() => {}),
+    stop: () =>
+      new Promise<void>((resolve) => {
+        echo.closeAllConnections()
+        echo.close(() => resolve())
+      })
+  }
+}
