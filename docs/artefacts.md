@@ -73,3 +73,5 @@ node_modules/.bin/bun scripts/check-artefact-forward.mjs
 ```
 
 The last one puts the real Slideless command line behind the real route and the real listener and checks the page, its assets, the reload, "Save version", a past version and each refusal.
+
+A page that is SERVED at an http address (a dev server, a dashboard) is not an artefact: the agent attaches it to a tab or a group, and it shows in the main pane as a small browser, a server's own `localhost` included. See [web-pages.md](web-pages.md).
