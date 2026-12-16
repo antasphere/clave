@@ -23,7 +23,7 @@ const SERVER_LOCAL =
   "The address may be this server's own (http://localhost:<port> of an app a tab runs here): the person's window reaches it through this server with no tunnel, and the app sees its own address, its cookies included. In ports, name the other localhost ports the page's scripts call (an API on another port); a localhost port no page names is not carried. https on localhost is not carried: serve it over http."
 
 const SESSION_VIEW_HEAD =
-  '"Show me the app here", "open it in a browser pane", "put the dashboard on this tab": attach a real web page to a tab. A page icon appears on the tab\'s row, and a click on it shows the page in the main pane as a small browser (back, forward, home, reload), while a click on the row itself still shows the terminal or the chat. Attaching never switches what the person is looking at.'
+  '"Show me the app here", "open it in a browser pane", "put the dashboard on this tab": attach a real web page to a tab. It shows beside the tab\'s chat or terminal, where an artefact shows, as a small browser (back, forward, reload), and never covers the conversation. The person can hide it; the page icon on the tab\'s row brings it back.'
 
 const SESSION_VIEW_TAIL =
   'Pass command (http addresses only) to start a hidden terminal that serves the address now; it never shows in the sidebar, stops with its tab, and its command is the page\'s start action when the address is down. url: null takes the page off and stops that terminal. sessionId "mine" is your own tab.'

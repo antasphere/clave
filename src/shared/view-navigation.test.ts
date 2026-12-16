@@ -40,6 +40,52 @@ describe('decideNavigation', () => {
   })
 })
 
+describe('decideNavigation on a redirect and on a detour (PRDCT-6510)', () => {
+  const SITE = 'https://dash.example.com/board'
+  const ID = 'https://id.example.net/sign-in'
+
+  it('follows a redirect to another site, as a browser does', () => {
+    expect(decideNavigation(SITE, ID, { redirect: true })).toBe('in-pane')
+    expect(decideNavigation(HOME, 'https://example.com/landed', { redirect: true })).toBe('in-pane')
+  })
+
+  it('never follows a redirect to what no navigation may reach', () => {
+    expect(decideNavigation(SITE, 'file:///etc/hosts', { redirect: true })).toBe('deny')
+    expect(decideNavigation(SITE, 'clave-preview://a1b2c3/x.html', { redirect: true })).toBe('deny')
+    expect(
+      decideNavigation(SITE, 'https://localhost:3000/', { redirect: true, server: true })
+    ).toBe('deny')
+  })
+
+  it('lets a page off the view\u2019s own site link on, until it comes home', () => {
+    expect(decideNavigation(SITE, 'https://second.example.org/step', { current: ID })).toBe(
+      'in-pane'
+    )
+    expect(decideNavigation(SITE, 'https://dash.example.com/callback', { current: ID })).toBe(
+      'in-pane'
+    )
+  })
+
+  it('still sends a link from the view\u2019s own site, or from the local machine, to the browser', () => {
+    expect(decideNavigation(SITE, ID, { current: 'https://dash.example.com/board/tasks' })).toBe(
+      'external'
+    )
+    expect(decideNavigation(HOME, ID, { current: 'http://localhost:5173/' })).toBe('external')
+    // A page served from disk is the view's own too.
+    expect(
+      decideNavigation('clave-preview://a1b2c3/dash.html', ID, {
+        current: 'clave-preview://a1b2c3/two.html'
+      })
+    ).toBe('external')
+  })
+
+  it('grants no detour to a home or a current page that does not parse', () => {
+    expect(decideNavigation('nonsense', 'https://example.com/', { current: ID })).toBe('external')
+    expect(decideNavigation(SITE, ID, { current: 'nonsense' })).toBe('external')
+    expect(decideNavigation(SITE, ID, { current: '' })).toBe('external')
+  })
+})
+
 describe("decideNavigation in a server's profile (PRDCT-4500)", () => {
   const SERVER_HOME = 'http://localhost:3000/'
 

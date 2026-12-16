@@ -17,9 +17,15 @@ import { isLoopbackHost } from '@clave/contract/forward'
  *    `clave-preview` protocol scopes a file's token to its own directory, so
  *    "same token" IS "same folder"). Home is always one click away, so
  *    wandering here is safe.
- *  - `external`: any other http(s) URL. The pane is a place, not a browser;
- *    a link to the wider web opens where the user's bookmarks and sessions are,
- *    exactly as a popup from the page already does.
+ *    A redirect is followed too (PRDCT-6510): it belongs to the navigation
+ *    that started it, as in a browser, so a sign-in that passes through
+ *    another site and comes back works. And a page the pane reached that way,
+ *    off the view's own site, links on freely until it comes home: the next
+ *    step of a sign-in is a link like any other.
+ *  - `external`: any other http(s) URL, which is a link FROM the view's own
+ *    site (or from the local machine) to the wider web. It opens where the
+ *    user's bookmarks and sessions are, exactly as a popup from the page
+ *    already does.
  *  - `deny`: anything else — a custom scheme, `file:`, `javascript:`, a
  *    `clave-preview` token that is not the view's own. Nothing in a view may
  *    reach the app's own protocols or the disk beyond its folder.
@@ -49,6 +55,13 @@ export interface NavigationOptions {
   /** The guest runs in a server's profile (PRDCT-4500): its loopback is the
    *  server's, reached through the proxy, which carries http only. */
   readonly server?: boolean
+  /** The target is a hop of a redirect: the navigation that led to it was
+   *  already let through, and a redirect is followed as a browser follows it
+   *  (PRDCT-6510). */
+  readonly redirect?: boolean
+  /** The address of the page that navigates. A page off the view's own site
+   *  (reached by a redirect) links on in the pane (PRDCT-6510). */
+  readonly current?: string
 }
 
 export function decideNavigation(
@@ -78,6 +91,19 @@ export function decideNavigation(
   if (options.server && t.protocol === 'https:' && isLoopbackHost(t.hostname)) return 'deny'
   if (isLoopbackHost(t.hostname)) return 'in-pane'
   if (h && isHttp(h) && sameSite(h, t)) return 'in-pane'
+  if (options.redirect) return 'in-pane'
+  // A detour: the page that navigates is neither the view's own site nor the
+  // local machine, so the pane is already away from home. A home that does
+  // not parse grants nothing.
+  if (h && options.current !== undefined) {
+    let c: URL | null = null
+    try {
+      c = new URL(options.current)
+    } catch {
+      // an unparseable current page is no detour
+    }
+    if (c && isHttp(c) && !isLoopbackHost(c.hostname) && !sameSite(h, c)) return 'in-pane'
+  }
   return 'external'
 }
 

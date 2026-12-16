@@ -3582,7 +3582,7 @@ describe('the page tools on the server (PRDCT-4513)', () => {
       sessionId: 'caller',
       view: { url: 'http://localhost:3000', title: 'App' },
       shown:
-        "In the person's window, through this server: they click the page icon on the tab's row."
+        "In the person's window, through this server, beside the tab's chat or terminal; the page icon on the tab's row brings it back when hidden."
     })
     expect(started).toHaveLength(1)
     expect(started[0]).toMatchObject({
@@ -3714,7 +3714,7 @@ describe('the page tools on the server (PRDCT-4513)', () => {
       })
     )
     expect(answer.shown).toBe(
-      "In the person's window, from their own machine: they click the page icon on the tab's row."
+      "In the person's window, from their own machine, beside the tab's chat or terminal; the page icon on the tab's row brings it back when hidden."
     )
     expect(started).toEqual([])
     expect(pages).toEqual([['caller', { url: 'https://docs.example.test/guide' }]])
