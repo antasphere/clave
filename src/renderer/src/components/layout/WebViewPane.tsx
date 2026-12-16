@@ -383,7 +383,9 @@ export function WebViewPane({
   const Icon = isFile ? DocumentTextIcon : GlobeAltIcon
 
   const bar = (
-    <header className="pane-header">
+    // `data-at-home`: whether the menu's Home has anywhere to go, read by the specs
+    // without opening the menu.
+    <header className="pane-header" data-at-home={atHome ? 'true' : 'false'}>
       <div className="pane-header-lead" title={shownUrl}>
         <Icon className="w-4 h-4 flex-shrink-0 text-text-tertiary" />
         {renderTitle ? (
