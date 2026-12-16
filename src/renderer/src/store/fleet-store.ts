@@ -260,7 +260,10 @@ export function applyFleetSnapshot(
   )
   // The page each known tab had (PRDCT-6508): an agent attaching one shows it
   // beside the chat, as the local road does; a tab seen for the first time
-  // (a start, a reconnect) brings its page back without un-hiding it.
+  // (a start, a reconnect) brings its page back without un-hiding it. The
+  // server's `session.page_changed` event shows it too (served-events.ts),
+  // the same address attached again included, which no snapshot can tell;
+  // this covers a change the window was not connected to hear.
   const pagesBefore = new Map<string, string | null>(
     useSessionStore.getState().sessions.map((s) => [s.id, s.view?.url ?? null])
   )

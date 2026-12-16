@@ -19,6 +19,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import path from 'node:path'
+import http from 'node:http'
 import {
   launchApp,
   seedWorkspaces,
@@ -244,6 +245,75 @@ export async function run(t, server = 'in-process') {
       .filter((a) => a.sessionId === agent.sessionId)
       .map((a) => a.title)
     t.check('and the session lists it last, in front', same(after, ['second', 'first']), after)
+
+    // ── The tab's web page joins the same picker (PRDCT-6508): attached, it
+    // shows in front where the artefact was; the picker lists it with the
+    // artefacts; hidden, it shows again when the agent attaches it once more.
+    const site = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' })
+      res.end('<!doctype html><title>Site</title><h1 id="s">a site</h1>')
+    })
+    await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve))
+    try {
+      const SITE = `http://127.0.0.1:${site.address().port}/`
+      const pagePanel = win.locator('[data-testid="web-page-panel"]:visible')
+      const attach = () =>
+        client.call('clave_set_session_view', { sessionId: 'mine', url: SITE, title: 'Site' })
+      const pick = async (selector) => {
+        await picker.click()
+        await win.locator(`[aria-label="Artefacts"] [role="menuitem"]${selector}`).click()
+      }
+      t.check('the agent attaches a web page to the tab', !toolErrored(await attach()))
+      await pagePanel.waitFor({ state: 'visible', timeout: 15000 })
+      t.equal(
+        'the page shows in front, where the artefact was',
+        await win.locator('[data-testid="slideless-artefact"]:visible').count(),
+        0
+      )
+      await picker.click()
+      await rows.first().waitFor({ state: 'visible', timeout: 5000 })
+      const kinds = await rows.evaluateAll((els) =>
+        els.map((el) => (el.getAttribute('data-page') ? 'page' : el.getAttribute('data-target')))
+      )
+      t.check(
+        'the picker lists the page, then the artefacts newest first',
+        same(kinds, ['page', FIRST, SECOND]),
+        kinds
+      )
+      await win
+        .locator(`[aria-label="Artefacts"] [role="menuitem"][data-target="${SECOND}"]`)
+        .click()
+      t.equal(
+        'an artefact picked comes in front of the page',
+        await shows('second deck'),
+        'second deck'
+      )
+      t.equal('and the page leaves the slot', await pagePanel.count(), 0)
+      await pick('[data-page="true"]')
+      await pagePanel.waitFor({ state: 'visible', timeout: 10000 })
+      t.check('the page picked comes back in front', true)
+      await win.locator('[data-testid="view-close"]:visible').click()
+      t.equal(
+        'the page hidden, the artefact behind it shows',
+        await shows('second deck'),
+        'second deck'
+      )
+      t.check('the agent attaches the same address again', !toolErrored(await attach()))
+      await pagePanel.waitFor({ state: 'visible', timeout: 15000 })
+      t.check('and the hidden page shows again', true)
+      await client.call('clave_set_session_view', { sessionId: 'mine', url: null })
+      t.check(
+        'the page taken off, the artefact shows again',
+        !!(await until(async () => ((await pagePanel.count()) === 0 ? true : null))) &&
+          (await shows('second deck')) === 'second deck'
+      )
+      await picker.click()
+      await rows.first().waitFor({ state: 'visible', timeout: 5000 })
+      t.equal('and the picker lists the two artefacts alone', await rows.count(), 2)
+      await win.keyboard.press('Escape')
+    } finally {
+      site.close()
+    }
 
     // ── Closing one leaves the other, and a plain title.
     await win.evaluate(({ id, target }) => window.electronAPI.artefacts.close(id, target), {

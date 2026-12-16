@@ -506,6 +506,23 @@ export async function run(t) {
     await guestCall(mac, 'http://localhost:', 'load', `${APP}/`)
     t.equal('home again', await wait(() => textIn(mac, APP, 'home')), 'Notes of ada')
 
+    // The person hides the page; the agent, asked to show it once more,
+    // attaches the same address: it shows again (PRDCT-6508). No snapshot can
+    // tell the same address attached again: the server's event does.
+    const pagePanel = mac.win.locator('[data-testid="web-page-panel"]:visible')
+    await mac.win.locator('[data-testid="view-close"]:visible').first().click()
+    t.check(
+      'the X hides the page of a server tab',
+      !!(await wait(async () => ((await pagePanel.count()) === 0 ? true : null), 10_000))
+    )
+    const shownAgain = await attach()
+    t.check('the agent attaches the same address again', !errored(shownAgain), textOf(shownAgain))
+    t.check(
+      'and the hidden page shows again beside the tab',
+      !!(await wait(async () => ((await pagePanel.count()) > 0 ? true : null), 15_000))
+    )
+    t.equal('at home, still signed in', await wait(() => textIn(mac, APP, 'home')), 'Notes of ada')
+
     // ── 6. The group's page, through the server's tools ──
     const API_PAGE = `http://localhost:${apiPort}/page`
     const terminal = await agent.call('clave_add_group_terminal', {

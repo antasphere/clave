@@ -14,6 +14,7 @@
  */
 import { useSessionStore } from '../store/session-store'
 import { useArtefactStore } from '../store/artefact-store'
+import { isRemoteKey } from './fleet-identity'
 import { usePinnedStore } from '../store/pinned-store'
 import { useWorkspaceStore } from '../store/workspace-store'
 import { adoptServerStartedTerminals } from './adopt-record'
@@ -57,6 +58,9 @@ export function initServedToolsEvents(): void {
     // tab's serving terminal started again from its own pane, which shows already.
     if (page) useArtefactStore.getState().showPage(id)
     else useArtefactStore.getState().forgetPage(id)
+    // A tab of another server has its page from that server's snapshot
+    // (fleet-store), which the same change brings: only the showing is here.
+    if (isRemoteKey(id)) return
     store.applyServedPage(
       id,
       page

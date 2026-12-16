@@ -2519,6 +2519,20 @@ export function createFleetDesktop(local: ElectronAPI, ports: FleetPorts): Elect
           })
         )
       ),
+    // PRDCT-6508: a server's page attached or taken off, keyed by that server,
+    // so an agent's attach shows the page beside a server tab as it happens
+    // (the snapshot alone cannot tell the same address attached again).
+    onSessionPageChanged: (cb) =>
+      both(
+        local.onSessionPageChanged(cb),
+        eventListener('session.page_changed', (event, owner) =>
+          cb({
+            id: key(owner, event.id),
+            page: event.page,
+            servingSessionId: event.servingSessionId ? key(owner, event.servingSessionId) : null
+          })
+        )
+      ),
     onSessionTyped: (cb) =>
       both(
         local.onSessionTyped(cb),
