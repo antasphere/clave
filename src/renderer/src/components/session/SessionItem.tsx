@@ -2,6 +2,7 @@ import { FleetBadge } from '../fleet/FleetControls'
 import { memo } from 'react'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@clave/ui/components'
 import { useSessionStore, type Session } from '../../store/session-store'
+import { useArtefactStore } from '../../store/artefact-store'
 import { useLocationStore } from '../../store/location-store'
 import {
   CheckCircleIcon,
@@ -169,15 +170,17 @@ export function SessionStatus({
 }
 
 /** A row carrying an attached web view (session.view) gets the way to it
- *  beside its status: the glyph grows on hover and a click shows the view in
- *  the main pane, while a click anywhere else on the row still shows the
- *  terminal. A span, not a button — the row is already a button. */
+ *  beside its status: the glyph grows on hover, and a click (or Enter, or
+ *  Space) selects the tab as a click on the row does and shows its page
+ *  beside the chat, in front of its artefact and again if the person had
+ *  closed it (PRDCT-6508). A span, not a button: the row is already a button. */
 function SessionViewButton({ session }: { session: Session }): React.JSX.Element | null {
   const view = session.view
   if (!view) return null
   const openView = (e: React.SyntheticEvent): void => {
     e.stopPropagation()
-    useSessionStore.getState().openSessionView(session.id)
+    useSessionStore.getState().selectSession(session.id)
+    useArtefactStore.getState().showPage(session.id)
   }
   const label = view.title || 'Open view'
   return (

@@ -723,6 +723,28 @@ describe('desktop owner routing', () => {
       [{ id: resourceKey('session', 'a', 'next'), openedBy: null }]
     ])
   })
+  it('hears a server’s session.page_changed keyed by that server (PRDCT-6508)', async () => {
+    await api.sessionsNest(resourceKey('session', 'a', 'x'), null)
+    const heard = vi.fn()
+    api.onSessionPageChanged(heard)
+    const emit = (event: unknown): void => {
+      for (const listener of mocks.pushListeners.get('a') ?? [])
+        listener({ id: 'e1', seq: 1, at: 1, event })
+    }
+    const page = { url: 'http://localhost:4100/', title: 'Dash' }
+    emit({ _tag: 'session.page_changed', id: 'tab', page, servingSessionId: 'serve' })
+    emit({ _tag: 'session.page_changed', id: 'tab', page: null, servingSessionId: null })
+    expect(heard.mock.calls).toEqual([
+      [
+        {
+          id: resourceKey('session', 'a', 'tab'),
+          page,
+          servingSessionId: resourceKey('session', 'a', 'serve')
+        }
+      ],
+      [{ id: resourceKey('session', 'a', 'tab'), page: null, servingSessionId: null }]
+    ])
+  })
   it('keeps a `/clear` of a Mac tab on the Mac, with no server asked', async () => {
     await api.setSessionClaudeSessionId('same', 'conv-2')
     expect(

@@ -4,10 +4,15 @@ import {
   ArrowPathIcon,
   ArrowRightIcon,
   ArrowTopRightOnSquareIcon,
+  ClipboardDocumentIcon,
+  DocumentTextIcon,
   GlobeAltIcon,
-  HomeIcon
+  HomeIcon,
+  XMarkIcon
 } from '@heroicons/react/24/outline'
 import { AnimatePresence, motion } from 'framer-motion'
+import { IconButton } from '@clave/ui/components'
+import { FileMenu, type FileMenuAction } from '../files/FileMenu'
 import { PageGuest, type PageGuestHandle, type PageTrail } from './PageGuest'
 import { ViewNotice } from './ViewNotice'
 import { usePreviewUrl } from '../../hooks/use-preview-url'
@@ -54,9 +59,15 @@ export interface WebViewPaneProps {
   /** http(s) URL (probed) or an absolute .html path (served from disk, no probe). */
   url: string
   title: string
-  /** Label of the segmented button that leaves the view ("Sessions", "Terminal"). */
-  backLabel: string
-  onBack: () => void
+  /** What the bar's close button says (« Hide page », « Back to sessions »). */
+  closeLabel: string
+  onClose: () => void
+  /** `card` fills the pane in a card of its own (a group's view); `panel` is the
+   *  artefact panel's shape, for the slot beside a tab's chat (PRDCT-6508). */
+  frame?: 'card' | 'panel'
+  /** The bar's title, given the title of the page the reader is on: the picker
+   *  of a tab that also has artefacts (PRDCT-6508). Plain text when absent. */
+  renderTitle?: (shownTitle: string) => React.ReactNode
   /** The start action shown when the probe says down; null = no way to start. */
   start: WebViewPaneStart | null
   /** False while the pane is mounted but hidden behind whatever the user is
@@ -90,20 +101,28 @@ const homePath = (p: string): string => p.replace(/^\/Users\/[^/]+/, '~')
  * The declared url is the view's HOME, and the page is free to link away from
  * it: an exos wave page links its lanes, a board links its cycles, a report on
  * disk links its siblings. The guest keeps that trail as a history of its own,
- * so the header carries what a page that links needs — back, forward, home —
- * and names the page the reader is actually on rather than the one the sidebar
- * declared. Which links stay in the pane and which leave for the browser is
+ * so the bar carries what a page that links needs (back and forward, home in
+ * its menu) and names the page the reader is actually on rather than the one
+ * the sidebar declared. Which links stay in the pane and which leave for the browser is
  * the main process's rule (view-guests.ts). The trail is the reader's and is
  * never persisted; the guest's cookies and storage are (one shared browser
  * profile for every view, so a dashboard's sign-in survives a restart).
  * Extracted from the group view panel so session views share one
  * probe/header/frame implementation.
+ *
+ * Its bar is the artefact panel's (PRDCT-6508), the one bar every page has:
+ * the page's icon, title and address on the left; Back, Forward, Reload, the
+ * page menu (Home, Open in browser, Copy address) and the close on the right.
+ * The pane's own toolbar it replaced (a status dot, a « View | Terminal »
+ * switch, Home beside the arrows) read as a second app inside the window.
  */
 export function WebViewPane({
   url,
   title,
-  backLabel,
-  onBack,
+  closeLabel,
+  onClose,
+  frame = 'card',
+  renderTitle,
   start,
   active = true,
   serverId
@@ -203,7 +222,7 @@ export function WebViewPane({
     }
   }, [isFile, url, serverId])
 
-  // Probe on mount and keep the dot honest while the app is focused; the
+  // Probe on mount and keep the notice honest while the app is focused; the
   // starting window polls faster so a booting server appears promptly. A hidden
   // pane polls nothing and picks it up again on the probe this effect runs when
   // it comes back — the frame it is holding open costs nothing to leave alone.
@@ -256,7 +275,12 @@ export function WebViewPane({
     trail.home === home
       ? trail
       : { url: home ?? url, title: '', canGoBack: false, canGoForward: false }
-  const atHome = !home || isAtHome(home, current.url)
+  // At home on the declared address, and on the address a load of it landed
+  // on when the home answers with a redirect (PRDCT-6510).
+  const atHome =
+    !home ||
+    isAtHome(home, current.url) ||
+    (!!current.landing && isAtHome(current.landing, current.url))
 
   // A file page follows its file: a report an agent is rewriting reloads in
   // place, where the reader is.
@@ -332,151 +356,172 @@ export function WebViewPane({
           ? 'starting'
           : 'down'
 
-  return (
-    <div className="h-full flex flex-col floating-card overflow-hidden">
-      {/* Header — the trail, title, source, and the way back to what the item normally shows */}
-      <div className="flex items-center gap-2 px-4 py-2 border-b border-border-subtle flex-shrink-0 bg-surface-0">
-        <div className="flex items-center gap-0.5 flex-shrink-0">
-          <button
-            onClick={() => guestRef.current?.back()}
-            disabled={!current.canGoBack}
-            className="btn-icon"
-            title="Back"
-            data-testid="view-nav-back"
-          >
-            <ArrowLeftIcon className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => guestRef.current?.forward()}
-            disabled={!current.canGoForward}
-            className="btn-icon"
-            title="Forward"
-            data-testid="view-nav-forward"
-          >
-            <ArrowRightIcon className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => guestRef.current?.home()}
-            disabled={atHome}
-            className="btn-icon"
-            title="Home"
-            data-testid="view-nav-home"
-          >
-            <HomeIcon className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          <GlobeAltIcon className="w-4 h-4 text-text-tertiary flex-shrink-0" />
-          <span
-            className="text-sm font-medium text-text-primary truncate flex-shrink-0 max-w-[40%]"
-            data-testid="view-title"
-          >
+  // The page menu: Home, the page in the browser, its address (PRDCT-6508).
+  const menu: FileMenuAction[] = [
+    {
+      id: 'home',
+      label: 'Home',
+      icon: HomeIcon,
+      disabled: atHome,
+      onSelect: () => guestRef.current?.home()
+    },
+    // A server's page has the server's own address: this Mac's browser
+    // would open its own localhost (PRDCT-4500).
+    ...(serverId
+      ? []
+      : [
+          {
+            id: 'browser',
+            label: isFile && atHome ? 'Open externally' : 'Open in browser',
+            icon: ArrowTopRightOnSquareIcon,
+            onSelect: handleOpenExternal
+          }
+        ]),
+    {
+      id: 'copy-address',
+      label: 'Copy address',
+      icon: ClipboardDocumentIcon,
+      done: 'Copied',
+      onSelect: () => navigator.clipboard.writeText(isFile && atHome ? url : current.url || url)
+    }
+  ]
+  const Icon = isFile ? DocumentTextIcon : GlobeAltIcon
+
+  const bar = (
+    // `data-at-home`: whether the menu's Home has anywhere to go, read by the specs
+    // without opening the menu.
+    <header className="pane-header" data-at-home={atHome ? 'true' : 'false'}>
+      <div className="pane-header-lead" title={shownUrl}>
+        <Icon className="w-4 h-4 flex-shrink-0 text-text-tertiary" />
+        {renderTitle ? (
+          renderTitle(shownTitle)
+        ) : (
+          <span className="pane-header-title" data-testid="view-title">
             {shownTitle}
           </span>
-          <span
-            className="text-[11px] text-text-tertiary truncate hidden sm:inline flex-1 min-w-0"
-            data-testid="view-current-url"
-          >
-            {shownUrl}
-          </span>
-          {!isFile && (
-            <span
-              className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
-              style={{
-                backgroundColor:
-                  probe === 'up' ? '#4cb782' : probe === 'starting' ? '#e8b931' : '#d45461'
-              }}
-              title={
-                probe === 'up' ? 'Server up' : probe === 'starting' ? 'Starting…' : 'Server down'
-              }
-            />
-          )}
-        </div>
-        <div className="segmented flex-shrink-0">
-          <button className="segmented-item" data-active={true}>
-            View
-          </button>
-          <button className="segmented-item" onClick={onBack}>
-            {backLabel}
-          </button>
-        </div>
-        <div className="flex items-center gap-1 flex-shrink-0">
-          <button onClick={handleRefresh} className="btn-icon" title="Reload">
-            <ArrowPathIcon className="w-4 h-4" />
-          </button>
-          {/* A server's page has the server's own address: this Mac's browser
-              would open its own localhost (PRDCT-4500). */}
-          {!serverId && (
-            <button
-              onClick={handleOpenExternal}
-              className="btn-icon"
-              title={isFile && atHome ? 'Open externally' : 'Open in browser'}
-              data-testid="view-open-external"
-            >
-              <ArrowTopRightOnSquareIcon className="w-4 h-4" />
-            </button>
-          )}
-        </div>
+        )}
+        <span className="pane-header-meta" data-testid="view-current-url">
+          {shownUrl}
+        </span>
       </div>
+      <div className="pane-header-actions">
+        <IconButton
+          className="panel-icon-btn"
+          tooltip="Back"
+          aria-label="Back"
+          disabled={!current.canGoBack}
+          onClick={() => guestRef.current?.back()}
+          data-testid="view-nav-back"
+        >
+          <ArrowLeftIcon className="w-4 h-4" />
+        </IconButton>
+        <IconButton
+          className="panel-icon-btn"
+          tooltip="Forward"
+          aria-label="Forward"
+          disabled={!current.canGoForward}
+          onClick={() => guestRef.current?.forward()}
+          data-testid="view-nav-forward"
+        >
+          <ArrowRightIcon className="w-4 h-4" />
+        </IconButton>
+        <IconButton
+          className="panel-icon-btn"
+          tooltip="Reload"
+          aria-label="Reload"
+          onClick={handleRefresh}
+          data-testid="view-reload"
+        >
+          <ArrowPathIcon className="w-4 h-4" />
+        </IconButton>
+        <FileMenu label="Page menu" actions={menu} />
+        <IconButton
+          className="panel-icon-btn"
+          tooltip={closeLabel}
+          aria-label={closeLabel}
+          onClick={onClose}
+          data-testid="view-close"
+        >
+          <XMarkIcon className="w-4 h-4" />
+        </IconButton>
+      </div>
+    </header>
+  )
 
-      {/* Body */}
-      <div className="flex-1 min-h-0 relative">
-        {isFile && preview.error ? (
-          <div className="px-4 py-8 text-center text-sm text-text-tertiary">
-            Failed to render page
-            <div className="mt-1 text-xs">{preview.error}</div>
-          </div>
-        ) : showFrame && home ? (
-          <>
-            {/* Keyed by nonce: a remount is a new history, which is what a
+  const body = (
+    <div
+      className={frame === 'panel' ? 'linked-document-content relative' : 'flex-1 min-h-0 relative'}
+    >
+      {isFile && preview.error ? (
+        <div className="px-4 py-8 text-center text-sm text-text-tertiary">
+          Failed to render page
+          <div className="mt-1 text-xs">{preview.error}</div>
+        </div>
+      ) : showFrame && home ? (
+        <>
+          {/* Keyed by nonce: a remount is a new history, which is what a
                 server coming back up wants and a Reload does not. */}
-            <PageGuest
-              // A guest's profile is fixed once it has loaded, so a change of
-              // profile (the page moved to or from the server's localhost) is
-              // a new guest too.
-              key={`${partition ?? 'view'}:${nonce}`}
-              ref={guestRef}
-              src={home}
-              title={title}
-              partition={partition}
-              onTrail={onTrail}
-              onFirstLoad={() => setLoadedNonce(nonce)}
-            />
-            {/* A served page keeps the notice over the frame until it has
+          <PageGuest
+            // A guest's profile is fixed once it has loaded, so a change of
+            // profile (the page moved to or from the server's localhost) is
+            // a new guest too, and so is a new address, with a new history
+            // (PRDCT-6508).
+            key={`${partition ?? 'view'}:${url}:${nonce}`}
+            ref={guestRef}
+            src={home}
+            title={title}
+            partition={partition}
+            onTrail={onTrail}
+            onFirstLoad={() => setLoadedNonce(nonce)}
+          />
+          {/* A served page keeps the notice over the frame until it has
                 painted once, then lets it fade — no white flash, no half-built
                 dashboard. A file page paints at once and never needs it. */}
-            <AnimatePresence>
-              {!isFile && !loaded && (
-                <motion.div
-                  key={`veil-${nonce}`}
-                  className="absolute inset-0 z-10"
-                  initial={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.16, ease: 'easeOut' }}
-                >
-                  <ViewNotice state="loading" title={title} url={url} command={start?.command} />
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </>
-        ) : isFile ? (
-          <div className="px-4 py-8 text-center text-sm text-text-tertiary">Loading…</div>
-        ) : (
-          <ViewNotice
-            state={noticeState}
-            title={title}
-            url={url}
-            elapsedMs={elapsedMs}
-            patient={patient}
-            command={start?.command}
-            error={profileError ?? (notCarried ? NOT_CARRIED : null) ?? startError}
-            startLabel={attempts > 0 ? 'Restart' : 'Start'}
-            onStart={start ? handleStart : undefined}
-            onShowTerminal={start?.show}
-            onRetry={() => void probeNow()}
-          />
-        )}
-      </div>
+          <AnimatePresence>
+            {!isFile && !loaded && (
+              <motion.div
+                key={`veil-${nonce}`}
+                className="absolute inset-0 z-10"
+                initial={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+              >
+                <ViewNotice state="loading" title={title} url={url} command={start?.command} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </>
+      ) : isFile ? (
+        <div className="px-4 py-8 text-center text-sm text-text-tertiary">Loading…</div>
+      ) : (
+        <ViewNotice
+          state={noticeState}
+          title={title}
+          url={url}
+          elapsedMs={elapsedMs}
+          patient={patient}
+          command={start?.command}
+          error={profileError ?? (notCarried ? NOT_CARRIED : null) ?? startError}
+          startLabel={attempts > 0 ? 'Restart' : 'Start'}
+          onStart={start ? handleStart : undefined}
+          onShowTerminal={start?.show}
+          onRetry={() => void probeNow()}
+        />
+      )}
+    </div>
+  )
+
+  if (frame === 'panel')
+    return (
+      <section className="linked-document-panel" data-testid="web-page-panel">
+        {bar}
+        {body}
+      </section>
+    )
+  return (
+    <div className="h-full flex flex-col floating-card overflow-hidden">
+      {bar}
+      {body}
     </div>
   )
 }

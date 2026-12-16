@@ -1776,8 +1776,8 @@ function buildServer(
             view: { url, title: args.title },
             shown:
               loopbackPortOf(url) !== undefined
-                ? "In the person's window, through this server: they click the page icon on the tab's row."
-                : "In the person's window, from their own machine: they click the page icon on the tab's row."
+                ? "In the person's window, through this server, beside the tab's chat or terminal; the page icon on the tab's row brings it back when hidden."
+                : "In the person's window, from their own machine, beside the tab's chat or terminal; the page icon on the tab's row brings it back when hidden."
           },
           warnings
         )

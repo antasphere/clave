@@ -13,6 +13,8 @@
  * on (PRDCT-5179), and the tab it answers as its opener (PRDCT-5678).
  */
 import { useSessionStore } from '../store/session-store'
+import { useArtefactStore } from '../store/artefact-store'
+import { isRemoteKey } from './fleet-identity'
 import { usePinnedStore } from '../store/pinned-store'
 import { useWorkspaceStore } from '../store/workspace-store'
 import { adoptServerStartedTerminals } from './adopt-record'
@@ -49,6 +51,16 @@ export function initServedToolsEvents(): void {
   api.onSessionPageChanged?.(({ id, page, servingSessionId }) => {
     const store = useSessionStore.getState()
     if (!store.sessions.some((s) => s.id === id)) return
+    // PRDCT-6508: a page attached shows beside the tab's chat, at once when
+    // the tab is on screen, and again when the person had closed it (an agent
+    // asked to show it once more attaches the same address); a page detached
+    // takes its records with it. The event is an attach or a detach, or this
+    // tab's serving terminal started again from its own pane, which shows already.
+    if (page) useArtefactStore.getState().showPage(id)
+    else useArtefactStore.getState().forgetPage(id)
+    // A tab of another server has its page from that server's snapshot
+    // (fleet-store), which the same change brings: only the showing is here.
+    if (isRemoteKey(id)) return
     store.applyServedPage(
       id,
       page

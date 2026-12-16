@@ -184,7 +184,6 @@ export function initNavigationHistory(): () => void {
         state.selectedSessionIds !== prev.selectedSessionIds ||
         state.focusedSessionId !== prev.focusedSessionId ||
         state.activeGroupViewId !== prev.activeGroupViewId ||
-        state.activeSessionViewId !== prev.activeSessionViewId ||
         state.sessions !== prev.sessions ||
         state.groups !== prev.groups
       ) {
@@ -204,7 +203,14 @@ export function initNavigationHistory(): () => void {
       if (state.activeWorkspaceId !== prev.activeWorkspaceId) changed()
     }),
     useArtefactStore.subscribe((state, prev) => {
-      if (state.artefacts !== prev.artefacts || state.hidden !== prev.hidden) changed()
+      if (
+        state.artefacts !== prev.artefacts ||
+        state.hidden !== prev.hidden ||
+        // PRDCT-6508: which of a tab's page and its artefact shows beside it.
+        state.pageHidden !== prev.pageHidden ||
+        state.front !== prev.front
+      )
+        changed()
     }),
     useLinkedDocumentStore.subscribe((state, prev) => {
       if (state.documents !== prev.documents) changed()
@@ -234,10 +240,9 @@ interface NavigationSnapshot {
     tabs: string[]
     focused: string | null
     groupView: string | null
-    tabView: string | null
     /** `page:<pluginId>/<actionId>` or `panel:<pluginId>/<panelId>` */
     plugin: string | null
-    /** `artefact:<target>` or `document:<id>` per session tab */
+    /** `artefact:<target>`, `document:<id>` or `page:<address>` per session tab */
     beside: Record<string, string | null> | null
   }>
 }
@@ -272,7 +277,6 @@ function snapshot(): NavigationSnapshot {
         tabs: [...p.tabs],
         focused: p.focused,
         groupView: p.groupView,
-        tabView: p.tabView,
         plugin:
           p.plugin === null
             ? null

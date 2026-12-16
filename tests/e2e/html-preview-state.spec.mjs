@@ -182,6 +182,11 @@ export async function run(t) {
 
   const { app, win } = await launchApp(DIR, { server: 'in-process' })
   try {
+    // Nothing here may reach the system browser: a real browser window on
+    // this machine is the person's.
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async () => {}
+    })
     // Open the HTML page as a file tab, rendered.
     const openedHtml = await callMcp(app, 'openFile', { path: PAGE, view: 'rendered' })
     const htmlTabId = openedHtml?.fileTabId
@@ -304,11 +309,15 @@ export async function run(t) {
     const viewScrolled = await scrollPreviewTo(win, 900, 'dash.html')
     t.equal('the view page scrolls', viewScrolled, 900)
 
-    // Leave the view for the terminal, then come back through the icon.
-    await win.click('.segmented-item:has-text("Terminal")')
+    // Leave the tab for another one, then come back through the icon: the
+    // page of a tab shown alone stays mounted, hidden, while another tab
+    // shows (PRDCT-6508).
+    const other = await callMcp(app, 'openSession', { mode: 'terminal', cwd: ROOT, name: 'other' })
+    await sleep(1500)
+    await win.click(`[data-sidebar-item-id="${other?.sessionId}"]`)
     await sleep(1500)
     const viewHidden = await viewFrameState()
-    t.check('the view stays mounted behind the terminal', viewHidden.present, viewHidden)
+    t.check('the view stays mounted while another tab shows', viewHidden.present, viewHidden)
     t.equal('as the same element', viewHidden.stamp, 'VIEW')
     t.check('the view reopens from the row icon', await openView())
     await sleep(1500)

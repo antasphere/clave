@@ -41,6 +41,7 @@ import type {
   SessionGroup
 } from '../store/session-store'
 import { usePinnedStore, getPinnedState, togglePinnedGroup } from '../store/pinned-store'
+import { useArtefactStore } from '../store/artefact-store'
 import type { PinnedGroupSession } from '../store/session-types'
 import { useWorkspaceStore, type Workspace } from '../store/workspace-store'
 import { profilesFor, selectedChatProfile } from '../store/launch-profile-store'
@@ -1309,6 +1310,7 @@ async function handleSetSessionView(payload: {
       }))
     }
     useSessionStore.getState().setSessionView(id, null)
+    useArtefactStore.getState().forgetPage(id)
     return { sessionId: id, view: null }
   }
 
@@ -1408,9 +1410,11 @@ async function handleSetSessionView(payload: {
     ...(payload.ports?.length ? { ports: payload.ports } : {}),
     serverSessionId
   }
-  // Attach only — never steal what the user is looking at; they see the view
-  // on the row's dashboard icon (or their next click of it).
+  // The page shows beside the tab's chat (PRDCT-6508): at once when the tab is
+  // on screen, else when it is selected. The selection never moves: what the
+  // person is looking at stays theirs.
   useSessionStore.getState().setSessionView(id, view)
+  useArtefactStore.getState().showPage(id)
   return { sessionId: id, view: { url, title: payload.title } }
 }
 

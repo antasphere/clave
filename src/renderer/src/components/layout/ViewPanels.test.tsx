@@ -21,16 +21,23 @@ vi.mock('./WebViewPane', () => ({
 vi.mock('../../store/session-store', () => ({
   useSessionStore: (select: (s: unknown) => unknown) =>
     select({
-      setActiveSessionView: () => {},
       setActiveGroupView: () => {},
       selectSessions: () => {},
       sessions: []
     })
 }))
+// The tooltip's portal and pointer machinery are not what is under test.
+vi.mock('@clave/ui/components', () => ({
+  IconButton: (props: { tooltip: unknown } & React.ButtonHTMLAttributes<HTMLButtonElement>) => {
+    const button = { ...props } as Partial<typeof props>
+    delete button.tooltip
+    return <button {...button} />
+  }
+}))
 vi.mock('../../lib/session-view', () => ({ ensureSessionViewServer: async () => {} }))
 vi.mock('../../lib/group-terminal', () => ({ ensureGroupTerminalRunning: async () => {} }))
 
-import { SessionViewPanel } from './SessionViewPanel'
+import { SessionPagePanel } from './SessionPagePanel'
 import { GroupViewPanel } from './GroupViewPanel'
 import type { Session, SessionGroup } from '../../store/session-store'
 
@@ -46,22 +53,26 @@ const remoteGroup = resourceKey('group', SERVER, 'group-1')
 
 const panels = [
   {
-    name: 'SessionViewPanel',
+    name: 'SessionPagePanel',
     render: (id: string, url: string) =>
-      renderToStaticMarkup(<SessionViewPanel session={sessionWith(id, url)} />),
+      renderToStaticMarkup(<SessionPagePanel session={sessionWith(id, url)} />),
     remote: remoteSession,
-    local: 'tab-local'
+    local: 'tab-local',
+    close: 'Hide page',
+    frame: 'panel'
   },
   {
     name: 'GroupViewPanel',
     render: (id: string, url: string) =>
       renderToStaticMarkup(<GroupViewPanel group={groupWith(id, url)} />),
     remote: remoteGroup,
-    local: 'group-local'
+    local: 'group-local',
+    close: 'Back to sessions',
+    frame: 'card'
   }
 ]
 
-describe.each(panels)('$name for a server', ({ render, remote, local }) => {
+describe.each(panels)('$name for a server', ({ render, remote, local, close, frame }) => {
   it("shows an http address on the server's loopback through that server", () => {
     panes.length = 0
     const html = render(remote, 'http://localhost:3000/')
@@ -83,7 +94,9 @@ describe.each(panels)('$name for a server', ({ render, remote, local }) => {
     expect(panes).toHaveLength(0)
     expect(html).toContain('data-road="https-loopback"')
     expect(html).toContain('which Clave does not carry')
-    expect(html).toContain('Back to sessions')
+    // Under the page's bar, with its close (PRDCT-6508).
+    expect(html).toContain(`aria-label="${close}"`)
+    expect(html).toContain('class="pane-header"')
     expect(html).not.toContain('Contremaitre')
   })
 
@@ -100,6 +113,10 @@ describe.each(panels)('$name for a server', ({ render, remote, local }) => {
     render(local, 'http://localhost:3000/')
     render(local, '/Users/someone/report.html')
     expect(panes.map((p) => p.serverId)).toEqual([undefined, undefined])
+    expect(panes.map((p) => [p.closeLabel, p.frame ?? 'card'])).toEqual([
+      [close, frame],
+      [close, frame]
+    ])
     expect(LOCAL_SERVER_ID).toBeTruthy()
   })
 })

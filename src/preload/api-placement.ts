@@ -173,9 +173,8 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   // PRDCT-5399: each server's work changes and readings, keyed by their server.
   onSessionWorkChanged: routed,
   onSessionProjectsRead: routed,
-  onSessionPageChanged: wrongForServerTab(
-    "only this Mac's server's page changes are heard: a server tab's are not relayed (PRDCT-4334)"
-  ),
+  // PRDCT-6508: a server's page attach and detach, keyed by their server.
+  onSessionPageChanged: routed,
   onSessionTyped: routed,
   onSessionRestarting: routed,
   onSessionModelChanged: routed,

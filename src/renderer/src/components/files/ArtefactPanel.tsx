@@ -65,8 +65,8 @@ export function ArtefactPanel({
       <header className="pane-header">
         <div className="pane-header-lead" title={artefact.page}>
           <DocumentTextIcon className="w-4 h-4 flex-shrink-0 text-text-tertiary" />
-          {/* PRDCT-5022: a picker of the session's artefacts when it keeps several. */}
-          <ArtefactPicker sessionId={sessionId} artefact={artefact} />
+          {/* PRDCT-5022, PRDCT-6508: a picker of the session's artefacts and its page. */}
+          <ArtefactPicker sessionId={sessionId} shown={{ kind: 'artefact', artefact }} />
           {ready && (
             <ArtefactVersionChip
               sessionId={sessionId}

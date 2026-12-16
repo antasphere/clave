@@ -358,6 +358,13 @@ export async function run(t) {
     await dialog.locator('[data-create-link-cancel]').click()
     await dialog.waitFor({ state: 'detached', timeout: 5000 })
   }
+  /**
+   * The dialog reads the deck and the machine's sites side by side, and « Create link » is live
+   * as soon as the deck is read: a submit before the sites are in names no site, and is refused.
+   * So a page with no deck waits for the site the dialog offers before it submits.
+   */
+  const offeredSite = async (origin) =>
+    !!(await until(async () => (await siteSelect.getAttribute('data-value')) === origin, 150))
   /** Create link, and what the dialog answers: the link's URL, a refusal, or a deck gone. */
   const submit = async () => {
     await dialog.locator('[data-create-link-submit]').click()
@@ -831,6 +838,11 @@ export async function run(t) {
       !toolErrored(await client.call('clave_open_artefact', { path: ONE }))
     )
     await openDialog('one.html')
+    t.check(
+      '7. the first page is offered the site « New links go to » names now',
+      await offeredSite(CLOUD),
+      await siteSelect.getAttribute('data-value')
+    )
     const one = await submit()
     t.check('7. the first page gets a link', !!one?.url, one)
     await closeDialog()
@@ -839,6 +851,11 @@ export async function run(t) {
       !toolErrored(await client.call('clave_open_artefact', { path: TWO }))
     )
     await openDialog('two.html')
+    t.check(
+      '7. the second page is offered the site « New links go to » names now',
+      await offeredSite(CLOUD),
+      await siteSelect.getAttribute('data-value')
+    )
     const two = await submit()
     t.check('7. the second page gets a link of its own', !!two?.url && two.url !== one?.url, two)
     await closeDialog()
