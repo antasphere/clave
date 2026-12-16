@@ -1,6 +1,8 @@
-import { app, session, shell, type BrowserWindow, type WebContents } from 'electron'
+import { app, session, shell, type BrowserWindow, type Session, type WebContents } from 'electron'
+import { isLoopbackHost } from '@clave/contract/forward'
 import { decideNavigation } from '../shared/view-navigation'
 import { allowsViewPermission } from '../shared/view-permissions'
+import { isServerPartition, isServerProfile } from './forwards/server-profile-registry'
 
 /**
  * The web views behind a group's or a session's attached page.
@@ -37,6 +39,11 @@ import { allowsViewPermission } from '../shared/view-permissions'
  * behave as in one browser profile, so a dashboard's sign-in survives a
  * restart. What is never persisted is the trail (the history), which is the
  * reader's and dies with the pane.
+ *
+ * A page a server serves on its own loopback (PRDCT-4500) runs in a profile of
+ * that server instead (`forwards/server-profiles.ts`): the same permission
+ * handlers, a guest attached only on a partition made this run, and a link
+ * rule whose loopback is the server's.
  */
 const HTTP = /^https?:\/\//i
 /** What may load as a guest at all: the web, or a file page the app serves. */
@@ -56,21 +63,64 @@ export function hardenViewHost(win: BrowserWindow): void {
     // (see the main window's `scrollBounce` in index.ts for the full story).
     webPreferences.scrollBounce = true
     if (!ATTACHABLE.test(params.src ?? '')) event.preventDefault()
+    // A guest runs in the view's profile, or in a server's profile made this
+    // run (PRDCT-4500): never in a partition a page or a stale renderer names.
+    const partition = params.partition ?? ''
+    if (partition !== VIEW_PARTITION && !isServerPartition(partition)) event.preventDefault()
   })
 }
 
 /** Apply the link rule to one navigation of a guest; false = it was stopped. */
 function policeNavigation(contents: WebContents, url: string): boolean {
   const home = contents.navigationHistory.getEntryAtIndex(0)?.url || contents.getURL()
-  const decision = decideNavigation(home, url)
+  const decision = decideNavigation(home, url, { server: isServerProfile(contents.session) })
   if (decision === 'in-pane') return true
   if (decision === 'external') shell.openExternal(url).catch(() => {})
   return false
 }
 
-export function installViewGuestPolicy(): void {
-  const viewSession = session.fromPartition(VIEW_PARTITION)
+/** An http address on a loopback host: in a server's profile, the server's. */
+const serverAddress = (url: string): boolean => {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'http:' && isLoopbackHost(u.hostname)
+  } catch {
+    return false
+  }
+}
 
+export function installViewGuestPolicy(): void {
+  applyViewPermissions(session.fromPartition(VIEW_PARTITION))
+
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() !== 'webview') return
+
+    // A popup ALWAYS leaves, local or not, by design: a page that asks for a
+    // new window wants the reader to keep this one (a demo guide opening the
+    // app it walks through), and the pane has no second window to give it.
+    // A plain link is the in-pane path; that is where the trail rule applies.
+    // The one exception is a server's own address in a server's profile
+    // (PRDCT-4500): the system browser is on this Mac and would open this
+    // Mac's own localhost, so it loads in the same guest.
+    contents.setWindowOpenHandler(({ url }) => {
+      if (isServerProfile(contents.session) && serverAddress(url))
+        contents.loadURL(url).catch(() => {})
+      else if (HTTP.test(url)) shell.openExternal(url).catch(() => {})
+      return { action: 'deny' }
+    })
+
+    contents.on('will-navigate', (event, url) => {
+      if (!policeNavigation(contents, url)) event.preventDefault()
+    })
+    contents.on('will-redirect', (event, url) => {
+      if (!policeNavigation(contents, url)) event.preventDefault()
+    })
+  })
+}
+
+/** The permission handlers of a view guest's session: the view's own, and
+ *  every server's profile (PRDCT-4500). */
+export function applyViewPermissions(viewSession: Session): void {
   // The microphone, and only for a page Clave serves from this machine. See
   // `shared/view-permissions.ts` for the rule; the two handlers ask the SAME
   // function because a page granted by one and refused by the other gets a
@@ -99,25 +149,5 @@ export function installViewGuestPolicy(): void {
       },
       permission
     )
-  })
-
-  app.on('web-contents-created', (_event, contents) => {
-    if (contents.getType() !== 'webview') return
-
-    // A popup ALWAYS leaves, local or not, by design: a page that asks for a
-    // new window wants the reader to keep this one (a demo guide opening the
-    // app it walks through), and the pane has no second window to give it.
-    // A plain link is the in-pane path; that is where the trail rule applies.
-    contents.setWindowOpenHandler(({ url }) => {
-      if (HTTP.test(url)) shell.openExternal(url).catch(() => {})
-      return { action: 'deny' }
-    })
-
-    contents.on('will-navigate', (event, url) => {
-      if (!policeNavigation(contents, url)) event.preventDefault()
-    })
-    contents.on('will-redirect', (event, url) => {
-      if (!policeNavigation(contents, url)) event.preventDefault()
-    })
   })
 }

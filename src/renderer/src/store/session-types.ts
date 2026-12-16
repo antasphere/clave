@@ -498,6 +498,9 @@ export interface GroupViewConfig {
   url: string
   title?: string
   terminalId?: string | null
+  /** PRDCT-4500: the other loopback ports of the page's machine its scripts
+   *  call; a window attached to a server has them carried with the page. */
+  ports?: number[]
 }
 
 /** A session's attached web view — the fast-lane case: a workstream dashboard
@@ -512,6 +515,9 @@ export interface SessionViewConfig {
   command?: string
   /** Working directory for `command` (defaults to the owning session's cwd). */
   cwd?: string
+  /** PRDCT-4500: the other loopback ports of the page's machine its scripts
+   *  call; a window attached to a server has them carried with the page. */
+  ports?: number[]
   /** The hidden serving session, when one is running. Never persisted — a
    *  restart leaves it null and the start action respawns from `command`. */
   serverSessionId?: string | null

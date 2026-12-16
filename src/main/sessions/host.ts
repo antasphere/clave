@@ -542,7 +542,10 @@ export function createSessionHost(deps: SessionHostDeps): SessionHostService {
     },
     setPage: (id, page) => {
       if (!manager.get(id)) throw new Error(`Unknown session: ${id}`)
-      ptyManager.setSessionViewRecord(id, page)
+      // The page lives on the tab's record: a tab that keeps none cannot keep
+      // a page, and says so rather than answering as if it had (PRDCT-4513).
+      if (ptyManager.setSessionViewRecord(id, page) === false && page !== null)
+        throw new Error('This tab keeps no record, so a page cannot be attached to it')
     },
     screen: (id, lines) => readScreen(id, lines),
     type: async (id, text) => {

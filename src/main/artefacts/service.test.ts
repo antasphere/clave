@@ -434,7 +434,10 @@ describe('holding a preview', () => {
     const first = await service.hold('s1')
     expect(first.ttlMs).toBe(HOLD_TTL_MS)
     expect(first.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/)
-    expect(forwards.resolve(first.lease)).toEqual({ port: Number(new URL(first.url).port) })
+    expect(forwards.resolve(first.lease)).toEqual({
+      port: Number(new URL(first.url).port),
+      mode: 'preview'
+    })
     expect(await (await fetch(first.url)).text()).toBe('ok')
     const second = await service.hold('s2')
     expect(second.url).toBe(first.url)
@@ -448,7 +451,10 @@ describe('holding a preview', () => {
     await service.release('s2', second.holdId)
     setNow(Date.UTC(2026, 10, 12, 10) + 160_000)
     service.sweep()
-    expect(forwards.resolve(first.lease)).toEqual({ port: Number(new URL(first.url).port) })
+    expect(forwards.resolve(first.lease)).toEqual({
+      port: Number(new URL(first.url).port),
+      mode: 'preview'
+    })
   })
 
   it('a renewal extends the hold: renewed at 60 s, it outlives its first 90 s', async () => {
@@ -465,7 +471,10 @@ describe('holding a preview', () => {
     // 100 s and the preview, idle since then, would be stopped by now.
     setNow(START + 165_000)
     service.sweep()
-    expect(forwards.resolve(held.lease)).toEqual({ port: Number(new URL(held.url).port) })
+    expect(forwards.resolve(held.lease)).toEqual({
+      port: Number(new URL(held.url).port),
+      mode: 'preview'
+    })
   })
 
   it("a hold is its session's: another session naming it does not release it", async () => {
@@ -581,7 +590,10 @@ describe('holding a preview', () => {
     const again = await service.hold('s1', held.holdId)
     expect(children).toHaveLength(2)
     expect(again.lease).not.toBe(held.lease)
-    expect(forwards.resolve(again.lease)).toEqual({ port: Number(new URL(again.url).port) })
+    expect(forwards.resolve(again.lease)).toEqual({
+      port: Number(new URL(again.url).port),
+      mode: 'preview'
+    })
   })
 })
 
@@ -678,7 +690,10 @@ describe('the links of sessions the server does not know yet', () => {
     // The window takes the tab back: the session finds its own link.
     known.add('s1')
     const held = await service.hold('s1')
-    expect(forwards.resolve(held.lease)).toEqual({ port: Number(new URL(held.url).port) })
+    expect(forwards.resolve(held.lease)).toEqual({
+      port: Number(new URL(held.url).port),
+      mode: 'preview'
+    })
     expect((await service.list()).find((a) => a.sessionId === 's1')?.target).toBe(deck)
   })
 

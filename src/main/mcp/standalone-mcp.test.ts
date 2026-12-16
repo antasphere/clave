@@ -16,7 +16,7 @@ import { SessionHost } from '@clave/server'
 import { SessionWrites } from '../../../packages/server/src/sessions/writes'
 import type { Session, SessionRecord } from '@clave/contract/sessions'
 import type { ProviderConnectionView } from '@clave/contract/settings/connections'
-import { SERVER_LAYOUT_KEY } from '@clave/contract/sidebar'
+import { SERVER_LAYOUT_KEY, type SidebarGroup } from '@clave/contract/sidebar'
 import { applyNest } from '@clave/contract/nest-rules'
 import {
   chainRenames,
@@ -3517,5 +3517,475 @@ describe('a handover on the server’s own tools (PRDCT-5678)', () => {
     ) as { sessions: Array<{ id: string; work?: { standing: string } }> }
     expect(sessions.find((s) => s.id === NEXT)?.work?.standing).toBe('current')
     expect(sessions.find((s) => s.id === 'other')).not.toHaveProperty('work')
+  }, 15_000)
+})
+
+// ── PRDCT-4513: the page tools on a server's own tools ──
+describe('the page tools on the server (PRDCT-4513)', () => {
+  async function pageFixture(over: Parameters<typeof sessionFixture>[0] = {}): Promise<
+    Awaited<ReturnType<typeof sessionFixture>> & {
+      pages: Array<[string, unknown]>
+      published: Array<Record<string, unknown>>
+      layoutEvents: Array<{ _tag: string; layout: { groups: ReadonlyArray<unknown> } }>
+      records: SessionRecord[]
+      /** The records the host keeps of the sessions started so far, links included. */
+      keepRecords: () => void
+    }
+  > {
+    const pages: Array<[string, unknown]> = []
+    const published: Array<Record<string, unknown>> = []
+    const records: SessionRecord[] = []
+    const f = await sessionFixture({
+      records,
+      ...over,
+      options: {
+        publish: (event) => published.push(event as unknown as Record<string, unknown>),
+        ...over.options
+      },
+      host: {
+        setPage: (id, page) => {
+          pages.push([id, page])
+        },
+        ...over.host
+      }
+    })
+    const layoutEvents: Array<{ _tag: string; layout: { groups: ReadonlyArray<unknown> } }> = []
+    f.sidebar.onChange((event) => layoutEvents.push(event as (typeof layoutEvents)[number]))
+    const keepRecords = (): void => {
+      f.started.forEach((call, i) => {
+        const id = `started-${i + 1}`
+        if (records.some((r) => r.id === id)) return
+        const link = call.options?.link as SessionRecord['link']
+        records.push(record(id, { cwd: call.cwd, codexMode: false, ...(link ? { link } : {}) }))
+      })
+    }
+    return { ...f, pages, published, layoutEvents, records, keepRecords }
+  }
+  const call = (
+    client: Client,
+    name: string,
+    args: Record<string, unknown>
+  ): ReturnType<Client['callTool']> => client.callTool({ name, arguments: args })
+
+  it('attaches a localhost page with its ports and a serving terminal, tells the windows, and says where it shows', async () => {
+    const { client, started, resized, pages, published, directory } = await pageFixture()
+    const answer = payload(
+      await call(client, 'clave_set_session_view', {
+        sessionId: 'mine',
+        url: ' http://localhost:3000 ',
+        title: 'App',
+        command: 'npm run dev',
+        ports: [4000, 3000, 4000]
+      })
+    )
+    expect(answer).toEqual({
+      sessionId: 'caller',
+      view: { url: 'http://localhost:3000', title: 'App' },
+      shown:
+        "In the person's window, through this server: they click the page icon on the tab's row."
+    })
+    expect(started).toHaveLength(1)
+    expect(started[0]).toMatchObject({
+      cwd: directory,
+      options: {
+        claudeMode: false,
+        initialCommand: 'npm run dev',
+        autoExecute: true,
+        link: { kind: 'session-view', ownerId: 'caller' }
+      }
+    })
+    expect(resized).toContainEqual(['started-1', 120, 30])
+    const page = {
+      url: 'http://localhost:3000',
+      title: 'App',
+      command: 'npm run dev',
+      ports: [4000]
+    }
+    expect(pages).toEqual([['caller', page]])
+    expect(published).toContainEqual({
+      _tag: 'session.page_changed',
+      id: 'caller',
+      page,
+      servingSessionId: 'started-1'
+    })
+  }, 15_000)
+
+  it('stops the serving terminal of a previous attach, and a detach stops it and takes the page off', async () => {
+    const { client, started, stopped, pages, published, keepRecords, records, sessions } =
+      await pageFixture()
+    // Another tab's serving terminal is that tab's alone.
+    sessions.set('other-serving', { ...sessions.get('caller')!, id: 'other-serving' })
+    records.push(record('other-serving', { link: { kind: 'session-view', ownerId: 'other-tab' } }))
+    payload(
+      await call(client, 'clave_set_session_view', {
+        sessionId: 'caller',
+        url: 'http://localhost:3000',
+        command: 'npm run dev'
+      })
+    )
+    keepRecords()
+    payload(
+      await call(client, 'clave_set_session_view', {
+        sessionId: 'caller',
+        url: 'http://localhost:3001',
+        command: 'npm run dev -- --port 3001'
+      })
+    )
+    expect(stopped).toEqual(['started-1'])
+    expect(started).toHaveLength(2)
+    keepRecords()
+    expect(
+      payload(await call(client, 'clave_set_session_view', { sessionId: 'mine', url: null }))
+    ).toEqual({ sessionId: 'caller', view: null })
+    expect(stopped).toEqual(['started-1', 'started-2'])
+    expect(pages.at(-1)).toEqual(['caller', null])
+    expect(published.at(-1)).toEqual({
+      _tag: 'session.page_changed',
+      id: 'caller',
+      page: null,
+      servingSessionId: null
+    })
+  }, 15_000)
+
+  it('refuses a page on a tab that keeps no record before anything stops or starts, and tells no window', async () => {
+    // The tab already has a page with a live serving terminal: a refusal
+    // that came after the stop would take that terminal with it.
+    let refuse = false
+    const { client, started, stopped, published, keepRecords } = await pageFixture({
+      host: {
+        setPage: () => {
+          if (refuse)
+            throw new Error('This tab keeps no record, so a page cannot be attached to it')
+        }
+      }
+    })
+    await call(client, 'clave_set_session_view', {
+      sessionId: 'mine',
+      url: 'http://localhost:3000',
+      command: 'npm run dev'
+    })
+    keepRecords()
+    expect(started).toHaveLength(1)
+    const told = published.length
+    refuse = true
+    const refused = errorText(
+      await call(client, 'clave_set_session_view', {
+        sessionId: 'mine',
+        url: 'http://localhost:4000',
+        command: 'npm run other'
+      })
+    )
+    expect(refused).toContain('This tab keeps no record, so a page cannot be attached to it')
+    expect(started).toHaveLength(1)
+    expect(stopped).toEqual([])
+    expect(published).toHaveLength(told)
+  }, 15_000)
+
+  it('keeps the page and tells the windows of it when its serving terminal does not start', async () => {
+    const { client, pages, published } = await pageFixture({
+      host: {
+        start: async () => {
+          throw new Error('no shell on this machine')
+        }
+      }
+    })
+    const failed = errorText(
+      await call(client, 'clave_set_session_view', {
+        sessionId: 'mine',
+        url: 'http://localhost:3000',
+        command: 'npm run dev'
+      })
+    )
+    expect(failed).toContain('no shell on this machine')
+    expect(failed).toContain('The page is attached to the tab')
+    const page = { url: 'http://localhost:3000', command: 'npm run dev' }
+    expect(pages).toEqual([['caller', page]])
+    expect(published).toEqual([
+      { _tag: 'session.page_changed', id: 'caller', page, servingSessionId: null }
+    ])
+  }, 15_000)
+
+  it('says a page on another machine shows from the person’s own machine, and starts nothing without a command', async () => {
+    const { client, started, pages } = await pageFixture()
+    const answer = payload(
+      await call(client, 'clave_set_session_view', {
+        sessionId: 'mine',
+        url: 'https://docs.example.test/guide'
+      })
+    )
+    expect(answer.shown).toBe(
+      "In the person's window, from their own machine: they click the page icon on the tab's row."
+    )
+    expect(started).toEqual([])
+    expect(pages).toEqual([['caller', { url: 'https://docs.example.test/guide' }]])
+  }, 15_000)
+
+  it.each([
+    [{ url: '/srv/app/index.html' }, 'A file is not a web page on a server'],
+    [{ url: 'https://localhost:3000' }, 'A server-local https address is not carried'],
+    [{ url: 'ftp://example.test' }, 'url must be an http(s) address.'],
+    [
+      { url: 'https://docs.example.test', ports: [4000] },
+      "ports applies to a page on this server's own localhost."
+    ]
+  ])(
+    'refuses %o with its words and changes nothing',
+    async (args, words) => {
+      const { client, started, stopped, pages, published, keepRecords } = await pageFixture()
+      payload(
+        await call(client, 'clave_set_session_view', {
+          sessionId: 'mine',
+          url: 'http://localhost:3000',
+          command: 'npm run dev'
+        })
+      )
+      keepRecords()
+      const before = { pages: pages.length, published: published.length }
+      expect(
+        errorText(
+          await call(client, 'clave_set_session_view', {
+            sessionId: 'mine',
+            command: 'npm run other',
+            ...args
+          })
+        )
+      ).toContain(words)
+      // The serving terminal of the page in place still runs.
+      expect(stopped).toEqual([])
+      expect(started).toHaveLength(1)
+      expect(pages).toHaveLength(before.pages)
+      expect(published).toHaveLength(before.published)
+    },
+    15_000
+  )
+
+  it('refuses a tab this server does not hold', async () => {
+    const { client, pages } = await pageFixture()
+    expect(
+      errorText(await call(client, 'clave_set_session_view', { sessionId: 'elsewhere', url: null }))
+    ).toContain('Unknown session "elsewhere"')
+    expect(pages).toEqual([])
+  }, 15_000)
+
+  it('attaches a group’s page by name and by "mine", with its ports, and the windows are told', async () => {
+    const { client, sidebar, layoutEvents } = await pageFixture()
+    const { groupId } = payload(
+      await call(client, 'clave_create_group', { name: 'Board lane' })
+    ) as { groupId: string }
+    expect(
+      payload(
+        await call(client, 'clave_set_group_view', {
+          groupId: 'Board lane',
+          url: 'http://localhost:4740',
+          title: 'Board',
+          ports: [4741]
+        })
+      )
+    ).toEqual({
+      groupId,
+      view: { url: 'http://localhost:4740', title: 'Board', terminalId: null, ports: [4741] }
+    })
+    const view = sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === groupId)?.view
+    expect(view).toEqual({
+      url: 'http://localhost:4740',
+      title: 'Board',
+      terminalId: null,
+      ports: [4741]
+    })
+    // The layouts publish their own change, as clave_create_group's reaches the windows.
+    const last = layoutEvents.at(-1)!
+    expect(last._tag).toBe('sidebar.layout_changed')
+    expect(last.layout.groups).toContainEqual(expect.objectContaining({ id: groupId, view }))
+
+    // "mine": the group the calling tab sits in.
+    payload(await call(client, 'clave_move_session', { sessionId: 'mine', groupId }))
+    payload(
+      await call(client, 'clave_set_group_view', { groupId: 'mine', url: 'http://localhost:5000' })
+    )
+    expect(sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === groupId)?.view?.url).toBe(
+      'http://localhost:5000'
+    )
+    expect(
+      payload(await call(client, 'clave_set_group_view', { groupId: 'mine', url: null }))
+    ).toEqual({ groupId, view: null })
+    expect(sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === groupId)?.view).toBeNull()
+  }, 15_000)
+
+  it('links a group terminal that serves the page, and refuses an unknown terminal, a file, https on localhost and ports elsewhere', async () => {
+    const { client, sidebar, directory } = await pageFixture()
+    const { groupId } = payload(await call(client, 'clave_create_group', { name: 'Docs' })) as {
+      groupId: string
+    }
+    const { terminalId } = payload(
+      await call(client, 'clave_add_group_terminal', {
+        groupId,
+        command: 'npm run docs',
+        cwd: directory,
+        serverUrl: 'http://localhost:4000',
+        launch: false
+      })
+    ) as { terminalId: string }
+    payload(
+      await call(client, 'clave_set_group_view', {
+        groupId,
+        url: 'http://localhost:4000',
+        terminalId
+      })
+    )
+    const group = (): SidebarGroup | undefined =>
+      sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === groupId)
+    expect(group()?.view?.terminalId).toBe(terminalId)
+    expect(group()?.terminals.find((t) => t.id === terminalId)?.groupView).toBe(true)
+    const before = JSON.stringify(group())
+    for (const [args, words] of [
+      [{ url: 'http://localhost:4000', terminalId: 'term-none' }, 'Group has no terminal'],
+      [{ url: '/srv/docs/index.html' }, 'A file is not a web page on a server'],
+      [{ url: 'https://127.0.0.1:4000' }, 'A server-local https address is not carried'],
+      [{ url: 'https://docs.example.test', ports: [4001] }, 'ports applies to a page']
+    ] as const)
+      expect(errorText(await call(client, 'clave_set_group_view', { groupId, ...args }))).toContain(
+        words
+      )
+    expect(JSON.stringify(group())).toBe(before)
+    expect(
+      errorText(await call(client, 'clave_set_group_view', { groupId: 'No such', url: null }))
+    ).toContain('Unknown group "No such"')
+  }, 15_000)
+
+  it('adds a group terminal that launches, linked to it, and one that does not', async () => {
+    const { client, sidebar, started, resized, directory } = await pageFixture()
+    const { groupId } = payload(await call(client, 'clave_create_group', { name: 'Dev' })) as {
+      groupId: string
+    }
+    payload(await call(client, 'clave_move_session', { sessionId: 'mine', groupId: 'Dev' }))
+    const launched = payload(
+      await call(client, 'clave_add_group_terminal', {
+        groupId: 'mine',
+        command: 'npm run dev',
+        icon: 'bolt',
+        color: 'blue',
+        serverUrl: 'http://localhost:3000',
+        groupView: true,
+        ports: [3001]
+      })
+    ) as { terminalId: string; groupId: string; sessionId: string }
+    expect(launched).toEqual({
+      terminalId: expect.stringMatching(/^term-/),
+      groupId,
+      sessionId: 'started-1'
+    })
+    expect(started[0]).toMatchObject({
+      // The group has no folder of its own: its members' folder.
+      cwd: directory,
+      options: {
+        claudeMode: false,
+        initialCommand: 'npm run dev',
+        autoExecute: true,
+        link: { kind: 'group-terminal', groupId, terminalId: launched.terminalId }
+      }
+    })
+    expect(resized).toContainEqual(['started-1', 120, 30])
+    const group = sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === groupId)!
+    expect(group.terminals.find((t) => t.id === launched.terminalId)).toMatchObject({
+      command: 'npm run dev',
+      icon: 'bolt',
+      color: 'blue',
+      serverUrl: 'http://localhost:3000',
+      groupView: true,
+      sessionId: 'started-1'
+    })
+    expect(group.view).toEqual({
+      url: 'http://localhost:3000',
+      title: 'npm run dev',
+      terminalId: launched.terminalId,
+      ports: [3001]
+    })
+
+    const saved = payload(
+      await call(client, 'clave_add_group_terminal', {
+        groupId,
+        command: 'npm test',
+        launch: false
+      })
+    )
+    expect(saved).toMatchObject({ groupId, sessionId: null })
+    expect(started).toHaveLength(1)
+  }, 15_000)
+
+  it('refuses a group terminal’s file address, https on localhost and ports without groupView, adding nothing', async () => {
+    const { client, sidebar, started, directory } = await pageFixture()
+    const { groupId } = payload(await call(client, 'clave_create_group', { name: 'Dev' })) as {
+      groupId: string
+    }
+    for (const [args, words] of [
+      [{ serverUrl: '/srv/app/index.html' }, 'A file is not a web page on a server'],
+      [{ serverUrl: 'https://localhost:3000' }, 'A server-local https address is not carried'],
+      [{ serverUrl: 'http://localhost:3000', ports: [3001] }, 'ports goes with groupView'],
+      [
+        { serverUrl: 'https://docs.example.test', groupView: true, ports: [3001] },
+        'ports applies to a page'
+      ],
+      [{ groupView: true }, 'groupView requires a serverUrl']
+    ] as const)
+      expect(
+        errorText(
+          await call(client, 'clave_add_group_terminal', {
+            groupId,
+            command: 'npm run dev',
+            cwd: directory,
+            ...args
+          })
+        )
+      ).toContain(words)
+    expect(sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === groupId)?.terminals).toEqual(
+      []
+    )
+    expect(started).toEqual([])
+  }, 15_000)
+
+  it('names a group by "mine" or by its name on clave_open_session and clave_move_session', async () => {
+    const { client, sidebar, directory } = await pageFixture()
+    expect(
+      errorText(
+        await call(client, 'clave_open_session', { cwd: directory, mode: 'codex', groupId: 'mine' })
+      )
+    ).toContain('groupId "mine" is the group your tab sits in, and it sits in none.')
+    const { groupId } = payload(await call(client, 'clave_create_group', { name: 'Wave' })) as {
+      groupId: string
+    }
+    payload(await call(client, 'clave_move_session', { sessionId: 'mine', groupId: 'Wave' }))
+    const opened = payload(
+      await call(client, 'clave_open_session', { cwd: directory, mode: 'codex', groupId: 'mine' })
+    )
+    expect(opened.groupId).toBe(groupId)
+    expect(sidebar.get(SERVER_LAYOUT_KEY).groups.find((g) => g.id === groupId)?.sessionIds).toEqual(
+      expect.arrayContaining(['caller', opened.sessionId])
+    )
+    // Two groups of one name: the answer asks for an id, naming both.
+    const twin = payload(await call(client, 'clave_create_group', { name: 'Wave' })) as {
+      groupId: string
+    }
+    const words = errorText(
+      await call(client, 'clave_move_session', { sessionId: opened.sessionId, groupId: 'Wave' })
+    )
+    expect(words).toContain(groupId)
+    expect(words).toContain(twin.groupId)
+  }, 15_000)
+
+  it('registers the group page tools only when this server keeps a sidebar', async () => {
+    const { client } = await pageFixture()
+    const names = (await client.listTools()).tools.map((t) => t.name)
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'clave_set_session_view',
+        'clave_set_group_view',
+        'clave_add_group_terminal'
+      ])
+    )
+    const bare = await pageFixture({ options: { sidebar: undefined } })
+    const bareNames = (await bare.client.listTools()).tools.map((t) => t.name)
+    expect(bareNames).toContain('clave_set_session_view')
+    expect(bareNames).not.toContain('clave_set_group_view')
+    expect(bareNames).not.toContain('clave_add_group_terminal')
   }, 15_000)
 })

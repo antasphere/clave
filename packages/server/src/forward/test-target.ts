@@ -42,7 +42,13 @@ export interface TestTarget {
   stop(): Promise<void>
 }
 
-export async function startTestTarget(): Promise<TestTarget> {
+/** Where the target listens: the IPv4 loopback by default; PRDCT-4500's
+ *  page-mode tests also start one on the IPv6 loopback alone. */
+export interface TestTargetOptions {
+  readonly host?: '127.0.0.1' | '::1'
+}
+
+export async function startTestTarget(options: TestTargetOptions = {}): Promise<TestTarget> {
   const received: Received[] = []
   const sockets: SocketSeen[] = []
   const closeWaiters = new Map<string, () => void>()
@@ -114,6 +120,29 @@ export async function startTestTarget(): Promise<TestTarget> {
       res.end('the target has no such thing')
       return
     }
+    if (path === '/cookies') {
+      // PRDCT-4500: two cookies at once, and the carrier's own answer header
+      // forged by the page, which only the server's hop may write.
+      res.writeHead(200, {
+        'content-type': 'text/plain',
+        'set-cookie': ['sid=one; Path=/; HttpOnly', 'theme=dark, light; Path=/'],
+        'x-clave-forward-set-cookie': 'forged'
+      })
+      res.end('two cookies')
+      return
+    }
+    if (path === '/private') {
+      // PRDCT-4500: an app's own sign-in wall.
+      res.writeHead(401, { 'content-type': 'text/plain', 'www-authenticate': 'Basic realm="app"' })
+      res.end('sign in first')
+      return
+    }
+    if (path === '/forged-cookie') {
+      // PRDCT-4500: the carrier's answer header alone, no cookie of its own.
+      res.writeHead(200, { 'content-type': 'text/plain', 'x-clave-forward-set-cookie': 'forged' })
+      res.end('forged')
+      return
+    }
     if (path === '/spoof') {
       // A page that marks its own answer the way the server marks a refusal.
       res.writeHead(200, { 'content-type': 'text/plain', 'x-clave-forward': 'refused' })
@@ -156,7 +185,13 @@ export async function startTestTarget(): Promise<TestTarget> {
     })
   })
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, options.host ?? '127.0.0.1', () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
   const port = (server.address() as AddressInfo).port
   return {
     port,

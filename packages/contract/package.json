@@ -42,6 +42,7 @@
     "./decisions": "./src/decisions.ts",
     "./artefacts": "./src/artefacts.ts",
     "./artefacts/model": "./src/artefacts/model.ts",
+    "./loopback": "./src/loopback.ts",
     "./server-info": "./src/server-info.ts",
     "./history": "./src/history.ts",
     "./release-version": "./src/release-version.ts",

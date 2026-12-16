@@ -323,6 +323,9 @@ export const API_PLACEMENT: Readonly<Record<string, Declaration>> = {
   githubPullMerge: local,
   checkPort: local,
   probeServerUrl: local,
+  // PRDCT-4500: main asks the server the id names; nothing acts on this Mac's loopback.
+  serverViewProfile: localBecause("main's profile of the named server; the server is asked by id"),
+  probeServerViewUrl: localBecause("main asks the named server, never this Mac's loopback"),
   serverSetupScan: local,
   serverSetupInstallStatus: local,
   serverSetupInstall: local,

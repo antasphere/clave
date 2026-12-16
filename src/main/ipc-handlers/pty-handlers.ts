@@ -43,6 +43,7 @@ import { NO_CONVERSATION_TO_CARRY } from '../sessions/provider-switch'
 import { type AdoptionScope, selectAdoptableRecords } from '../../shared/adoption-scope'
 import { adoptRunningChats } from './adopt-running-chats'
 import { windowSpawnOptions } from './window-spawn-options'
+import { sanitizePagePorts } from '../sessions/page-ports'
 
 export function registerPtyHandlers(): void {
   // The shell wires the terminal layer's MCP config port to its own MCP
@@ -227,15 +228,24 @@ export function registerPtyHandlers(): void {
     (
       _event,
       id: string,
-      view: { url?: unknown; title?: unknown; command?: unknown; cwd?: unknown } | null
+      view: {
+        url?: unknown
+        title?: unknown
+        command?: unknown
+        cwd?: unknown
+        ports?: unknown
+      } | null
     ) => {
+      // PRDCT-4500: a page's extra loopback ports are kept, as the contract allows them.
+      const ports = view ? sanitizePagePorts(view.ports) : undefined
       const clean =
         view && typeof view.url === 'string' && view.url.length > 0
           ? {
               url: view.url,
               ...(typeof view.title === 'string' ? { title: view.title } : {}),
               ...(typeof view.command === 'string' ? { command: view.command } : {}),
-              ...(typeof view.cwd === 'string' ? { cwd: view.cwd } : {})
+              ...(typeof view.cwd === 'string' ? { cwd: view.cwd } : {}),
+              ...(ports ? { ports } : {})
             }
           : null
       ptyManager.setSessionViewRecord(id, clean)
