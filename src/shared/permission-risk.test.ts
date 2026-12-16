@@ -1700,6 +1700,7 @@ describe('isExplainable', () => {
   it('reads tools, never questions, elicitations or a malformed question', () => {
     expect(isExplainable({ toolName: 'Bash' })).toBe(true)
     expect(isExplainable({ toolName: 'mcpServer/elicitation/request' })).toBe(false)
+    expect(isExplainable({ toolName: 'elicitation/create' })).toBe(false)
     expect(isExplainable({ toolName: 'AskUserQuestion' })).toBe(false)
     expect(isExplainable({ toolName: 'Bash', questions: [{}] })).toBe(false)
     expect(isExplainable({})).toBe(false)

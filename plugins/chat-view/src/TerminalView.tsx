@@ -8,6 +8,7 @@ import {
 } from '../../../src/renderer/src/lib/fleet-identity'
 import { parseResourceKey } from '@clave/contract/fleet'
 import { bindConversation } from './bind-conversation'
+import { ChatMarkdownContext } from './chat-markdown-helpers'
 import type { ConversationReader, HistorySource } from './conversation-reader'
 /** The Terminal view: a third reading of a session, started as a copy of
  *  `ChatView` and diverging from it on purpose. Shares its props with Chat. */
@@ -1001,57 +1002,59 @@ export function TerminalView({
             )}
             {/* Mounted from the start, empty or not: what it gains is told apart
                 from what it opened on by the rows it rendered before. */}
-            <ToolDisclosure.Provider value={disclosure}>
-              <QuestionContext.Provider
-                // PRDCT-4157: how a question card drawn in the transcript
-                // answers: the view's own path, so a card inline and the
-                // dock's say the same thing to the same host.
-                value={{
-                  answer,
-                  busy: (id) => !ready || state === 'ended' || pending.includes(id),
-                  agent: agentNameOf(session.provider),
-                  remote: isRemoteKey(session.id),
-                  live: (entry) => liveCards.has(entry),
-                  drafts: questionDrafts,
-                  working: state === 'working',
-                  // PRDCT-4210: the reader's typing reaches the form's draft
-                  // by the same write, on this Mac or the session's server.
-                  type: typingWriter(dispatch, write)
-                }}
-              >
-                <ExchangeContext.Provider value={exchanges}>
-                  <StretchContext.Provider value={stretchContext}>
-                    <CurrentCardContext.Provider value={current}>
-                      <TranscriptRows
-                        rows={turns}
-                        settled={pastRead}
-                        scroll={transcript.scroll}
-                        reveal={reveal}
-                        holdAbove={pinQuestions}
-                      >
-                        {(turn, index, arriving) => (
-                          <TerminalTurn
-                            key={turn.key}
-                            rows={turn.rows}
-                            first={index === 0}
-                            arriving={arriving}
-                            liveRun={liveRun}
-                            onError={report}
-                          />
-                        )}
-                      </TranscriptRows>
-                    </CurrentCardContext.Provider>
-                  </StretchContext.Provider>
-                </ExchangeContext.Provider>
-                {tail.length > 0 && (
-                  <FormTail>
-                    {tail.map((entry) => (
-                      <InlineQuestion key={entry.request.id} entry={entry} />
-                    ))}
-                  </FormTail>
-                )}
-              </QuestionContext.Provider>
-            </ToolDisclosure.Provider>
+            <ChatMarkdownContext.Provider value={session.cwd}>
+              <ToolDisclosure.Provider value={disclosure}>
+                <QuestionContext.Provider
+                  // PRDCT-4157: how a question card drawn in the transcript
+                  // answers: the view's own path, so a card inline and the
+                  // dock's say the same thing to the same host.
+                  value={{
+                    answer,
+                    busy: (id) => !ready || state === 'ended' || pending.includes(id),
+                    agent: agentNameOf(session.provider),
+                    remote: isRemoteKey(session.id),
+                    live: (entry) => liveCards.has(entry),
+                    drafts: questionDrafts,
+                    working: state === 'working',
+                    // PRDCT-4210: the reader's typing reaches the form's draft
+                    // by the same write, on this Mac or the session's server.
+                    type: typingWriter(dispatch, write)
+                  }}
+                >
+                  <ExchangeContext.Provider value={exchanges}>
+                    <StretchContext.Provider value={stretchContext}>
+                      <CurrentCardContext.Provider value={current}>
+                        <TranscriptRows
+                          rows={turns}
+                          settled={pastRead}
+                          scroll={transcript.scroll}
+                          reveal={reveal}
+                          holdAbove={pinQuestions}
+                        >
+                          {(turn, index, arriving) => (
+                            <TerminalTurn
+                              key={turn.key}
+                              rows={turn.rows}
+                              first={index === 0}
+                              arriving={arriving}
+                              liveRun={liveRun}
+                              onError={report}
+                            />
+                          )}
+                        </TranscriptRows>
+                      </CurrentCardContext.Provider>
+                    </StretchContext.Provider>
+                  </ExchangeContext.Provider>
+                  {tail.length > 0 && (
+                    <FormTail>
+                      {tail.map((entry) => (
+                        <InlineQuestion key={entry.request.id} entry={entry} />
+                      ))}
+                    </FormTail>
+                  )}
+                </QuestionContext.Provider>
+              </ToolDisclosure.Provider>
+            </ChatMarkdownContext.Provider>
             {showMark && <ProviderMark provider={session.provider} />}
             {state === 'ended' && (
               <EndedNotice sessionId={session.id} exitCode={conversation.exitCode} />

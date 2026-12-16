@@ -191,9 +191,11 @@ let claveToolsCalled = false
 /** The server found at the session's start: a prompt `clave-open {…}` calls
  *  `clave_open_session` on it as the model would (PRDCT-4507). */
 let claveServer = null
+let clientSupportsElicitationForm = false
+const TINY_PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
 function opencodeClaveTools(params) {
-  if (claveToolsCalled || !process.env.CLAVE_TOOLS_STAND_IN_LOG) return
-  claveToolsCalled = true
   const inline = envConfig?.mcp?.servers?.clave
   const handed = (Array.isArray(params?.mcpServers) ? params.mcpServers : []).find(
     (server) => server?.name === 'clave'
@@ -214,9 +216,11 @@ function opencodeClaveTools(params) {
       url: handed.url,
       headers: Object.fromEntries((handed.headers ?? []).map((h) => [h.name, h.value]))
     }
-  claveServer = server
+  if (server) claveServer = server
+  if (claveToolsCalled || !process.env.CLAVE_TOOLS_STAND_IN_LOG) return
+  claveToolsCalled = true
   void callClaveTools(server, {
-    harness: 'opencode',
+    harness: AGY ? 'antigravity' : 'opencode',
     form: 'acp',
     source: inline ? 'inline' : handed ? 'protocol' : null,
     codemode: inline?.codemode ?? null,
@@ -316,9 +320,11 @@ async function prompt(id, params) {
   if (!known(sessionId)) return refuseFrame(id, -32602, 'Unknown session')
   if (running.has(sessionId)) return refuseFrame(id, -32602, 'A prompt is already running')
   const text = textOf(params.prompt)
+  const hasPromptImages =
+    Array.isArray(params.prompt) && params.prompt.some((b) => b && b.type === 'image')
   const turn = { cancelled: false }
   running.set(sessionId, turn)
-  record(sessionId, { kind: 'user', text })
+  record(sessionId, { kind: 'user', text, ...(hasPromptImages ? { hasImage: true } : {}) })
   const finish = (stopReason) => {
     running.delete(sessionId)
     const meta = readMeta(sessionId)
@@ -395,6 +401,176 @@ async function prompt(id, params) {
     const outcome = result?.outcome
     say(`permission: ${outcome?.outcome === 'selected' ? String(outcome.optionId) : 'cancelled'}`)
     if (turn.cancelled) return finish('cancelled')
+  }
+  if (text.includes('ask multi question')) {
+    if (!clientSupportsElicitationForm) {
+      say('fallback question in chat')
+      record(sessionId, { kind: 'agent', text: agentText })
+      return finish('end_turn')
+    }
+    const result = await askClient('elicitation/create', {
+      sessionId,
+      mode: 'form',
+      message: 'The agent has 3 questions.',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          q1: {
+            type: 'string',
+            title: 'Which language?',
+            oneOf: [
+              { const: 'opt_ts', title: 'TypeScript' },
+              { const: 'opt_rs', title: 'Rust' }
+            ]
+          },
+          q1_other: {
+            type: 'string',
+            title: 'Other',
+            description: 'Optional free-form answer to: Which language?'
+          },
+          q2: {
+            type: 'array',
+            title: 'Which checks to run?',
+            items: {
+              anyOf: [
+                { const: 'chk_lint', title: 'Lint, format' },
+                { const: 'chk_unit', title: 'Unit tests' },
+                { const: 'chk_e2e', title: 'E2E' }
+              ]
+            }
+          },
+          q2_other: {
+            type: 'string',
+            title: 'Other',
+            description: 'Optional free-form answer to: Which checks to run?'
+          },
+          q3_other: {
+            type: 'string',
+            title: 'Release notes?'
+          }
+        }
+      }
+    })
+    say(`questions: ${JSON.stringify(result)}`)
+    record(sessionId, { kind: 'agent', text: agentText })
+    return finish(turn.cancelled ? 'cancelled' : 'end_turn')
+  }
+  if (text.includes('ask question')) {
+    if (!clientSupportsElicitationForm) {
+      say('fallback question in chat')
+      record(sessionId, { kind: 'agent', text: agentText })
+      return finish('end_turn')
+    }
+    const result = await askClient('elicitation/create', {
+      sessionId,
+      mode: 'form',
+      message: 'The agent has a question.',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          q1: {
+            type: 'string',
+            title: 'Which language?',
+            oneOf: [
+              { const: 'opt_ts', title: 'TypeScript' },
+              { const: 'opt_rs', title: 'Rust' }
+            ]
+          },
+          q1_other: {
+            type: 'string',
+            title: 'Other',
+            description: 'Optional free-form answer to: Which language?'
+          }
+        }
+      }
+    })
+    say(`question: ${JSON.stringify(result)}`)
+    record(sessionId, { kind: 'agent', text: agentText })
+    return finish(turn.cancelled ? 'cancelled' : 'end_turn')
+  }
+  if (text.includes('ask confirm')) {
+    const result = await askClient('elicitation/create', {
+      sessionId,
+      mode: 'form',
+      message: 'Proceed with deploy?',
+      requestedSchema: { type: 'object', properties: {} }
+    })
+    say(`confirm: ${JSON.stringify(result)}`)
+    record(sessionId, { kind: 'agent', text: agentText })
+    return finish(turn.cancelled ? 'cancelled' : 'end_turn')
+  }
+  if (text.includes('ask required')) {
+    const result = await askClient('elicitation/create', {
+      sessionId,
+      mode: 'form',
+      message: 'Configure release',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          env: { type: 'string', title: 'Environment', enum: ['staging', 'prod'] },
+          note: { type: 'string', title: 'Release note' }
+        },
+        required: ['env', 'note']
+      }
+    })
+    say(`required: ${JSON.stringify(result)}`)
+    record(sessionId, { kind: 'agent', text: agentText })
+    return finish(turn.cancelled ? 'cancelled' : 'end_turn')
+  }
+  if (text.includes('send media')) {
+    const mediaPath = process.env.ACP_STAND_IN_MEDIA_PATH || '/tmp/stand-in-shot.png'
+    say('Here is the generated preview:\n\n')
+    update(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' }
+    })
+    say('\n\n')
+    update(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'resource_link',
+        uri: `file://${mediaPath}`,
+        name: 'shot.png',
+        mimeType: 'image/png'
+      }
+    })
+    say(
+      `\n\n![local](${mediaPath})\n\n<details><summary>Details</summary>Body<br>Line 2</details>\n\n\`\`\`html\n<div class="badge">Preview OK</div>\n\`\`\`\n`
+    )
+    update(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'resource',
+        resource: {
+          uri: 'file:///tmp/snippet.html',
+          mimeType: 'text/html',
+          text: '<p>Embedded HTML</p>'
+        }
+      }
+    })
+    const mediaToolId = `call_${randomBytes(4).toString('hex')}`
+    update(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: mediaToolId,
+      title: 'Capture screenshot',
+      kind: 'other',
+      status: 'in_progress',
+      rawInput: { target: 'preview' }
+    })
+    update(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: mediaToolId,
+      status: 'completed',
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Captured 1x1 preview' } },
+        {
+          type: 'content',
+          content: { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' }
+        }
+      ]
+    })
+    record(sessionId, { kind: 'media', mediaPath, toolCallId: mediaToolId })
+    return finish(turn.cancelled ? 'cancelled' : 'end_turn')
   }
   // `clave-open {…}` / `clave-call <tool> {…}`: the model calls that tool
   // once with those arguments (PRDCT-4507), and says what came back.
@@ -530,17 +706,52 @@ function load(id, params) {
         .map((line) => JSON.parse(line))
     : []
   for (const turn of turns) {
-    if (turn.kind === 'user')
-      update(sessionId, {
-        sessionUpdate: 'user_message_chunk',
-        content: { type: 'text', text: turn.text }
-      })
-    else if (turn.kind === 'agent')
+    if (turn.kind === 'user') {
+      if (turn.text)
+        update(sessionId, {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: turn.text }
+        })
+      if (turn.hasImage)
+        update(sessionId, {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' }
+        })
+    } else if (turn.kind === 'agent')
       update(sessionId, {
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: turn.text }
       })
-    else if (turn.kind === 'script') {
+    else if (turn.kind === 'media') {
+      update(sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Here is the generated preview:\n\n' }
+      })
+      update(sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' }
+      })
+      update(sessionId, {
+        sessionUpdate: 'tool_call',
+        toolCallId: turn.toolCallId,
+        title: 'Capture screenshot',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { target: 'preview' }
+      })
+      update(sessionId, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: turn.toolCallId,
+        status: 'completed',
+        content: [
+          { type: 'content', content: { type: 'text', text: 'Captured 1x1 preview' } },
+          {
+            type: 'content',
+            content: { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' }
+          }
+        ]
+      })
+    } else if (turn.kind === 'script') {
       // Replayed as it was sent: the script after the call (PRDCT-4507).
       update(sessionId, {
         sessionUpdate: 'tool_call',
@@ -630,13 +841,19 @@ function handle(frame) {
     return
   }
   switch (method) {
-    case 'initialize':
+    case 'initialize': {
+      const formCap = params?.clientCapabilities?.elicitation?.form
+      clientSupportsElicitationForm = formCap !== undefined && formCap !== null && formCap !== false
+      const supportsImages = AGY || process.env.ACP_STAND_IN_IMAGES === '1'
       return answer(id, {
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true,
-          promptCapabilities: { image: false, audio: false, embeddedContext: true },
-          sessionCapabilities: { list: {}, resume: {} }
+          promptCapabilities: { image: supportsImages, audio: false, embeddedContext: true },
+          sessionCapabilities: { list: {}, resume: {} },
+          ...(AGY || process.env.ACP_STAND_IN_MCP_HTTP === '1'
+            ? { mcpCapabilities: { http: true } }
+            : {})
         },
         authMethods: [
           {
@@ -647,6 +864,7 @@ function handle(frame) {
         ],
         agentInfo: { name: 'Stand-in', version: '0.0.0' }
       })
+    }
     case 'session/new': {
       if (refuse === 'auth') return refuseFrame(id, -32000, 'Not signed in')
       opencodeClaveTools(params)

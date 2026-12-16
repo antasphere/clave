@@ -188,8 +188,59 @@ function numberField(data: Record<string, unknown>, ...keys: string[]): number |
   }
   return undefined
 }
-/** Plain text blocks are common to several tools; anything else stays readable
- *  JSON rather than `[object Object]`. */
+export interface ToolImage {
+  src: string
+  alt?: string
+  mimeType?: string
+}
+
+const IMAGE_MIME_RE = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml)$/i
+
+function imageFromBlock(data: Record<string, unknown>): ToolImage | null {
+  if (data.type !== 'image') return null
+  const alt = typeof data.alt === 'string' && data.alt ? data.alt : undefined
+  // ACP / MCP shape: { type: 'image', mimeType, data?, uri?, alt? }
+  const mimeType = typeof data.mimeType === 'string' ? data.mimeType.trim() : ''
+  const rawData = typeof data.data === 'string' ? data.data.trim() : ''
+  const uri = typeof data.uri === 'string' ? data.uri.trim() : ''
+  if (uri) return { src: uri, alt, ...(mimeType ? { mimeType } : {}) }
+  if (rawData && IMAGE_MIME_RE.test(mimeType)) {
+    return { src: `data:${mimeType};base64,${rawData}`, alt, mimeType }
+  }
+  // Claude / Anthropic content block: { type: 'image', source: { type: 'base64', media_type, data } }
+  const source = record(data.source)
+  if (source.type === 'base64') {
+    const mediaType = typeof source.media_type === 'string' ? source.media_type.trim() : ''
+    const sourceData = typeof source.data === 'string' ? source.data.trim() : ''
+    if (sourceData && IMAGE_MIME_RE.test(mediaType)) {
+      return { src: `data:${mediaType};base64,${sourceData}`, alt, mimeType: mediaType }
+    }
+  }
+  if (source.type === 'url' && typeof source.url === 'string' && source.url.trim()) {
+    return { src: source.url.trim(), alt }
+  }
+  return null
+}
+
+/** Extract renderable images from structured tool output (ACP, MCP, Claude
+ *  image blocks) without throwing on cyclic payloads. */
+export function toolImages(value: unknown, seen: Set<object> = new Set()): ToolImage[] {
+  if (!value || typeof value !== 'object') return []
+  if (seen.has(value)) return []
+  seen.add(value)
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => toolImages(item, seen))
+  }
+  const data = record(value)
+  const direct = imageFromBlock(data)
+  if (direct) return [direct]
+  if (data.content !== undefined) return toolImages(data.content, seen)
+  return []
+}
+
+/** Plain text blocks are common to several tools; image blocks are omitted here
+ *  (rendered via `toolImages` instead of dumping raw base64 JSON); anything
+ *  else stays readable JSON rather than `[object Object]`. */
 export function content(value: unknown, seen: Set<object> = new Set()): string {
   if (typeof value === 'string') return value
   if (value === null || value === undefined) return ''
@@ -206,6 +257,7 @@ export function content(value: unknown, seen: Set<object> = new Set()): string {
       .filter(Boolean)
       .join('\n')
   const data = record(value)
+  if (imageFromBlock(data)) return ''
   if (typeof data.text === 'string') return data.text
   if (data.content !== undefined) return content(data.content, seen)
   if (typeof data.stdout === 'string' || typeof data.stderr === 'string')

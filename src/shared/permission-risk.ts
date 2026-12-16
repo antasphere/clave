@@ -124,6 +124,8 @@ const strings = (value: unknown): string[] =>
 
 /** An MCP server asking the person something (Codex): a question, not a tool. */
 export const ELICITATION = 'mcpServer/elicitation/request'
+/** An ACP agent asking the person a form question (`agy acp` `ask_question`). */
+export const ACP_ELICITATION = 'elicitation/create'
 
 /** Whether the explainer reads a request: a tool to allow, never a question,
  *  an elicitation, or a question whose input did not parse. */
@@ -132,7 +134,11 @@ export function isExplainable(request: {
   questions?: readonly unknown[]
 }): boolean {
   if (!request.toolName || request.questions?.length) return false
-  return request.toolName !== ELICITATION && request.toolName !== 'AskUserQuestion'
+  return (
+    request.toolName !== ELICITATION &&
+    request.toolName !== ACP_ELICITATION &&
+    request.toolName !== 'AskUserQuestion'
+  )
 }
 
 // ── Tools ──
@@ -272,7 +278,7 @@ function toolLevel(
     return level
   }
   if (name === 'item/permissions/requestApproval') return 'outside'
-  if (name === ELICITATION) return 'outside'
+  if (name === ELICITATION || name === ACP_ELICITATION) return 'outside'
   if (name === 'ExitPlanMode' || name === 'AskUserQuestion') return 'unknown'
   if (name.startsWith('mcp__')) return mcpLevel(name, input, ctx, acc)
   // WebFetch, WebSearch, a skill, a subagent, a tool the rules do not know:

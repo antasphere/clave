@@ -93,6 +93,12 @@ export function describeApproval(
       target: CLAVE_SERVER.test(server) ? 'Clave' : server || text(p.message)
     }
   }
+  if (method === 'elicitation/create') {
+    return {
+      label: 'Answer a prompt',
+      target: text(p.message) || request.description
+    }
+  }
   return undefined
 }
 /** An approval the reader allowed and nothing more is owed on: answered here,
