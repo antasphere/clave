@@ -255,6 +255,29 @@ describe('serveCommand', () => {
     expect(await view({ url: null })).toEqual({ groupId: 'g', view: null })
   })
 
+  it('setGroupView carries the ports a localhost page names, and refuses them elsewhere (PRDCT-4500)', async () => {
+    const h = setup({ layouts: [layout('wA', [group('g')])] })
+    const view = (p: Record<string, unknown>): Promise<unknown> =>
+      serveCommand('setGroupView', { groupId: 'g', ...p }, h.ctx())
+    expect(await view({ url: 'http://localhost:3000', ports: [4000, 3000, 4000] })).toEqual({
+      groupId: 'g',
+      view: { url: 'http://localhost:3000', title: undefined, terminalId: null, ports: [4000] }
+    })
+    expect(h.argsOf('sidebar.setGroupView').at(-1)).toEqual({
+      windowKey: 'wA',
+      groupId: 'g',
+      view: { url: 'http://localhost:3000', terminalId: null, ports: [4000] }
+    })
+    const before = h.argsOf('sidebar.setGroupView').length
+    await expect(view({ url: 'https://docs.example.test', ports: [4000] })).rejects.toThrow(
+      "ports applies to a page on this server's own localhost."
+    )
+    await expect(view({ url: 'http://localhost:3000', ports: 'many' })).rejects.toThrow(
+      'ports must be a list'
+    )
+    expect(h.argsOf('sidebar.setGroupView')).toHaveLength(before)
+  })
+
   describe('moveSession', () => {
     const world = (): Partial<World> => ({
       layouts: [
@@ -402,6 +425,34 @@ describe('serveCommand', () => {
       expect(h.argsOf('sidebar.updateTerminal')).toEqual([
         { windowKey: 'wA', groupId: 'g', terminalId: 'term-1', patch: { sessionId: 'new-s' } }
       ])
+    })
+
+    it("carries the ports with the group's page, and refuses them without groupView (PRDCT-4500)", async () => {
+      const h = setup(world())
+      const p = {
+        groupId: 'g',
+        command: 'dev',
+        serverUrl: 'http://localhost:3000',
+        groupView: true,
+        ports: [3001],
+        launch: false
+      }
+      await serveCommand('addGroupTerminal', p, h.ctx())
+      expect(h.argsOf('sidebar.setGroupView')).toEqual([
+        {
+          windowKey: 'wA',
+          groupId: 'g',
+          view: { url: 'http://localhost:3000', title: 'dev', terminalId: 'term-1', ports: [3001] }
+        }
+      ])
+      const added = h.argsOf('sidebar.addTerminal').length
+      await expect(
+        serveCommand('addGroupTerminal', { ...p, groupView: undefined }, h.ctx())
+      ).rejects.toThrow("ports goes with groupView: they are the ports of the group's page.")
+      await expect(
+        serveCommand('addGroupTerminal', { ...p, serverUrl: 'https://docs.example.test' }, h.ctx())
+      ).rejects.toThrow("ports applies to a page on this server's own localhost.")
+      expect(h.argsOf('sidebar.addTerminal')).toHaveLength(added)
     })
   })
 

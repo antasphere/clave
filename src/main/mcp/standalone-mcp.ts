@@ -1006,12 +1006,7 @@ function buildServer(
           .enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
           .optional()
           .describe(`${PI_NAME}'s thinking level. ${PI_NAME} only.`),
-        groupId: z
-          .string()
-          .min(1)
-          .max(256)
-          .optional()
-          .describe(GROUP_REF_DESCRIPTION),
+        groupId: z.string().min(1).max(256).optional().describe(GROUP_REF_DESCRIPTION),
         handover: z.string().min(1).max(256).optional().describe(HANDOVER_ARG_DESCRIPTION),
         // Named so a desktop-shaped call fails clearly instead of being stripped.
         window: z.unknown().optional(),

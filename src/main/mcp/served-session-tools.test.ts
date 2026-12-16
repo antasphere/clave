@@ -414,6 +414,26 @@ describe('the page on a tab', () => {
     const names = h.names()
     expect(names.indexOf('sessions.stop')).toBeLessThan(names.indexOf('sessions.start'))
   })
+  it('sets the ports a localhost page names, and refuses them elsewhere before anything stops (PRDCT-4500)', async () => {
+    const h = setup(world())
+    await run(h, 'setSessionView', {
+      sessionId: 's1',
+      url: 'http://localhost:3000',
+      ports: [4000, 3000, 4000]
+    })
+    expect(h.argsOf('sessions.setPage').at(-1)).toEqual([
+      's1',
+      { url: 'http://localhost:3000', ports: [4000] },
+      null
+    ])
+    const stops = h.argsOf('sessions.stop').length
+    const pages = h.argsOf('sessions.setPage').length
+    await expect(
+      run(h, 'setSessionView', { sessionId: 's1', url: 'https://docs.example.test', ports: [4000] })
+    ).rejects.toThrow("ports applies to a page on this server's own localhost.")
+    expect(h.argsOf('sessions.stop')).toHaveLength(stops)
+    expect(h.argsOf('sessions.setPage')).toHaveLength(pages)
+  })
   it('a file page needs no serving session; a detach stops the serving one and clears the page', async () => {
     const h = setup(world())
     expect(await run(h, 'setSessionView', { sessionId: 's1', url: '/ok/page.html' })).toEqual({
