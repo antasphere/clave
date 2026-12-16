@@ -51,9 +51,16 @@ export const gateServerPageRequest = (request: ServerPageRequest): 'allow' | 'ca
   if (target.protocol === 'https:' || target.protocol === 'wss:') return 'cancel'
   if (target.protocol !== 'http:' && target.protocol !== 'ws:') return 'cancel'
   if (request.resourceType === 'mainFrame') return 'allow'
-  // A frame, opaque or not, is judged by its origin; no frame at all (a
-  // worker) by the referrer it sends.
+  // A frame, opaque or not, is judged by its origin.
   if (request.frameOrigin !== undefined)
     return loopbackHttp(request.frameOrigin) ? 'allow' : 'cancel'
+  // No frame at all (a service worker): judged by the referrer it sends. One
+  // that sends none is let through, because the server's own app may well say
+  // `Referrer-Policy: no-referrer` (a common hardening default), and its
+  // worker would then be cut off with nothing on screen to say why. What a
+  // worker of another site gains by it is a request it cannot read to a port
+  // the server already shows as a page: a write carries its `Origin`, which
+  // the proxy refuses, and any other port is refused by the server.
+  if (!request.referrer) return 'allow'
   return loopbackHttp(request.referrer) ? 'allow' : 'cancel'
 }

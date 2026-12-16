@@ -37,9 +37,11 @@ export const FORWARD_AUTHORIZATION_HEADER = 'x-clave-forward-authorization'
 export const FORWARD_SET_COOKIE_HEADER = 'x-clave-forward-set-cookie'
 
 /** The `Set-Cookie` lines of an answer as one header value: the JSON array,
- *  percent-encoded so it is plain ASCII whatever a cookie holds. */
+ *  with only what a header cannot hold percent-encoded (and `%` itself), so it
+ *  is plain ASCII whatever a cookie holds and barely longer than the lines: a
+ *  sign-in that sets several large cookies still fits a header block. */
 export const encodeSetCookies = (lines: readonly string[]): string =>
-  encodeURIComponent(JSON.stringify(lines))
+  JSON.stringify(lines).replace(/[^\x20-\x7e]|%/g, (c) => encodeURIComponent(c))
 
 /** The lines `encodeSetCookies` wrote; none when the value is not one of its own. */
 export const decodeSetCookies = (value: string): string[] => {
@@ -52,13 +54,14 @@ export const decodeSetCookies = (value: string): string[] => {
 }
 
 const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/
-const LOOPBACK_V6 = /^\[?(?:::1|::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4})\]?$/
+const LOOPBACK_V6 = /^\[?(?:::1|::|::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4})\]?$/
 
 /**
  * A host name that means "this machine", by ADDRESS and never by name shape:
  * the canonical hostname a URL parser hands back (`0x7f000001` arrives as
  * `127.0.0.1`), the whole 127/8 block, the IPv6 loopback with or without its
- * brackets, `localhost` and its subdomains (RFC 6761), and `0.0.0.0`. A
+ * brackets, `localhost` and its subdomains (RFC 6761), and the any-address
+ * (`0.0.0.0`, `::`), which a client on the machine reaches as its loopback. A
  * public name that merely starts with `127.` is NOT local. The one rule for
  * the view's link policy (`src/shared/view-navigation.ts`) and for what a
  * server forwards.

@@ -55,11 +55,18 @@ describe('the page-mode names of the forward carrier (PRDCT-4500)', () => {
     const lines = [
       'sid=abc; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly',
       '__Host-h=1; Path=/; Secure',
-      'name=é"; Path=/'
+      'name=é"; Path=/',
+      'pct=100%41; Path=/'
     ]
     const header = encodeSetCookies(lines)
-    expect(header).toMatch(/^[\x21-\x7e]+$/)
+    expect(header).toMatch(/^\[[\x20-\x7e]+\]$/)
     expect(decodeSetCookies(header)).toEqual(lines)
+  })
+
+  it('makes large cookies barely longer, so a sign-in that sets several fits a header block', () => {
+    const lines = [0, 1, 2].map((n) => `session.${n}=${'a1B2-_.'.repeat(500)}; Path=/; HttpOnly; SameSite=Lax`)
+    const raw = lines.reduce((sum, line) => sum + line.length, 0)
+    expect(encodeSetCookies(lines).length).toBeLessThan(raw + 32)
   })
 
   it('reads nothing from a value it did not write', () => {
@@ -69,7 +76,7 @@ describe('the page-mode names of the forward carrier (PRDCT-4500)', () => {
   })
 
   it('knows this machine by address, never by the shape of a name', () => {
-    for (const host of ['localhost', 'app.localhost', '127.0.0.1', '127.8.9.1', '[::1]', '::1', '0.0.0.0', 'LOCALHOST.'])
+    for (const host of ['localhost', 'app.localhost', '127.0.0.1', '127.8.9.1', '[::1]', '::1', '0.0.0.0', '[::]', 'LOCALHOST.'])
       expect(isLoopbackHost(host), host).toBe(true)
     for (const host of ['127.0.0.1.nip.io', '127.example.com', 'localhost.example.com', '10.0.0.1', 'example.com', ''])
       expect(isLoopbackHost(host), host).toBe(false)

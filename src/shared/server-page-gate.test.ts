@@ -95,7 +95,10 @@ describe('gateServerPageRequest (PRDCT-4500)', () => {
     expect(at({ url: 'http://localhost:3000/api', referrer: 'https://localhost:3000/' })).toBe(
       'cancel'
     )
-    expect(at({ url: 'http://localhost:3000/api', referrer: '' })).toBe('cancel')
-    expect(at({ url: 'http://localhost:3000/api' })).toBe('cancel')
+    // An app that sends no referrer at all (`Referrer-Policy: no-referrer`)
+    // keeps its worker: the proxy's Origin rule and the server's ports hold.
+    expect(at({ url: 'http://localhost:3000/api', referrer: '' })).toBe('allow')
+    expect(at({ url: 'http://localhost:3000/api', referrer: undefined })).toBe('allow')
+    expect(at({ url: 'https://localhost:3000/api', referrer: undefined })).toBe('cancel')
   })
 })

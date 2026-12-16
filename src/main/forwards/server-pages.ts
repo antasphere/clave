@@ -54,6 +54,11 @@ import { SocketPages, relaySocket } from './socket-relay'
 /** A lease is asked again this long before the server would let it go. */
 const RENEW_MARGIN_MS = 15_000
 
+/** Connections kept to one server. A browser opens at most 32 through one
+ *  proxy, and a page may hold several event streams open for as long as it
+ *  shows: fewer here would queue a request behind a stream that never ends. */
+const UPSTREAM_SOCKETS = 64
+
 /** Every name of the forward carrier: only this hop writes them. */
 const FORWARD_PREFIX = 'x-clave-forward'
 
@@ -479,8 +484,8 @@ export class ServerPageProxies {
 
   private upstreamAgent(proxy: Proxy, secure: boolean): http.Agent {
     if (secure)
-      return (proxy.agents.upstreamTls ??= new https.Agent({ keepAlive: true, maxSockets: 16 }))
-    return (proxy.agents.upstream ??= new http.Agent({ keepAlive: true, maxSockets: 16 }))
+      return (proxy.agents.upstreamTls ??= new https.Agent({ keepAlive: true, maxSockets: UPSTREAM_SOCKETS }))
+    return (proxy.agents.upstream ??= new http.Agent({ keepAlive: true, maxSockets: UPSTREAM_SOCKETS }))
   }
 
   private away(req: http.IncomingMessage, res: http.ServerResponse, reason: AwayReason): void {

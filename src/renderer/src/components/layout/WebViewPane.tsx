@@ -411,7 +411,10 @@ export function WebViewPane({
             {/* Keyed by nonce: a remount is a new history, which is what a
                 server coming back up wants and a Reload does not. */}
             <PageGuest
-              key={nonce}
+              // A guest's profile is fixed once it has loaded, so a change of
+              // profile (the page moved to or from the server's localhost) is
+              // a new guest too.
+              key={`${partition ?? 'view'}:${nonce}`}
               ref={guestRef}
               src={home}
               title={title}

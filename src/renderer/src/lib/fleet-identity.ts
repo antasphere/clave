@@ -45,8 +45,7 @@ export function remotePageRoad(value: string): RemotePageRoad {
     return 'file'
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'file'
-  // `[::]`, the any-address, names the server's own machine as `0.0.0.0` does.
-  if (!isLoopbackHost(url.hostname) && url.hostname !== '[::]') return 'direct'
+  if (!isLoopbackHost(url.hostname)) return 'direct'
   return url.protocol === 'http:' ? 'server' : 'https-loopback'
 }
 

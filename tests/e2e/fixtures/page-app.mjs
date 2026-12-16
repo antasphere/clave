@@ -51,8 +51,23 @@ const strictPolicy = (apiOrigin, wsOrigin) => ({
   'content-security-policy': `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ${apiOrigin} ${wsOrigin}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   'x-frame-options': 'DENY',
   'x-content-type-options': 'nosniff',
-  'referrer-policy': 'same-origin'
+  // The hardening default of many apps: nothing this app asks carries a
+  // referrer, its workers' requests included.
+  'referrer-policy': 'no-referrer'
 })
+
+const CHECK = `fetch('/api/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+  .then((r) => r.json()).then((j) => (j.ok ? 'ok as ' + j.user : 'refused: ' + j.why)).catch((e) => 'failed: ' + e)`
+
+/** A dedicated worker: the same checked POST, asked off the page. */
+const WORKER_SCRIPT = `${CHECK}.then((said) => postMessage('worker ' + said))`
+
+/** A service worker that intercepts nothing and asks the same POST when told to. */
+const SERVICE_WORKER_SCRIPT = `
+self.addEventListener('install', () => self.skipWaiting())
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()))
+self.addEventListener('message', (e) => { ${CHECK}.then((said) => e.source.postMessage('service worker ' + said)) })
+`
 
 const APP_SCRIPT = (apiOrigin) => `
 const set = (id, text) => { document.getElementById(id).textContent = text }
@@ -71,6 +86,10 @@ stream.onerror = () => { if (ticks === 0) set('stream', 'stream error') }
 fetch(${JSON.stringify(apiOrigin)} + '/hello', { credentials: 'include' })
   .then((r) => r.json()).then((j) => set('api', 'api says ' + j.hello + ' to ' + j.user))
   .catch((e) => set('api', 'api failed: ' + e))
+new Worker('/worker.js').onmessage = (e) => set('worker', String(e.data))
+navigator.serviceWorker.onmessage = (e) => set('sw', String(e.data))
+navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)
+  .then((reg) => reg.active.postMessage('go')).catch((e) => set('sw', 'service worker failed: ' + e))
 localStorage.setItem('visits', String(Number(localStorage.getItem('visits') || '0') + 1))
 set('visits', 'visit ' + localStorage.getItem('visits'))
 `
@@ -153,7 +172,7 @@ export async function startPageApp({
         res,
         200,
         `<title>Notes</title><h1 id="home">Notes of ada</h1>
-         <p id="origin"></p><p id="post"></p><p id="socket"></p><p id="stream"></p><p id="api"></p><p id="visits"></p>
+         <p id="origin"></p><p id="post"></p><p id="socket"></p><p id="stream"></p><p id="api"></p><p id="worker"></p><p id="sw"></p><p id="visits"></p>
          <p id="cookies">${Object.keys(cookiesOf(req)).sort().join(',')}</p>
          <a id="about" href="${origin()}/about">About (an absolute address)</a>
          <a id="sibling" href="${apiOrigin()}/page">The API's own page</a>
@@ -164,6 +183,10 @@ export async function startPageApp({
     if (url.pathname === '/app.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
       return res.end(APP_SCRIPT(apiOrigin()))
+    }
+    if (url.pathname === '/worker.js' || url.pathname === '/sw.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', ...policy })
+      return res.end(url.pathname === '/sw.js' ? SERVICE_WORKER_SCRIPT : WORKER_SCRIPT)
     }
     if (url.pathname === '/about')
       return html(res, 200, `<title>About</title><h1 id="about-page">About Notes</h1>`, policy)
