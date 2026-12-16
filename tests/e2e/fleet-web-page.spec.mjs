@@ -57,7 +57,14 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { readFileSync, existsSync } from 'node:fs'
-import { fleetWorld, connectMac, owned, request, showServer, step } from './fixtures/fleet-world.mjs'
+import {
+  fleetWorld,
+  connectMac,
+  owned,
+  request,
+  showServer,
+  step
+} from './fixtures/fleet-world.mjs'
 import { startPageApp } from './fixtures/page-app.mjs'
 import { REPO, fixturePath, freePorts, until } from './harness.mjs'
 
@@ -106,7 +113,12 @@ function agentClient(url, token) {
     },
     list: async () => (await post({ jsonrpc: '2.0', id: nextId++, method: 'tools/list' }))?.result,
     call: (name, args) =>
-      post({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } })
+      post({
+        jsonrpc: '2.0',
+        id: nextId++,
+        method: 'tools/call',
+        params: { name, arguments: args }
+      })
   }
 }
 const errored = (rpc) => rpc?.error !== undefined || rpc?.result?.isError === true
@@ -154,7 +166,9 @@ const inGuest = (mac, prefix, js) =>
       async ({ webContents }, { prefix, js }) => {
         const guest = webContents
           .getAllWebContents()
-          .find((w) => w.getType() === 'webview' && !w.isDestroyed() && w.getURL().startsWith(prefix))
+          .find(
+            (w) => w.getType() === 'webview' && !w.isDestroyed() && w.getURL().startsWith(prefix)
+          )
         if (!guest) return null
         return guest.executeJavaScript(js, true)
       },
@@ -173,7 +187,9 @@ const guestCall = (mac, prefix, action, arg) =>
       async ({ webContents }, { prefix, action, arg }) => {
         const guest = webContents
           .getAllWebContents()
-          .find((w) => w.getType() === 'webview' && !w.isDestroyed() && w.getURL().startsWith(prefix))
+          .find(
+            (w) => w.getType() === 'webview' && !w.isDestroyed() && w.getURL().startsWith(prefix)
+          )
         if (!guest) return null
         if (action === 'url') return guest.getURL()
         if (action === 'frames') return guest.mainFrame.frames.length
@@ -189,7 +205,8 @@ const guestCall = (mac, prefix, action, arg) =>
 
 const proxyOf = (mac, partition) =>
   mac.app.evaluate(
-    ({ session }, partition) => session.fromPartition(partition).resolveProxy('http://localhost:1/'),
+    ({ session }, partition) =>
+      session.fromPartition(partition).resolveProxy('http://localhost:1/'),
     partition
   )
 
@@ -275,7 +292,11 @@ export async function run(t) {
       url: 'https://dash.example.com/',
       ports: [apiPort]
     })
-    t.check('ports on an address that is not localhost are refused', errored(elsewhere), textOf(elsewhere))
+    t.check(
+      'ports on an address that is not localhost are refused',
+      errored(elsewhere),
+      textOf(elsewhere)
+    )
     // The refusals left the page as it was attached.
     const again = await attach()
     t.check('the page is attached again as it was', !errored(again), textOf(again))
@@ -419,7 +440,11 @@ export async function run(t) {
       APP,
       `fetch(${JSON.stringify(CONSOLE)}).then((r) => 'status ' + r.status, (e) => 'failed')`
     )
-    t.check('a fetch from the page to an unattached port does not succeed', fetched !== 'status 200', fetched)
+    t.check(
+      'a fetch from the page to an unattached port does not succeed',
+      fetched !== 'status 200',
+      fetched
+    )
     t.equal('the console was not reached by the fetch', consoleServer.hits(), 0)
     await inGuest(mac, APP, `location.href = ${JSON.stringify(CONSOLE)}, true`)
     const refusal = await wait(async () => {
@@ -459,7 +484,11 @@ export async function run(t) {
       serverUrl: API_PAGE,
       groupView: true
     })
-    t.check('a group terminal declares the API’s page as the group’s view', !errored(terminal), textOf(terminal))
+    t.check(
+      'a group terminal declares the API’s page as the group’s view',
+      !errored(terminal),
+      textOf(terminal)
+    )
     const groupHeader = mac.win.locator(`[data-sidebar-item-id="${groupKey}"] > button`).first()
     await groupHeader.waitFor({ state: 'attached', timeout: 30_000 })
     const groupShown = await wait(async () => {
@@ -496,7 +525,10 @@ export async function run(t) {
     mac.owners = await mac.win.evaluate(() => window.electronAPI.fleetList())
     await wait(async () => {
       try {
-        return !!(await mac.win.evaluate((id) => window.electronAPI.fleetSnapshot(id), mac.owners[0].id))
+        return !!(await mac.win.evaluate(
+          (id) => window.electronAPI.fleetSnapshot(id),
+          mac.owners[0].id
+        ))
       } catch {
         return false
       }
