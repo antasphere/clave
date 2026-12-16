@@ -439,7 +439,8 @@ describe('the artefacts over HTTP', () => {
         { sessionId: 's1', target: '/t', link: { ...settings, password: 'pw7' } },
         'pw7'
       ],
-      ['/artefacts/slideless/accounts/sign-in/answer', { id: 'i1', code: 'c'.repeat(65) }, 'ccc'],
+      // Not a letter a correlation id can hold: the refusal carries one, random, in hexadecimal.
+      ['/artefacts/slideless/accounts/sign-in/answer', { id: 'i1', code: 'z'.repeat(65) }, 'zzz'],
       ['/artefacts/slideless/accounts/key', { origin: 'o', key: 'k'.repeat(513) }, 'kkk']
     ] as const) {
       const answer = await post(path, body)
