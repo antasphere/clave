@@ -93,7 +93,10 @@ import {
   PendingRequests,
   ServerInfoPort,
   // ── The mobile wave, lane B: the write ledger ──
-  fileWriteLedgerStorage
+  fileWriteLedgerStorage,
+  // ── PRDCT-4500: a web page on this server's own loopback ──
+  LoopbackHolds,
+  allowedLoopbackPorts
 } from '@clave/server'
 import { standaloneSettingsSource } from './settings/standalone-source'
 // ── ADR 0004: the routines, this server's own scheduler ──
@@ -591,6 +594,20 @@ async function main(): Promise<void> {
     log: (line) => log(line)
   })
   const pages = servePages(workspaceFilesInstance.pages, artefacts, { log: (line) => log(line) })
+  // ── PRDCT-4500: a web page on this server's own loopback ──
+  // A window attached to this server holds the port of a page it shows, on
+  // the SAME registry the forward route reads. Only a port this server's own
+  // records name is held: every tab's page, running or stopped, and every
+  // group's view and terminal address of the layouts a daemon keeps (a
+  // server run as the app's child keeps none: its windows are on its machine).
+  const loopback = new LoopbackHolds({
+    forwards,
+    allowed: () =>
+      allowedLoopbackPorts({
+        pages: ptyManager.recordedPages(),
+        groups: sidebar ? sidebar.list().flatMap((layout) => layout.groups) : []
+      })
+  })
   const server = await startEmbedded({
     ports: {
       sessions,
@@ -627,6 +644,8 @@ async function main(): Promise<void> {
       // ── PRDCT-4472: the artefacts of this server's sessions, and the pages it forwards ──
       artefacts,
       forwards,
+      // ── PRDCT-4500: the holds on a page's loopback port, on the same registry ──
+      loopback,
       // ── PRDCT-6246: the pages of its groups ──
       pages,
       // ── Wave 4, lane C: the agent tokens, resolved for the attached shell ──
@@ -879,6 +898,8 @@ async function main(): Promise<void> {
     // ── PRDCT-4472: the previews go before the sessions (the preview host ends them anyway on any exit) ──
     pages.stop()
     void artefacts.stop()
+    // ── PRDCT-4500: the loopback holds and their leases go with the server ──
+    loopback.closeAll()
     // The sessions go with the server, as they go with the app at its quit
     // (`index.ts`): a chat's CLI is a detached child of this process and
     // would outlive it; a terminal's tmux session is left for the next

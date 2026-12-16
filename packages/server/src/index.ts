@@ -115,6 +115,19 @@ export {
   applyAddons,
   repositoryRootOf
 } from './addons'
+// ── PRDCT-4500: a web page on this server's own loopback ──
+export {
+  LoopbackForwardPort,
+  type LoopbackForwardService,
+  loopbackHandlers,
+  LoopbackHolds,
+  LoopbackForwardRefusal,
+  type LoopbackHold,
+  type LoopbackHoldsDeps,
+  allowedLoopbackPorts,
+  type PageLike,
+  type GroupLike
+} from './forward'
 // ── Wave wcs1023, lane C: the git domain ──
 export { GitPort, type GitService, type GitEvent, gitHandlers, GitEventsLive } from './git'
 // ── Issue #266: the server's version and its self-upgrade ──

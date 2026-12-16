@@ -83,6 +83,10 @@ export { ArtefactsPort, type ArtefactsService } from './artefacts/port'
 import { PagesPort, type PagesService } from './addons/port'
 
 export { PagesPort, type PagesService } from './addons/port'
+// ── PRDCT-4500: a web page on this server's own loopback ──
+import { LoopbackForwardPort, type LoopbackForwardService } from './forward/port'
+
+export { LoopbackForwardPort, type LoopbackForwardService } from './forward/port'
 
 export interface ServerPorts {
   readonly requests?: RequestsService
@@ -153,6 +157,11 @@ export interface ServerPorts {
   // ── PRDCT-6246: the pages ──
   /** The pages of add-ons and `.clave` groups, built and served by this server. `PagesPort.none` when absent: every call refused as unavailable. */
   readonly pages?: PagesService
+  // ── PRDCT-4500: a web page on this server's own loopback ──
+  /** The holds a window keeps on a loopback port a page of this server
+   *  names, each answering a page lease of `forwards` (the same registry).
+   *  `LoopbackForwardPort.none` when absent: every call refused as unavailable. */
+  readonly loopback?: LoopbackForwardService
 }
 
 /** Every port as a layer, the domain's `none` where the entry gave nothing. */
@@ -190,6 +199,8 @@ export const PortsLive = (
   | ArtefactsPort
   // ── PRDCT-6246: the pages ──
   | PagesPort
+  // ── PRDCT-4500: a web page on this server's own loopback ──
+  | LoopbackForwardPort
 > => {
   // One instance for both ports: `none` is a getter that builds a new one.
   const sidebar = ports.sidebar ?? SidebarLayoutsPort.none
@@ -225,6 +236,8 @@ export const PortsLive = (
     // ── PRDCT-4472: the artefacts ──
     ArtefactsPort.layer(ports.artefacts ?? ArtefactsPort.none),
     // ── PRDCT-6246: the pages ──
-    PagesPort.layer(ports.pages ?? PagesPort.none)
+    PagesPort.layer(ports.pages ?? PagesPort.none),
+    // ── PRDCT-4500: a web page on this server's own loopback ──
+    LoopbackForwardPort.layer(ports.loopback ?? LoopbackForwardPort.none)
   )
 }

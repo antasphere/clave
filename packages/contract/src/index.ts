@@ -48,6 +48,8 @@ export * as Devices from './devices'
 export * as Speech from './speech'
 // ── PRDCT-4472: the artefacts of the server a session runs on ──
 export * as Artefacts from './artefacts'
+// ── PRDCT-4500: a web page on the server's own loopback ──
+export * as Loopback from './loopback'
 // ── PRDCT-6246: the add-ons and the pages ──
 export * as Addons from './addons'
 // ── PRDCT-5179: the decisions the server a tab runs on asks Jev ──
