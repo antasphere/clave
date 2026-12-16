@@ -13,7 +13,8 @@
  * the road is the guest's partition, the proxy that partition resolves, and
  * step 9 (the daemon stopped while the app still answers).
  *
- *  1. a tab on the daemon (an echo chat, which has the agent tools) in a
+ *  1. a tab on the daemon (a Claude chat on the stream-json stand-in, which
+ *     the server keeps a record of and which has the agent tools) in a
  *     group; AS that tab, clave_set_session_view attaches the app with its
  *     API port, and the answer says the page shows "through this server"; an
  *     absolute .html path, an https localhost address and `ports` on an
@@ -58,7 +59,7 @@ import path from 'node:path'
 import { readFileSync, existsSync } from 'node:fs'
 import { fleetWorld, connectMac, owned, request, showServer, step } from './fixtures/fleet-world.mjs'
 import { startPageApp } from './fixtures/page-app.mjs'
-import { freePorts, until } from './harness.mjs'
+import { REPO, fixturePath, freePorts, until } from './harness.mjs'
 
 /** An MCP client that also lists the tools, with a tab's own token. */
 function agentClient(url, token) {
@@ -198,18 +199,33 @@ export async function run(t) {
   const [appPort, apiPort] = await freePorts(2)
   const app = await startPageApp({ port: appPort, apiPort })
   const consoleServer = await startConsole()
-  const world = await fleetWorld('fleet-web-page', { count: 1 })
+  const world = await fleetWorld('fleet-web-page', {
+    count: 1,
+    env: { CLAVE_TRANSCRIPTS_ROOT: fixturePath(`fleet-web-page-transcripts-${process.pid}`) }
+  })
   const APP = `http://localhost:${appPort}`
   try {
     const [server] = world.servers
 
     // ── 1. A tab of the server attaches the app, through the server's tools ──
-    const tab = await step('a tab on the server', () =>
-      request(server, '/sessions/start', {
-        cwd: server.root,
-        options: { claudeMode: true, launchProfileId: 'dev-echo-adapter' }
+    // A Claude chat on the stream-json stand-in, as the artefacts spec makes
+    // one: the server keeps a record of it (a page lives on the record), and
+    // it has the agent tools.
+    const tab = await step('a tab on the server', async () => {
+      await request(server, '/launch-profiles', {
+        profile: {
+          id: 'web-page-stub',
+          name: 'Web page stream stub',
+          family: 'claude',
+          command: [process.execPath, path.join(REPO, 'tests/e2e/fixtures/claude-stream-stub.mjs')],
+          additionalArgs: []
+        }
       })
-    )
+      return request(server, '/sessions/start', {
+        cwd: server.root,
+        options: { claudeMode: true, launchProfileId: 'chat:claude:web-page-stub' }
+      })
+    })
     const agentAt = await wait(() => agentOf(server, tab.id), 30_000)
     t.check('the tab has its own agent tools on the server', !!agentAt)
     if (!agentAt) return
@@ -285,7 +301,7 @@ export async function run(t) {
             { owner: mac.owners[0].id, id: tabKey }
           )
           .catch((e) => String(e))
-        const onServer = await request(server, '/sessions').catch((e) => String(e))
+        const onServer = await request(server, '/sessions/records').catch((e) => String(e))
         console.error(JSON.stringify({ rows, snapshot, onServer }, null, 1))
         throw error
       }
