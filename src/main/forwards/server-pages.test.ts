@@ -92,6 +92,12 @@ const startFakeServer = async (): Promise<FakeServer> => {
       res.on('close', () => clearInterval(tick))
       return
     }
+    if (rest.startsWith('/raw-cookie')) {
+      // The hop's own cookie line, and no carrier: nothing of it is the page's.
+      res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['raw=server-own'] })
+      res.end('ok')
+      return
+    }
     if (rest.startsWith('/cookies')) {
       res.writeHead(200, {
         'content-type': 'text/plain',
@@ -393,6 +399,13 @@ describe('the proxy of a server pages: the relay', () => {
       'b=2, with a comma; Path=/'
     ])
     expect(answer.headers[FORWARD_SET_COOKIE_HEADER]).toBeUndefined()
+  })
+
+  it('sets no cookie on the page when the hop answers a raw Set-Cookie and no carrier', async () => {
+    const answer = await ask(`http://${PAGE}/raw-cookie`)
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('ok')
+    expect(answer.headers['set-cookie']).toBeUndefined()
   })
 
   it('refuses an Origin on another host, or an opaque one, for a POST, a GET and a socket, and never asks the server', async () => {
