@@ -152,7 +152,10 @@ export async function startPageApp({
       // `sec-fetch-site: same-origin` vouches for. Anything else is refused.
       const sameOriginForm =
         req.headers.origin === 'null' && req.headers['sec-fetch-site'] === 'same-origin'
-      if (req.headers.host !== authority() || (req.headers.origin !== origin() && !sameOriginForm)) {
+      if (
+        req.headers.host !== authority() ||
+        (req.headers.origin !== origin() && !sameOriginForm)
+      ) {
         seen.refusedLogins += 1
         return html(res, 403, `<h1 id="refused">Refused: not this app's own address</h1>`)
       }
