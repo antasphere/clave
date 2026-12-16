@@ -228,6 +228,18 @@ function paneSlotTag(win) {
   })
 }
 
+/** The slot's tag once the page has painted: a served page keeps its loading
+ *  notice over the frame until its first load ends. */
+async function untilSlotWebview(win, ms = 6000) {
+  const t0 = Date.now()
+  let tag = await paneSlotTag(win)
+  while (tag !== 'WEBVIEW' && Date.now() - t0 < ms) {
+    await sleep(150)
+    tag = await paneSlotTag(win)
+  }
+  return tag
+}
+
 /** Home, from the page menu of the page on screen. */
 async function goHome(win) {
   await win.click('[aria-label="Page menu"]:visible')
@@ -266,7 +278,7 @@ export async function run(t) {
     let h = await untilAt(win, `${port}/`)
     t.equal(
       'the view is a web view, painted beside the terminal',
-      await paneSlotTag(win),
+      await untilSlotWebview(win),
       'WEBVIEW'
     )
     t.equal('CONTROL: at home the header names the declared title', h.title, 'Nav')
@@ -551,7 +563,7 @@ export async function run(t) {
     h = await untilAt(win, '/pages/dash.html', 'Dash')
     t.equal(
       'a file view is a web view too, painted beside the terminal',
-      await paneSlotTag(win),
+      await untilSlotWebview(win),
       'WEBVIEW'
     )
     t.check("at home the address line is the file's path", h.url.endsWith('/pages/dash.html'), h)
