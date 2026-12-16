@@ -24,6 +24,7 @@ import { pageId, toolbarOwner, usePageStore } from '../../store/page-store'
 import { useWorkspaceStore } from '../../store/workspace-store'
 import type { GroupPage } from '../../store/session-types'
 import { type FakeNode, withFakeDom } from '../../lib/fake-dom'
+import { variantPage } from '../../lib/page-variants'
 import { KeptPagesLayer } from './KeptPagesLayer'
 
 const page = (key: string): GroupPage => ({ key, id: key, title: key, serverId: 'local' })
@@ -134,6 +135,34 @@ describe('the layer of kept pages', () => {
       expect(usePageStore.getState().kept.kept).toEqual([pageId('local', board.key)])
       expect(keys()).toEqual([board.key])
       expect(frameOf(board.key) === frames.board).toBe(true)
+      await act(async () => root.unmount())
+    })
+  })
+
+  it('keeps a variant while a pin carries its page, and drops it when none does (PRDCT-6489)', async () => {
+    await withFakeDom(async (document) => {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container as unknown as HTMLElement)
+      const sync = { ...page('tasks/acme/sync'), variants: true }
+      const cycle01 = variantPage(sync, {
+        id: '01',
+        label: 'Cycle 01 · closed',
+        key: 'tasks/acme/sync~01'
+      })
+      const keys = (): string[] =>
+        container
+          .all()
+          .filter((n) => 'data-kept-page' in n.attributes)
+          .map((n) => n.attributes['data-kept-page']!)
+      usePageStore.getState().show(toolbarOwner('ws-a'), cycle01)
+      await act(async () => root.render(<Layer shown={cycle01} pins={[pinOf(sync, board)]} />))
+      expect(keys()).toEqual([cycle01.key])
+      expect(usePageStore.getState().kept.kept).toEqual([pageId('local', cycle01.key)])
+      // The page's add-on gone: its variant goes with it.
+      await act(async () => root.render(<Layer shown={cycle01} pins={[pinOf(board)]} />))
+      expect(usePageStore.getState().kept.kept).toEqual([])
+      expect(keys()).toEqual([])
       await act(async () => root.unmount())
     })
   })

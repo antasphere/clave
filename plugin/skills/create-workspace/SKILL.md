@@ -738,8 +738,11 @@ the file builds and serves the page, so it works the same for a connected server
   appear after the group's own; a group's own page with the same `id` wins. They are never
   written into the file. An add-on that names the project's workspace (`"workspace":
   "tasks.{{slug}}"`) may put a page on that workspace's toolbar (`"placement": "toolbar"`),
-  once; everywhere else it stays on the project's row. A group's own page has no
-  `placement`: the group's `toolbar` flag is its placement.
+  once; everywhere else it stays on the project's row. An add-on's page with `build` may
+  also say `"variants"`, a command that prints a list to choose from an arrow beside its
+  button, each entry built by the same `build` with `$PAGE_VARIANT` set to its id. A
+  group's own page has no `placement`: the group's `toolbar` flag is its placement. Nor
+  does it have `variants`: one written there is not read.
 
 ## How to use
 

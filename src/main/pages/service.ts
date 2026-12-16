@@ -21,6 +21,15 @@
  * kept in `<key>.log` beside the folder, its last `LOG_LINES` lines. A
  * `folder` page is served as it is, and watched itself.
  *
+ * A page with `variants` (PRDCT-6489) lists them on demand: its list command
+ * runs as a build does (a shell, the record's folder, its own process group)
+ * with neither `PAGE_DIR` nor `PAGE_VARIANT`, stopped after
+ * `VARIANTS_TIMEOUT_MS`, its output read by `parsePageVariants`. Listing
+ * builds nothing and holds nothing; two asks while one runs share it, and
+ * nothing is kept once it settled. A variant is a page like any other (its
+ * own key and folder, reached through the registry), built with
+ * `PAGE_VARIANT` set to its id; the page itself builds with it empty.
+ *
  * A watched path that does not exist yet is looked for again every
  * `RECHECK_MS` and watched from the moment it appears (its appearance is a
  * change): a parent's watch would hear every sibling's change, and a page
@@ -47,7 +56,8 @@ import {
   type FSWatcher
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { PageChanged, PageHold, PageState } from '@clave/contract/addons/model'
+import type { PageChanged, PageHold, PageState, PageVariants } from '@clave/contract/addons/model'
+import { parsePageVariants, splitVariantKey, variantKey } from '@clave/contract/addons/rules'
 import type { PageDefinition, PageRegistry, PagesService } from '@clave/server'
 import { PageRefusal } from '@clave/server'
 import { HOLD_TTL_MS, type PreviewHolds } from '../artefacts/preview-holds'
@@ -63,6 +73,10 @@ export const LOG_LINES = 200
 export const SETTLE_MS = 1_000
 /** How often a watched path that does not exist is looked for again. */
 export const RECHECK_MS = 30_000
+/** How long a page's list of variants may take to print. */
+export const VARIANTS_TIMEOUT_MS = 15_000
+/** How much a list of variants may print. */
+export const VARIANTS_MAX_BYTES = 512 * 1024
 
 export const NO_SUCH_PAGE = 'No such page on this server: open the group again.'
 
@@ -83,6 +97,7 @@ export interface PageServiceDeps {
   readonly timeoutMs?: number
   readonly recheckMs?: number
   readonly settleMs?: number
+  readonly variantsTimeoutMs?: number
 }
 
 export interface PageServiceHandle extends PagesService {
@@ -204,7 +219,12 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
   const timeoutMs = deps.timeoutMs ?? BUILD_TIMEOUT_MS
   const recheckMs = deps.recheckMs ?? RECHECK_MS
   const settleMs = deps.settleMs ?? SETTLE_MS
+  const variantsTimeoutMs = deps.variantsTimeoutMs ?? VARIANTS_TIMEOUT_MS
   const pages = new Map<string, Page>()
+  /** The list of a page in flight, by its key: a second ask awaits it. */
+  const listing = new Map<string, Promise<PageVariants>>()
+  /** The list commands running, killed on stop. */
+  const listChildren = new Set<ChildProcess>()
   const listeners = new Set<(event: PageChanged) => void>()
   let recheck: ReturnType<typeof setInterval> | null = null
   let stopRegistry: (() => void) | null = null
@@ -286,7 +306,12 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
     try {
       child = spawn(definition.build, {
         cwd: definition.cwd,
-        env: { ...(deps.env ?? process.env), PAGE_DIR: definition.dir },
+        env: {
+          ...(deps.env ?? process.env),
+          PAGE_DIR: definition.dir,
+          // A variant's id; empty for the page itself (PRDCT-6489).
+          PAGE_VARIANT: definition.variant ?? ''
+        },
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
         windowsHide: true
@@ -356,6 +381,91 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
       child.kill('SIGKILL')
     }
   }
+
+  /** A page's list of variants, its command run now: nothing built, nothing held. */
+  const listVariants = (definition: PageDefinition, command: string): Promise<PageVariants> =>
+    new Promise((resolve, reject) => {
+      const { PAGE_DIR: _dir, PAGE_VARIANT: _variant, ...env } = deps.env ?? process.env
+      void _dir
+      void _variant
+      const refuse = (detail: string): void =>
+        reject(new PageRefusal(`The list of « ${definition.title} » could not be read: ${detail}`))
+      let child: ChildProcess
+      try {
+        child = spawn(command, {
+          cwd: definition.cwd,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
+          windowsHide: true
+        })
+      } catch (error) {
+        refuse(error instanceof Error ? error.message : String(error))
+        return
+      }
+      listChildren.add(child)
+      const stdout: Buffer[] = []
+      let bytes = 0
+      let tooLong = false
+      let stderr = ''
+      let timedOut = false
+      const timer = setTimeout(() => {
+        timedOut = true
+        kill(child)
+      }, variantsTimeoutMs)
+      timer.unref?.()
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (tooLong) return
+        bytes += chunk.length
+        if (bytes > VARIANTS_MAX_BYTES) {
+          tooLong = true
+          kill(child)
+          return
+        }
+        stdout.push(chunk)
+      })
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderr = (stderr + chunk.toString('utf8')).slice(-4096)
+      })
+      let finished = false
+      const finish = (code: number | null, error?: Error): void => {
+        if (finished) return
+        finished = true
+        clearTimeout(timer)
+        listChildren.delete(child)
+        if (tooLong) {
+          reject(new PageRefusal('The list is too long.'))
+          return
+        }
+        if (timedOut) {
+          refuse(`it ran past ${Math.round(variantsTimeoutMs / 1000)} s`)
+          return
+        }
+        const lastLine = tailLines(stderr)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .at(-1)
+        if (error) {
+          refuse(lastLine ?? error.message)
+          return
+        }
+        if (code !== 0) {
+          refuse(lastLine ?? `it exited with ${code ?? 'a signal'}`)
+          return
+        }
+        const parsed = parsePageVariants(Buffer.concat(stdout).toString('utf8'))
+        if (!parsed.ok) {
+          reject(new PageRefusal(parsed.reason))
+          return
+        }
+        resolve({
+          variants: parsed.variants.map((v) => ({ ...v, key: variantKey(definition.key, v.id) })),
+          current: parsed.current
+        })
+      }
+      child.once('error', (error) => finish(null, error))
+      child.once('close', (code) => finish(code))
+    })
 
   /** Whether a window holds the page right now. */
   const held = (page: Page): boolean => {
@@ -526,6 +636,20 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
       return stateOf(page)
     },
     state: async (key) => stateOf(pageOf(key)),
+    variants: async (key) => {
+      if (splitVariantKey(key).variant !== null)
+        throw new PageRefusal('A variant has no list of its own.')
+      const { definition } = pageOf(key)
+      if (definition.variants === undefined) return { variants: [], current: null }
+      if (definition.variantsRefused) throw new PageRefusal(definition.variantsRefused)
+      const running = listing.get(key)
+      if (running) return running
+      const run = listVariants(definition, definition.variants).finally(() => {
+        listing.delete(key)
+      })
+      listing.set(key, run)
+      return run
+    },
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {
@@ -555,6 +679,7 @@ export function createPageService(deps: PageServiceDeps): PageServiceHandle {
         if (page.child) kill(page.child)
         deps.previews.holds.dropOwner(owner(page.definition.key))
       }
+      for (const child of [...listChildren]) kill(child)
     }
   }
 }

@@ -23,7 +23,7 @@ import {
 } from '@clave/server'
 import type { PageChanged } from '@clave/contract/addons/model'
 import { createPreviewHolds, HOLD_TTL_MS, LINGER_MS } from '../artefacts/preview-holds'
-import { createPageService, tailLines } from './service'
+import { createPageService, tailLines, type PageServiceDeps } from './service'
 
 let root: string
 beforeEach(() => {
@@ -108,7 +108,10 @@ interface Setup {
   holds: ReturnType<typeof createPreviewHolds>
 }
 
-function setup(definition: Partial<PageDefinition> = {}): Setup {
+function setup(
+  definition: Partial<PageDefinition> = {},
+  extra: Partial<PageServiceDeps> = {}
+): Setup {
   const registry = new PageRegistry(memoryWorkspaceFilesStorage(), join(root, 'pages'))
   const src = join(root, 'src')
   mkdirSync(src, { recursive: true })
@@ -147,7 +150,8 @@ function setup(definition: Partial<PageDefinition> = {}): Setup {
     previews: { holds, ready: () => {} },
     spawn,
     watch: watcher.watch,
-    env: {}
+    env: {},
+    ...extra
   })
   const events: PageChanged[] = []
   service.subscribe((e) => events.push(e))
@@ -573,4 +577,172 @@ describe('a build that runs past its time (verifier minor)', () => {
       files.close()
     }
   }, 15_000)
+})
+
+describe('a page’s variants (PRDCT-6489)', () => {
+  const LIST = 'list-cycles'
+  /** A page with variants, registered with the function that makes one. */
+  function withVariants(
+    definition: Partial<PageDefinition> = {},
+    extra: Partial<PageServiceDeps> = {}
+  ): Setup {
+    const s = setup({ variants: LIST, ...definition }, extra)
+    const page = s.registry.get(s.key)!
+    s.registry.register(page, (id) => {
+      const { variants: _v, variantsRefused: _r, ...base } = page
+      void _v
+      void _r
+      const key = `${s.key}~${id}`
+      return { ...base, key, dir: s.registry.dirOf(key), build: `make-board ${id}`, variant: id }
+    })
+    return s
+  }
+  const print = async (s: Setup, at: number, text: string, code = 0): Promise<void> => {
+    s.children[at]!.stdout.write(text)
+    await vi.advanceTimersByTimeAsync(0)
+    s.children[at]!.close(code)
+  }
+  const LISTED = JSON.stringify({
+    variants: [
+      { id: '02', label: 'Cycle 02 · at the gate' },
+      { id: '01', label: 'Cycle 01 · closed' }
+    ],
+    current: '02'
+  })
+
+  it('builds the page with PAGE_VARIANT empty, and a variant with its id into its own folder', async () => {
+    const s = withVariants()
+    await s.service.hold(s.key)
+    expect(s.children[0]!.options.env?.PAGE_VARIANT).toBe('')
+    const variant = `${s.key}~02`
+    const t = withVariants()
+    await t.service.hold(variant)
+    expect(t.children).toHaveLength(1)
+    expect(t.children[0]!.command).toBe('make-board 02')
+    expect(t.children[0]!.options.env).toMatchObject({
+      PAGE_DIR: t.registry.dirOf(variant),
+      PAGE_VARIANT: '02'
+    })
+    expect(t.registry.dirOf(variant)).not.toBe(t.registry.dirOf(t.key))
+    // The page itself is left unbuilt.
+    expect((await t.service.state(t.key)).phase).toBe('idle')
+    expect(t.events.every((e) => e.key === variant)).toBe(true)
+  })
+
+  it('runs the list in the page’s folder with neither PAGE_DIR nor PAGE_VARIANT, and answers each variant with its key', async () => {
+    const s = withVariants({}, { env: { HOME: '/home/a', PAGE_DIR: '/x', PAGE_VARIANT: 'y' } })
+    const asked = s.service.variants(s.key)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.children).toHaveLength(1)
+    expect(s.children[0]!.command).toBe(LIST)
+    expect(s.children[0]!.options.cwd).toBe(root)
+    expect(s.children[0]!.options.env).toEqual({ HOME: '/home/a' })
+    await print(s, 0, LISTED)
+    await expect(asked).resolves.toEqual({
+      variants: [
+        { id: '02', label: 'Cycle 02 · at the gate', key: `${s.key}~02` },
+        { id: '01', label: 'Cycle 01 · closed', key: `${s.key}~01` }
+      ],
+      current: '02'
+    })
+  })
+
+  it('refuses a list that exits non-zero, with its last error line or its exit', async () => {
+    const s = withVariants()
+    const first = s.service.variants(s.key)
+    await vi.advanceTimersByTimeAsync(0)
+    s.children[0]!.child.stderr!.emit('data', Buffer.from('warming up\nno record here\n\n'))
+    s.children[0]!.close(2)
+    await expect(first).rejects.toThrow('The list of « Board » could not be read: no record here')
+    const second = s.service.variants(s.key)
+    await vi.advanceTimersByTimeAsync(0)
+    s.children[1]!.close(3)
+    await expect(second).rejects.toThrow(
+      'The list of « Board » could not be read: it exited with 3'
+    )
+    await expect(second).rejects.toMatchObject({ name: 'PageRefusal' })
+  })
+
+  it('stops a list past fifteen seconds and says so', async () => {
+    const s = withVariants()
+    const asked = s.service.variants(s.key)
+    const caught = asked.catch((e: Error) => e)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(((await caught) as Error).message).toBe(
+      'The list of « Board » could not be read: it ran past 15 s'
+    )
+  })
+
+  it('refuses an output that is not the shape, and one past 512 KB', async () => {
+    const s = withVariants()
+    const bad = s.service.variants(s.key)
+    await vi.advanceTimersByTimeAsync(0)
+    await print(s, 0, 'Cycle 02\n')
+    await expect(bad).rejects.toThrow(
+      'The list is not JSON of the shape { "variants": [{ "id", "label" }] }.'
+    )
+    const long = s.service.variants(s.key)
+    const caught = long.catch((e: Error) => e)
+    await vi.advanceTimersByTimeAsync(0)
+    s.children[1]!.stdout.write('x'.repeat(512 * 1024 + 1))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(((await caught) as Error).message).toBe('The list is too long.')
+  })
+
+  it('runs one list for two asks at once, and none is kept once it settled', async () => {
+    const s = withVariants()
+    const one = s.service.variants(s.key)
+    const two = s.service.variants(s.key)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.children).toHaveLength(1)
+    await print(s, 0, LISTED)
+    expect(await one).toEqual(await two)
+    const three = s.service.variants(s.key)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.children).toHaveLength(2)
+    await print(s, 1, LISTED)
+    await three
+  })
+
+  it('builds nothing and moves no state while it lists', async () => {
+    const s = withVariants()
+    const asked = s.service.variants(s.key)
+    await vi.advanceTimersByTimeAsync(0)
+    await print(s, 0, LISTED)
+    await asked
+    expect(s.children.map((c) => c.command)).toEqual([LIST])
+    expect(s.events).toEqual([])
+    expect(await s.service.state(s.key)).toMatchObject({ phase: 'idle', rendered: false })
+    // The first open still builds: listing never counted as one.
+    await s.service.hold(s.key)
+    expect(s.children.map((c) => c.command)).toEqual([LIST, 'make-board'])
+  })
+
+  it('refuses a variant’s own key, and answers an empty list for a page with no variants, spawning nothing', async () => {
+    const s = withVariants()
+    await expect(s.service.variants(`${s.key}~02`)).rejects.toThrow(
+      'A variant has no list of its own.'
+    )
+    const plain = setup()
+    await expect(plain.service.variants(plain.key)).resolves.toEqual({
+      variants: [],
+      current: null
+    })
+    expect(plain.children).toHaveLength(0)
+    expect(s.children).toHaveLength(0)
+  })
+
+  it('refuses a list the registry refused, without running it', async () => {
+    const s = withVariants({ variantsRefused: 'The value of {{slug}} holds a caret' })
+    await expect(s.service.variants(s.key)).rejects.toThrow('The value of {{slug}} holds a caret')
+    expect(s.children).toHaveLength(0)
+  })
+
+  it('kills a list still running when the service stops', async () => {
+    const s = withVariants()
+    const caught = s.service.variants(s.key).catch((e: Error) => e)
+    await vi.advanceTimersByTimeAsync(0)
+    s.service.stop()
+    expect(((await caught) as Error).message).toMatch(/could not be read: it exited with a signal/)
+  })
 })

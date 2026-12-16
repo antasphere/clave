@@ -13,4 +13,5 @@ export const AddonsLive = HttpApiBuilder.group(ClaveApi, 'addons', (handlers) =>
     .handle('releasePage', HttpCqrs.command(A.ReleasePage))
     .handle('rebuildPage', HttpCqrs.command(A.RebuildPage))
     .handle('pageState', HttpCqrs.query(A.GetPageState))
+    .handle('pageVariants', HttpCqrs.query(A.ListPageVariants))
 )

@@ -449,6 +449,8 @@ export interface ClaveFilePageData {
   source?: string
   /** An add-on's page declared for its workspace's toolbar (PRDCT-6340); never written. */
   placement?: 'toolbar'
+  /** An add-on's page that offers variants (PRDCT-6489); never written. */
+  variants?: boolean
 }
 
 /** A routine as the file carries it (ADR 0004), its paths absolute once read. */
@@ -946,6 +948,14 @@ export interface PageStateData {
   error: string | null
 }
 
+/** The variants a page offers (PRDCT-6489); mirrors `PageVariants` of the contract.
+ *  Each is a page of its own, `key` its page key. */
+export interface PageVariantsData {
+  variants: { id: string; label: string; key: string }[]
+  /** The id the page itself shows when no variant is chosen. */
+  current: string | null
+}
+
 /** The window's road to a group's pages (PRDCT-6246), on the server that serves them. */
 export interface PagesAPI {
   /** Hold a page (its first open builds it); call again with the holdId before
@@ -959,6 +969,8 @@ export interface PagesAPI {
   /** Build the page again now (the view's reload). */
   rebuild(serverId: string, key: string): Promise<PageStateData>
   state(serverId: string, key: string): Promise<PageStateData>
+  /** The variants a page offers, its list command run now (PRDCT-6489). */
+  variants(serverId: string, key: string): Promise<PageVariantsData>
   /** A page's build moved or its folder changed (`updated`), on any server. */
   onChanged(
     callback: (

@@ -14,6 +14,7 @@ import {
   GetPageState,
   HoldPage,
   ListAddons,
+  ListPageVariants,
   PageRefused,
   RebuildPage,
   ReleasePage,
@@ -79,5 +80,6 @@ export const addonHandlers = [
   ),
   CommandHandler.make(ReleasePage, (p) => plain((pages) => pages.release(p.key, p.holdId))),
   CommandHandler.make(RebuildPage, (p) => page((pages) => pages.rebuild(p.key))),
-  QueryHandler.make(GetPageState, (p) => page((pages) => pages.state(p.key)))
+  QueryHandler.make(GetPageState, (p) => page((pages) => pages.state(p.key))),
+  QueryHandler.make(ListPageVariants, (p) => page((pages) => pages.variants(p.key)))
 ] as const

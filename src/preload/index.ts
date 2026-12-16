@@ -58,7 +58,8 @@ import type {
   ProviderConnection,
   ProviderConnectionAddInput,
   TabProjectsRead,
-  PageStateData
+  PageStateData,
+  PageVariantsData
 } from './index.d'
 import { createMethodRouter, type Endpoint } from '@clave/client/router'
 import { dualListener, workspaceStatePick, type WorkspaceStateFold } from './dual-listener'
@@ -2089,6 +2090,10 @@ const electronAPI = {
     ),
     state: viaServerOnly(async ({ api }, _serverId: string, key: string) =>
       loose<PageStateData>(await api.addons.pageState(key))
+    ),
+    // PRDCT-6489: the variants a page offers, its list run at the ask.
+    variants: viaServerOnly(async ({ api }, _serverId: string, key: string) =>
+      loose<PageVariantsData>(await api.addons.pageVariants(key))
     ),
     // Main never sends on this channel: the push side alone delivers.
     onChanged: (
