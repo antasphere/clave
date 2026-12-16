@@ -392,6 +392,16 @@ describe('the proxy of a server pages: the relay', () => {
     expect(fake.seen.at(-1)!.url).toMatch(/^\/forward\/[0-9a-f]{32}\/a\/\.\.\/b$/)
   })
 
+  it('refuses a request line whose address has a user part (400), and asks nothing', async () => {
+    // An address with credentials in it is never a page's own: it would
+    // read as one host to a person and as another to a parser.
+    for (const url of [`http://user@${PAGE}/`, `http://user:secret@${PAGE}/`]) {
+      expect((await ask(url, { headers: { host: PAGE } })).status).toBe(400)
+    }
+    expect(fake.seen).toHaveLength(0)
+    expect(holds).toHaveLength(0)
+  })
+
   it('hands two encoded Set-Cookie lines to the page as two headers, and never a raw one', async () => {
     const answer = await ask(`http://${PAGE}/cookies`)
     expect(answer.headers['set-cookie']).toEqual([
