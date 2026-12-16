@@ -1,7 +1,8 @@
-import { isRemoteKey, canOpenRemotePage } from '../../lib/fleet-identity'
+import { isRemoteKey, ownerOf, remotePageRoad } from '../../lib/fleet-identity'
 import { useSessionStore, type SessionGroup } from '../../store/session-store'
 import { ensureGroupTerminalRunning } from '../../lib/group-terminal'
 import { WebViewPane } from './WebViewPane'
+import { ViewRefusal } from './ViewRefusal'
 
 /**
  * A group's attached web view (group.view) — shown in place of the tiled
@@ -35,15 +36,12 @@ export function GroupViewPanel({
     servingSessionId ? s.sessions.some((x) => x.id === servingSessionId && x.alive) : false
   )
   if (!view) return null
-  if (isRemoteKey(group.id) && !canOpenRemotePage(view.url))
-    return (
-      <div className="p-4 text-sm text-text-secondary">
-        This preview uses a server-local address. Open a reachable preview supplied by Contremaitre.
-        <button className="btn-secondary" onClick={() => setActiveGroupView(null)}>
-          Back to sessions
-        </button>
-      </div>
-    )
+  // A server's page (PRDCT-4500): one on the server's own loopback is shown
+  // through that server, one on another host as this Mac's own, and the two
+  // it cannot carry say so.
+  const road = isRemoteKey(group.id) ? remotePageRoad(view.url) : null
+  if (road === 'https-loopback' || road === 'file')
+    return <ViewRefusal road={road} onBack={() => setActiveGroupView(null)} />
 
   return (
     <WebViewPane
@@ -51,6 +49,7 @@ export function GroupViewPanel({
       title={view.title || group.name}
       backLabel="Sessions"
       active={active}
+      serverId={road === 'server' ? ownerOf(group.id) : undefined}
       onBack={() => setActiveGroupView(null)}
       start={
         linkedTerminal
