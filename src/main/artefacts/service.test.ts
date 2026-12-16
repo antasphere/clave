@@ -12,7 +12,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { ForwardRegistry } from '@clave/server/forward-registry'
 import type { ArtefactEvent } from '@clave/contract/artefacts'
@@ -149,6 +149,7 @@ function setup(
     cli?: boolean
     autoInstall?: boolean
     fetch?: typeof globalThis.fetch
+    nameWith?: (text: string, sessionId: string) => Promise<string | null>
   } = {}
 ): Setup {
   const root = mkdtempSync(join(tmpdir(), 'clave-artefact-service-'))
@@ -192,6 +193,7 @@ function setup(
       return child
     },
     ...(options.fetch && { fetch: options.fetch }),
+    ...(options.nameWith && { nameWith: options.nameWith }),
     now: () => at,
     log: (line) => logged.push(line)
   })
@@ -287,6 +289,112 @@ describe('opening an artefact', () => {
         artefacts: [file, expect.objectContaining({ target: single })]
       })
     ])
+  })
+
+  // PRDCT-6516: four pages of one session read « page », « page », « guide »,
+  // « guides »: the folders they were opened from. A page names itself.
+  it("names a page by its own title, and by its folder's above a folder that says nothing", async () => {
+    const asked: string[] = []
+    const { service, root } = setup({
+      nameWith: async (text) => {
+        asked.push(text)
+        return 'never used'
+      }
+    })
+    const page = join(root, 'live-memory', 'page')
+    mkdirSync(page, { recursive: true })
+    writeFileSync(
+      join(page, 'index.html'),
+      '<!doctype html><html><head><title>Why a parcel\n  misses its truck &amp; when</title></head><body><svg><title>a mark</title></svg><h1>x</h1></body></html>'
+    )
+    expect((await service.open('s1', page)).title).toBe('Why a parcel misses its truck & when')
+    // The page named itself: no helper is asked.
+    await settle(20)
+    expect(asked).toEqual([])
+    // No title of its own and no helper answer yet: the folder above `page`.
+    const bare = join(root, 'depot-notes', 'page')
+    mkdirSync(bare, { recursive: true })
+    writeFileSync(
+      join(bare, 'index.html'),
+      '<title>Document</title><svg><title>a mark</title></svg>'
+    )
+    expect((await service.open('s2', bare)).title).toBe('depot-notes')
+  })
+
+  it('asks the helper to name a page with no title, once, and tells the new name', async () => {
+    const asked: Array<[string, string]> = []
+    let answer: (name: string | null) => void = () => {}
+    const { service, root, events, storage } = setup({
+      nameWith: (text, sessionId) => {
+        asked.push([text, sessionId])
+        return new Promise((resolve) => {
+          answer = resolve
+        })
+      }
+    })
+    const folder = join(root, 'out')
+    mkdirSync(folder)
+    writeFileSync(
+      join(folder, 'index.html'),
+      '<body><style>p{color:red}</style><h1>Late parcels</h1><p>One in forty &mdash; a day late.</p><script>let a = "<p>no</p>"</script></body>'
+    )
+    const opened = await service.open('s1', folder)
+    expect(opened.title).toBe(basename(root))
+    expect(asked).toEqual([['Late parcels One in forty — a day late.', 's1']])
+    answer('Late parcels at the depot')
+    await settle(20)
+    const named = { ...opened, title: 'Late parcels at the depot' }
+    expect(events.filter((e) => e._tag === 'artefact.changed').at(-1)).toEqual({
+      _tag: 'artefact.changed',
+      sessionId: 's1',
+      artefact: named,
+      artefacts: [named]
+    })
+    expect(JSON.parse(storage.text!).artefacts.s1.title).toBe('Late parcels at the depot')
+    // Opened again, it keeps the helper's name and the helper is not asked twice.
+    expect((await service.open('s1', folder)).title).toBe('Late parcels at the depot')
+    expect(asked).toHaveLength(1)
+  })
+
+  it("keeps the folder's name when the helper has none, and drops an answer that comes too late", async () => {
+    const answers: Array<(name: string | null) => void> = []
+    const { service, root, deck, events } = setup({
+      nameWith: () => new Promise((resolve) => answers.push(resolve))
+    })
+    const first = await service.open('s1', deck)
+    answers[0]!(null)
+    await settle(20)
+    expect((await service.list()).map((a) => a.title)).toEqual(['deck'])
+    // A page closed before its name came: the answer names nothing.
+    const other = join(root, 'other')
+    mkdirSync(other)
+    writeFileSync(join(other, 'index.html'), '<p>words</p>')
+    await service.open('s2', other)
+    await service.close('s2')
+    const before = events.length
+    answers[1]!('Too late')
+    await settle(20)
+    expect(events.length).toBe(before)
+    expect((await service.list()).map((a) => a.title)).toEqual([first.title])
+  })
+
+  it('reads the title again when a turn ends: a page the agent rewrote takes its new name', async () => {
+    const { service, deck, events, emitState } = setup({ cli: false })
+    service.start()
+    await service.open('s1', deck)
+    emitState('s1', 'working')
+    writeFileSync(
+      join(deck, 'index.html'),
+      '<head><title>The night depot</title></head><h1>deck</h1>'
+    )
+    emitState('s1', 'idle')
+    expect((await service.list())[0]!.title).toBe('The night depot')
+    const told = events.filter((e) => e._tag === 'artefact.changed')
+    expect(told).toHaveLength(2)
+    // A turn that left the title as it was tells nothing more.
+    emitState('s1', 'working')
+    emitState('s1', 'idle')
+    expect(events.filter((e) => e._tag === 'artefact.changed')).toHaveLength(2)
   })
 
   it('asked to present, tells the windows so right after the change, and only then (PRDCT-4980)', async () => {

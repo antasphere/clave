@@ -143,6 +143,7 @@ import {
 // ── PRDCT-4472: the artefacts of this server's sessions, and the pages it forwards ──
 import { ForwardRegistry } from '@clave/server/forward-registry'
 import { REGISTRY_ENV, createArtefactService } from './artefacts/service'
+import { pageNamer } from './artefacts/page-namer'
 // ── PRDCT-6246: the pages of its groups, built here, served by the artefacts' previews ──
 import { servePages } from './pages/service'
 import { viewerCommand } from './artefacts/slideless-viewer-command'
@@ -591,6 +592,8 @@ async function main(): Promise<void> {
     },
     // A test instance never reaches npm: it installs only from the fixture registry it was given.
     autoInstall: !TEST_NO_ACTIVATE || Boolean(process.env[REGISTRY_ENV]),
+    // PRDCT-6516: a page with no title of its own is named by a helper.
+    nameWith: pageNamer(recordOf),
     log: (line) => log(line)
   })
   const pages = servePages(workspaceFilesInstance.pages, artefacts, { log: (line) => log(line) })

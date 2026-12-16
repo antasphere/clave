@@ -2,7 +2,7 @@
 
 Every one-shot model call Clave makes on its own (no tab, no person typing) is a
 **helper**: tab titles, exchange digests, work-card titles, commit messages, push
-summaries (PRDCT-4326), permission explanations, Folio's spoken renderings and page titles. One registry declares them, one runner runs them.
+summaries (PRDCT-4326), permission explanations, Folio's spoken renderings and page titles, the names of the pages shown beside a session. One registry declares them, one runner runs them.
 
 | File          | What it holds                                                                            |
 | ------------- | ---------------------------------------------------------------------------------------- |
@@ -12,6 +12,7 @@ summaries (PRDCT-4326), permission explanations, Folio's spoken renderings and p
 | `digests.ts`  | the exchange digest and the work-card title (`exchange-digest.ts` calls them)            |
 | `git.ts`      | the commit message and the push summary (`git-manager.ts` calls them)                    |
 | `folio.ts`    | Folio's spoken rendering and page title (`exchange-digest.ts` calls them)                |
+| `artefact.ts` | the name of a page with no `<title>` (`artefacts/page-namer.ts` calls it, PRDCT-6516)    |
 
 The prompt helpers every builder shares (`asData`, `replyLines`, the system preamble,
 `HelperFailureReason`) live in `src/shared/helper-prompt.ts`, so the shared digest
@@ -45,8 +46,8 @@ helper the catalog does not name.
 
 Nothing in the runner changes for a new helper. Priorities today: permission explainer
 100 (`explainer.ts`; a person is waiting on the card, PRDCT-4331), commit message 80, tab title 70,
-spoken rendering 60 (`folio.ts`; a person is waiting to hear the answer), page title 50, push
-summary 40, exchange digest 30, work digest 20.
+spoken rendering 60 (`folio.ts`; a person is waiting to hear the answer), page title 50, page
+name 45 (`artefact.ts`; the page is already shown under its folder's name), push summary 40, exchange digest 30, work digest 20.
 
 Only `background` helpers (the two digests) count against `MAX_RUNNING_HELPERS`, and the
 two digests share the pool `digests` of two: a title, a git call or a prompt a person
@@ -68,7 +69,7 @@ unreadable reply; the git helpers one retry after any failure, a timeout include
   any conversation; `session-history/index.ts` keeps it out of the history by the
   prompt's first words (`TITLE_HELPER_MARKER`, `DIGEST_HELPER_MARKER`,
   `WORK_DIGEST_MARKER`, `GIT_HELPER_MARKER`, `PERMISSION_EXPLAINER_MARKER`,
-  `SPOKEN_MARKER`, `PAGE_TITLE_MARKER`). A new helper
+  `SPOKEN_MARKER`, `PAGE_TITLE_MARKER`, `ARTEFACT_NAME_MARKER`). A new helper
   adds its marker there.
 - **No Electron.** The standalone server loads the runner with the title generator and
   the exchange digest (`sessions/host-graph.test.ts`).

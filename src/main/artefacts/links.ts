@@ -147,6 +147,18 @@ export class ArtefactLinks {
     return dropped
   }
 
+  /** Gives one of the session's artefacts another name, where it stands:
+   *  answers whether the document changed (PRDCT-6516). */
+  retitle(sessionId: string, target: string, title: string): boolean {
+    const links = this.read()
+    const own = links[sessionId]
+    const at = own?.findIndex((l) => l.target === target) ?? -1
+    if (!own || at < 0 || own[at]!.title === title) return false
+    own[at] = { ...own[at]!, title }
+    this.write(links)
+    return true
+  }
+
   /** Lets go of one of the session's artefacts, or of them all: answers what went. */
   remove(sessionId: string, target?: string): ArtefactLink[] {
     const links = this.read()
