@@ -265,20 +265,39 @@ describe('the page beside a tab', () => {
     expect(JSON.parse(memory.get('clave-artefact-view')!).front.t3).toBeUndefined()
   })
 
-  it('prunes the page records against the tabs it is given, machine by machine', () => {
+  it('never prunes the page records, and keeps the split of a tab that has one', () => {
     const view = {
       hidden: {},
-      split: { kept: 0.4, gone: 0.4 },
-      pageHidden: { kept: PAGE, gone: PAGE, [REMOTE]: PAGE },
-      front: { kept: 'page' as const, gone: 'page' as const }
+      split: { fronted: 0.4, closed: 0.4, bare: 0.4, [REMOTE]: 0.4 },
+      pageHidden: { closed: PAGE, [REMOTE]: PAGE },
+      front: { fronted: 'page' as const }
     }
-    // Without the tabs the page records are not judged.
-    expect(mod.pruneView(view, new Set(), new Set(['local']))).toEqual(view)
-    expect(mod.pruneView(view, new Set(), new Set(['local']), new Set(['kept']))).toEqual({
-      hidden: {},
-      split: { kept: 0.4, gone: 0.4 },
-      pageHidden: { kept: PAGE, [REMOTE]: PAGE },
-      front: { kept: 'page' }
+    expect(mod.pruneView(view, new Set(), new Set(['local']))).toEqual({
+      ...view,
+      // `bare` has no artefact listed and no page record: its split goes.
+      split: { fronted: 0.4, closed: 0.4, [REMOTE]: 0.4 }
     })
+  })
+
+  it('an artefact shown again comes in front of the page; one hidden leaves the front alone', () => {
+    const store = mod.useArtefactStore.getState()
+    store.showPage('t4')
+    store.setHidden('t4', '2026-12-16T09:00:00.000Z')
+    expect(mod.useArtefactStore.getState().front.t4).toBe('page')
+    store.setHidden('t4', null)
+    expect(mod.useArtefactStore.getState().front.t4).toBe('artefact')
+    expect(JSON.parse(memory.get('clave-artefact-view')!).front.t4).toBe('artefact')
+  })
+
+  it('the page divider keeps its split, and records the page for a tab with no record', () => {
+    const store = mod.useArtefactStore.getState()
+    store.splitPage('t5', 0.9)
+    expect(mod.useArtefactStore.getState().split.t5).toBe(0.75)
+    expect(mod.useArtefactStore.getState().front.t5).toBe('page')
+    // A record that is there is left as it is: the divider is no pick.
+    mod.useArtefactStore.setState({ front: { t6: 'artefact' } })
+    mod.useArtefactStore.getState().splitPage('t6', 0.5)
+    expect(mod.useArtefactStore.getState().front.t6).toBe('artefact')
+    expect(JSON.parse(memory.get('clave-artefact-view')!).split.t6).toBe(0.5)
   })
 })

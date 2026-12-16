@@ -203,7 +203,14 @@ export function initNavigationHistory(): () => void {
       if (state.activeWorkspaceId !== prev.activeWorkspaceId) changed()
     }),
     useArtefactStore.subscribe((state, prev) => {
-      if (state.artefacts !== prev.artefacts || state.hidden !== prev.hidden) changed()
+      if (
+        state.artefacts !== prev.artefacts ||
+        state.hidden !== prev.hidden ||
+        // PRDCT-6508: which of a tab's page and its artefact shows beside it.
+        state.pageHidden !== prev.pageHidden ||
+        state.front !== prev.front
+      )
+        changed()
     }),
     useLinkedDocumentStore.subscribe((state, prev) => {
       if (state.documents !== prev.documents) changed()
@@ -235,7 +242,7 @@ interface NavigationSnapshot {
     groupView: string | null
     /** `page:<pluginId>/<actionId>` or `panel:<pluginId>/<panelId>` */
     plugin: string | null
-    /** `artefact:<target>` or `document:<id>` per session tab */
+    /** `artefact:<target>`, `document:<id>` or `page:<address>` per session tab */
     beside: Record<string, string | null> | null
   }>
 }

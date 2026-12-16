@@ -102,8 +102,8 @@ const homePath = (p: string): string => p.replace(/^\/Users\/[^/]+/, '~')
  * it: an exos wave page links its lanes, a board links its cycles, a report on
  * disk links its siblings. The guest keeps that trail as a history of its own,
  * so the bar carries what a page that links needs (back and forward, home in
- * its menu) and names the page the reader is actually on rather than the one the sidebar
- * declared. Which links stay in the pane and which leave for the browser is
+ * its menu) and names the page the reader is actually on rather than the one
+ * the sidebar declared. Which links stay in the pane and which leave for the browser is
  * the main process's rule (view-guests.ts). The trail is the reader's and is
  * never persisted; the guest's cookies and storage are (one shared browser
  * profile for every view, so a dashboard's sign-in survives a restart).
@@ -459,8 +459,8 @@ export function WebViewPane({
           <PageGuest
             // A guest's profile is fixed once it has loaded, so a change of
             // profile (the page moved to or from the server's localhost) is
-            // a new guest too.
-            // A new address is a new guest with a new history (PRDCT-6508).
+            // a new guest too, and so is a new address, with a new history
+            // (PRDCT-6508).
             key={`${partition ?? 'view'}:${url}:${nonce}`}
             ref={guestRef}
             src={home}

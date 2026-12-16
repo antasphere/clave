@@ -478,7 +478,7 @@ export function TerminalGrid(): React.JSX.Element {
               label="Resize page"
               split={split}
               focusable={showing}
-              onSplit={(value) => useArtefactStore.getState().setSplit(id, value)}
+              onSplit={(value) => useArtefactStore.getState().splitPage(id, value)}
             />
             <SessionPagePanel session={session} active={showing} />
           </div>

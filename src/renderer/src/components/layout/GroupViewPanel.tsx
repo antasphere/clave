@@ -8,7 +8,8 @@ import { ViewRefusal } from './ViewRefusal'
  * A group's attached web view (group.view) — shown in place of the tiled
  * session mosaic when the group is clicked. Thin adapter over WebViewPane:
  * the start action runs the group terminal that serves the page, and the
- * bar's close (« Back to sessions ») returns to the mosaic. The probe/header/frame machinery lives in the pane.
+ * bar's close (« Back to sessions ») returns to the mosaic. The
+ * probe/header/frame machinery lives in the pane.
  *
  * A terminal the `.clave` declared `auto` starts unasked the first time the
  * pane finds its server down: clicking a project group means "show me the

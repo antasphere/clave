@@ -6,7 +6,7 @@ import {
   type SettingsSection
 } from '../store/session-store'
 import { findWorkspace, useWorkspaceStore } from '../store/workspace-store'
-import { isShown, useArtefactStore } from '../store/artefact-store'
+import { isShown, panelOf, useArtefactStore, type PanelFront } from '../store/artefact-store'
 import { useLinkedDocumentStore } from '../store/linked-document-store'
 import { pluginPanels, usePluginUIStore } from '../components/plugins/plugin-ui-store'
 import type { PluginRecord } from '../../../main/plugins/plugin-store'
@@ -80,16 +80,35 @@ function coveringPlugin(): PlacePlugin | null {
   return pluginRunning(panel, records) ? panel : null
 }
 
+/** Which of a tab's page and its artefact the slot beside it shows, as TerminalGrid asks
+ *  it (`panelOf`, PRDCT-6508), and the tab's page address. */
+function panelBeside(sessionId: string): { panel: PanelFront | null; page: string | null } {
+  const { artefacts, hidden, pageHidden, front } = useArtefactStore.getState()
+  const artefact = artefacts[sessionId]
+  const page =
+    useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.view?.url ?? null
+  const panel = panelOf({
+    page,
+    artefact: !!artefact,
+    artefactShown: !!artefact && isShown(artefact, hidden),
+    pageHidden: pageHidden[sessionId],
+    front: front[sessionId]
+  })
+  return { panel, page }
+}
+
 /** What the pane draws beside a session shown alone, in TerminalGrid's order: its visible
- *  linked document first, else its artefact when shown, else nothing. */
+ *  linked document first, else the one of its artefact and its page the slot shows, else
+ *  nothing. */
 function cardBeside(sessionId: string): BesideCard | null {
   const doc = useLinkedDocumentStore
     .getState()
     .documents.find((d) => d.sessionId === sessionId && !d.hidden)
   if (doc) return { kind: 'document', id: doc.id }
-  const { artefacts, hidden } = useArtefactStore.getState()
-  const artefact = artefacts[sessionId]
-  if (artefact && isShown(artefact, hidden)) {
+  const { panel, page } = panelBeside(sessionId)
+  if (panel === 'page' && page !== null) return { kind: 'page', id: page }
+  const artefact = useArtefactStore.getState().artefacts[sessionId]
+  if (panel === 'artefact' && artefact) {
     return { kind: 'artefact', id: artefact.target, openedAt: artefact.openedAt }
   }
   return null
@@ -193,21 +212,31 @@ async function applyBeside(
     if (!Object.hasOwn(beside, sessionId)) continue
     const card = beside[sessionId]
     // What shows now, read as `readPlace` reads it: the visible document first, then the
-    // shown artefact.
+    // one of the artefact and the page the slot shows.
     if (besideAction(card, cardBeside(sessionId), seen) === 'leave') continue
     const visible = documents.filter((d) => d.sessionId === sessionId && !d.hidden)
     if (card === null) {
-      const { artefacts, hidden, setHidden } = useArtefactStore.getState()
+      // Nothing showed: both the artefact and the page are hidden, whichever is in front,
+      // or hiding the one would only uncover the other.
+      const { artefacts, hidden, setHidden, hidePage } = useArtefactStore.getState()
       const shown = artefacts[sessionId]
       if (shown && isShown(shown, hidden)) setHidden(sessionId, shown.openedAt)
+      const { page } = panelBeside(sessionId)
+      if (page !== null) hidePage(sessionId, page)
       for (const doc of visible) setDocumentHidden(doc.id, doc.revision, true)
     } else if (card.kind === 'artefact') {
       const store = useArtefactStore.getState()
       if (!(store.lists[sessionId] ?? []).some((a) => a.target === card.id)) continue
       if (store.artefacts[sessionId]?.target !== card.id) store.pick(sessionId, card.id)
-      const after = useArtefactStore.getState()
-      const shown = after.artefacts[sessionId]
-      if (shown && !isShown(shown, after.hidden)) after.setHidden(sessionId, null)
+      // Shown again and in front of the tab's page: `setHidden` gives it the front.
+      if (panelBeside(sessionId).panel !== 'artefact') {
+        useArtefactStore.getState().setHidden(sessionId, null)
+      }
+      for (const doc of visible) setDocumentHidden(doc.id, doc.revision, true)
+    } else if (card.kind === 'page') {
+      // The page the tab has now, when it is still the one of the place.
+      if (panelBeside(sessionId).page !== card.id) continue
+      useArtefactStore.getState().showPage(sessionId)
       for (const doc of visible) setDocumentHidden(doc.id, doc.revision, true)
     } else {
       const doc = documents.find((d) => d.id === card.id && d.sessionId === sessionId)
@@ -365,6 +394,7 @@ export type PlaceKind =
   | 'ongoing'
   | 'artefact'
   | 'document'
+  | 'page'
 
 const lastSegment = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path
 
@@ -386,6 +416,10 @@ function cardTitle(sessionId: string, card: BesideCard): string {
   if (card.kind === 'document') {
     const doc = useLinkedDocumentStore.getState().documents.find((d) => d.id === card.id)
     return doc?.title ?? 'Document'
+  }
+  if (card.kind === 'page') {
+    const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId)
+    return session?.view?.title || 'Page'
   }
   const artefact = useArtefactStore.getState().lists[sessionId]?.find((a) => a.target === card.id)
   return artefact?.title ?? lastSegment(card.id)

@@ -49,12 +49,14 @@ export function initServedToolsEvents(): void {
   })
   api.onSessionPageChanged?.(({ id, page, servingSessionId }) => {
     const store = useSessionStore.getState()
-    const tab = store.sessions.find((s) => s.id === id)
-    if (!tab) return
+    if (!store.sessions.some((s) => s.id === id)) return
     // PRDCT-6508: a page attached shows beside the tab's chat, at once when
-    // the tab is on screen; a page detached takes its records with it.
-    if (page && page.url !== tab.view?.url) useArtefactStore.getState().showPage(id)
-    else if (!page) useArtefactStore.getState().forgetPage(id)
+    // the tab is on screen, and again when the person had closed it (an agent
+    // asked to show it once more attaches the same address); a page detached
+    // takes its records with it. The event is an attach or a detach, or this
+    // tab's serving terminal started again from its own pane, which shows already.
+    if (page) useArtefactStore.getState().showPage(id)
+    else useArtefactStore.getState().forgetPage(id)
     store.applyServedPage(
       id,
       page

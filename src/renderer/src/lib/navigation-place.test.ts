@@ -12,7 +12,16 @@ import { useWorkspaceStore } from '../store/workspace-store'
 import type { FileTab, Session } from '../store/session-types'
 import type { Workspace } from '../../../shared/workspace-types'
 import type { Place } from './navigation-history'
-import { placeAlive, placeAsShown, placeLabel, tabOfPlace } from './navigation-place'
+import {
+  applyPlace,
+  placeAlive,
+  placeAsShown,
+  placeLabel,
+  readPlace,
+  tabOfPlace
+} from './navigation-place'
+import { useArtefactStore } from '../store/artefact-store'
+import type { Artefact } from '@clave/contract/artefacts/model'
 
 /**
  * The tabs of a recorded place, read off the stores (PRDCT-5155): a tab is the place's only
@@ -142,5 +151,97 @@ describe('a place as going to it would show it (PRDCT-5155)', () => {
   it('comes back as it is when all its tabs are there', () => {
     const whole = place(['tab-1', 'tab-2'])
     expect(placeAsShown(whole)).toBe(whole)
+  })
+})
+
+/**
+ * A tab's web page shows beside its chat, in the slot its artefact takes (PRDCT-6508): the
+ * place names the one of the two the slot shows, and going back to it puts that one back.
+ */
+describe('a tab’s page beside it, in a place (PRDCT-6508)', () => {
+  const PAGE = 'http://127.0.0.1:4100/'
+  const deck = {
+    sessionId: 'tab-1',
+    target: '/work/deck',
+    page: '/work/deck/index.html',
+    title: 'Deck',
+    openedAt: '2026-12-16T09:00:00.000Z'
+  } as Artefact
+  const alone = (): void =>
+    useSessionStore.setState({
+      selectedSessionIds: ['tab-1'],
+      focusedSessionId: 'tab-1',
+      activeView: 'terminals',
+      activeGroupViewId: null
+    })
+  const beside = (): unknown => readPlace().beside?.['tab-1']
+  const seen = (): boolean => true
+
+  beforeEach(() => {
+    useSessionStore.setState((s) => ({
+      sessions: s.sessions.map((x) =>
+        x.id === 'tab-1' ? { ...x, view: { url: PAGE, title: 'Dash' } } : x
+      )
+    }))
+    useArtefactStore.setState({
+      lists: { 'tab-1': [deck] },
+      artefacts: { 'tab-1': deck },
+      picks: {},
+      hidden: {},
+      pageHidden: {},
+      front: {}
+    })
+    alone()
+  })
+
+  it('names the one the slot shows: the artefact, the page in front, or nothing', () => {
+    expect(beside()).toMatchObject({ kind: 'artefact', id: deck.target })
+    useArtefactStore.getState().showPage('tab-1')
+    expect(beside()).toEqual({ kind: 'page', id: PAGE })
+    expect(placeLabel(readPlace())).toEqual({ label: 'Tab tab-1 · Dash', kind: 'page' })
+    // The page closed: the artefact behind it shows.
+    useArtefactStore.getState().hidePage('tab-1', PAGE)
+    expect(beside()).toMatchObject({ kind: 'artefact' })
+    useArtefactStore.getState().setHidden('tab-1', deck.openedAt)
+    expect(beside()).toBeNull()
+  })
+
+  it('puts the page back in front of the artefact, and the artefact back in front of the page', async () => {
+    useArtefactStore.getState().showPage('tab-1')
+    const withPage = readPlace()
+    useArtefactStore.getState().pick('tab-1', deck.target)
+    const withArtefact = readPlace()
+    expect(beside()).toMatchObject({ kind: 'artefact' })
+
+    await applyPlace(withPage, seen)
+    expect(beside()).toEqual({ kind: 'page', id: PAGE })
+    await applyPlace(withArtefact, seen)
+    expect(beside()).toMatchObject({ kind: 'artefact', id: deck.target })
+  })
+
+  it('puts back a place with nothing beside: the artefact and the page are both hidden', async () => {
+    useArtefactStore.getState().setHidden('tab-1', deck.openedAt)
+    useArtefactStore.getState().hidePage('tab-1', PAGE)
+    const bare = readPlace()
+    expect(bare.beside).toEqual({ 'tab-1': null })
+    useArtefactStore.getState().showPage('tab-1')
+    await applyPlace(bare, seen)
+    expect(beside()).toBeNull()
+    expect(useArtefactStore.getState().pageHidden['tab-1']).toBe(PAGE)
+  })
+
+  it('leaves a page the person has not seen, and one at another address than the place’s', async () => {
+    const withArtefact = readPlace()
+    useArtefactStore.getState().showPage('tab-1')
+    // An agent attached the page while another place was on screen: it stays.
+    await applyPlace(withArtefact, () => false)
+    expect(beside()).toEqual({ kind: 'page', id: PAGE })
+    // A place whose page was at an address the tab no longer has changes nothing.
+    useArtefactStore.getState().pick('tab-1', deck.target)
+    await applyPlace(
+      { ...withArtefact, beside: { 'tab-1': { kind: 'page', id: 'http://127.0.0.1:1/' } } },
+      seen
+    )
+    expect(beside()).toMatchObject({ kind: 'artefact' })
   })
 })

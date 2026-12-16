@@ -133,31 +133,28 @@ export const clampSplit = (value: number): number =>
  * not answered yet must not lose what the window keeps for its sessions.
  *
  * A tab's page is not an artefact the servers list, so its two records
- * (PRDCT-6508) are judged against `tabs`, the tabs the window knows, and only
- * when it is given: the artefacts' first list can land before the tabs are
- * back, and judging a page's records then would show again a page the person
- * closed. A split is kept as long as the tab's page has a record.
+ * (PRDCT-6508) are never judged here: the artefacts' first list can land
+ * before the tabs are back, and judging a page's records then would show
+ * again a page the person closed. They go with the page or with the tab
+ * (`forgetPage`). A split is kept for a tab whose page has a record.
  */
 export function pruneView(
   view: ArtefactView,
   listed: ReadonlySet<string>,
-  owners: ReadonlySet<string>,
-  tabs?: ReadonlySet<string>
+  owners: ReadonlySet<string>
 ): ArtefactView {
-  const keepBy =
+  const keep =
     (known: (id: string) => boolean) =>
     <T>(record: Record<string, T>): Record<string, T> =>
       Object.fromEntries(
         Object.entries(record).filter(([id]) => known(id) || !owners.has(ownerOfSession(id)))
       )
-  // A split is kept for a tab whose page the window still knows of.
-  const keep = keepBy((id) => listed.has(id) || id in view.front || !!tabs?.has(id))
-  const keepPage = tabs ? keepBy((id) => listed.has(id) || tabs.has(id)) : <T>(r: T): T => r
+  const paged = (id: string): boolean => id in view.front || id in view.pageHidden
   return {
-    hidden: keepBy((id) => listed.has(id))(view.hidden),
-    split: keep(view.split),
-    pageHidden: keepPage(view.pageHidden),
-    front: keepPage(view.front)
+    hidden: keep((id) => listed.has(id))(view.hidden),
+    split: keep((id) => listed.has(id) || paged(id))(view.split),
+    pageHidden: view.pageHidden,
+    front: view.front
   }
 }
 
@@ -210,6 +207,10 @@ interface ArtefactState extends ArtefactView {
   /** Hide the artefact the session shows now (its `openedAt`), or show it again (null). */
   setHidden: (sessionId: string, openedAt: string | null) => void
   setSplit: (sessionId: string, value: number) => void
+  /** The same for the divider of a tab's page (PRDCT-6508). A page the window has no record
+   *  of yet (one found at start) gets its `front` here, the page being what shows: a split
+   *  is kept across a start for a tab with a page record only (`pruneView`). */
+  splitPage: (sessionId: string, value: number) => void
   /** What each session's panel shows, by session: `live`, `latest` or a version's number
    *  (PRDCT-4494). Kept in memory: a new start shows the live folder. */
   version: Record<string, VersionChoice>
@@ -300,12 +301,24 @@ export const useArtefactStore = create<ArtefactState>((set, get) => {
     front: view.front,
     setHidden: (sessionId, openedAt) => {
       const hidden = { ...get().hidden }
-      if (openedAt === null) delete hidden[sessionId]
-      else hidden[sessionId] = openedAt
-      keep({ hidden })
+      if (openedAt === null) {
+        delete hidden[sessionId]
+        // Shown again is asked for (PRDCT-6508): it comes in front of the tab's page.
+        keep({ hidden, front: { ...get().front, [sessionId]: 'artefact' } })
+      } else {
+        hidden[sessionId] = openedAt
+        keep({ hidden })
+      }
     },
     setSplit: (sessionId, value) =>
       keep({ split: { ...get().split, [sessionId]: clampSplit(value) } }),
+    splitPage: (sessionId, value) => {
+      const { front, split } = get()
+      keep({
+        split: { ...split, [sessionId]: clampSplit(value) },
+        ...(sessionId in front ? {} : { front: { ...front, [sessionId]: 'page' } })
+      })
+    },
     version: {},
     setVersion: (sessionId, openedAt, shown) =>
       set((s) => ({ version: { ...s.version, [sessionId]: { openedAt, shown } } })),

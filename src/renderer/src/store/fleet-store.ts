@@ -261,8 +261,8 @@ export function applyFleetSnapshot(
   // The page each known tab had (PRDCT-6508): an agent attaching one shows it
   // beside the chat, as the local road does; a tab seen for the first time
   // (a start, a reconnect) brings its page back without un-hiding it.
-  const pagesBefore = new Map(
-    useSessionStore.getState().sessions.map((s) => [s.id, s.view?.url ?? null] as const)
+  const pagesBefore = new Map<string, string | null>(
+    useSessionStore.getState().sessions.map((s) => [s.id, s.view?.url ?? null])
   )
   useSessionStore.setState((state) => {
     const previous = new Map<string, Session>(state.sessions.map((s) => [s.id, s] as const))
@@ -400,7 +400,7 @@ export function applyFleetSnapshot(
           : state.focusedSessionId
     }
   })
-  if (!cached)
+  if (!cached) {
     for (const id of ids) {
       if (!pagesBefore.has(id)) continue
       const was = pagesBefore.get(id)
@@ -408,6 +408,12 @@ export function applyFleetSnapshot(
       if (now && now !== was) useArtefactStore.getState().showPage(id)
       else if (!now && was) useArtefactStore.getState().forgetPage(id)
     }
+    // A tab of this server the window knew and the server no longer lists
+    // (closed from another window) takes its page's records with it.
+    for (const id of pagesBefore.keys())
+      if (ownerOf(id) === serverId && !ids.has(id) && !closingTabs.has(id))
+        useArtefactStore.getState().forgetPage(id)
+  }
   const p = pipeline(serverId)
   if (!bases.has(serverId)) {
     p.setRevision(snapshot.layout.revision)

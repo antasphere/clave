@@ -6,6 +6,7 @@ import {
   Cog6ToothIcon,
   DocumentIcon,
   DocumentTextIcon,
+  GlobeAltIcon,
   PresentationChartBarIcon,
   PuzzlePieceIcon,
   RectangleGroupIcon,
@@ -35,7 +36,8 @@ const PLACE_ICONS: Record<PlaceKind, React.ComponentType<React.SVGProps<SVGSVGEl
   extensions: SquaresPlusIcon,
   ongoing: ChatBubbleLeftEllipsisIcon,
   artefact: PresentationChartBarIcon,
-  document: DocumentTextIcon
+  document: DocumentTextIcon,
+  page: GlobeAltIcon
 }
 
 /** The toolbar's menus open this far under their button (its popovers' `sideOffset`). */
