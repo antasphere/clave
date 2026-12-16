@@ -225,7 +225,7 @@ export async function run(t) {
     const setView = tools.find((tool) => tool.name === 'clave_set_session_view')
     t.check(
       'the page tool says what it is for, first',
-      (setView?.description ?? '').startsWith('Show me the app here'),
+      (setView?.description ?? '').startsWith('"Show me the app here"'),
       setView?.description
     )
     const attach = () =>
@@ -272,7 +272,23 @@ export async function run(t) {
     await showServer(mac, 0)
     const glyph = () => mac.win.locator(`[data-sidebar-item-id="${tabKey}"] .sidebar-tab-view`)
     const showPage = async () => {
-      await glyph().waitFor({ state: 'attached', timeout: 60_000 })
+      try {
+        await glyph().waitFor({ state: 'attached', timeout: 60_000 })
+      } catch (error) {
+        // What the window knows of the tab, for the report.
+        const rows = await mac.win.locator(`[data-sidebar-item-id="${tabKey}"]`).count()
+        const snapshot = await mac.win
+          .evaluate(
+            async ({ owner, id }) =>
+              (await window.electronAPI.fleetSnapshot(owner)).sessions.find((s) => s.id === id) ??
+              null,
+            { owner: mac.owners[0].id, id: tabKey }
+          )
+          .catch((e) => String(e))
+        const onServer = await request(server, '/sessions').catch((e) => String(e))
+        console.error(JSON.stringify({ rows, snapshot, onServer }, null, 1))
+        throw error
+      }
       await glyph().click()
     }
     await step('the page glyph on the tab', showPage)
