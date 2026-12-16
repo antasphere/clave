@@ -308,6 +308,17 @@ export async function run(t) {
     const groupKey = owned('group', mac.owners[0].id, created?.groupId ?? '')
     await showServer(mac, 0)
     const glyph = () => mac.win.locator(`[data-sidebar-item-id="${tabKey}"] .sidebar-tab-view`)
+    /** Whether a click at the glyph's centre lands on the glyph. */
+    const glyphReachable = () =>
+      mac.win
+        .evaluate((selector) => {
+          const el = document.querySelector(selector)
+          if (!el) return false
+          const box = el.getBoundingClientRect()
+          const at = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+          return !!at && (at === el || el.contains(at))
+        }, `[data-sidebar-item-id="${tabKey}"] .sidebar-tab-view`)
+        .catch(() => false)
     const showPage = async () => {
       try {
         await glyph().waitFor({ state: 'attached', timeout: 60_000 })
@@ -325,6 +336,12 @@ export async function run(t) {
         const onServer = await request(server, '/sessions/records').catch((e) => String(e))
         console.error(JSON.stringify({ rows, snapshot, onServer }, null, 1))
         throw error
+      }
+      // A folded group keeps its rows under its header, where a click lands
+      // on the header: unfold it first (a click on a folded group's header).
+      if (!(await wait(async () => ((await glyphReachable()) ? true : null), 3_000))) {
+        await mac.win.locator(`[data-sidebar-item-id="${groupKey}"] > button`).first().click()
+        await wait(async () => ((await glyphReachable()) ? true : null), 15_000)
       }
       await glyph().click()
     }
@@ -491,11 +508,17 @@ export async function run(t) {
     )
     const groupHeader = mac.win.locator(`[data-sidebar-item-id="${groupKey}"] > button`).first()
     await groupHeader.waitFor({ state: 'attached', timeout: 30_000 })
-    const groupShown = await wait(async () => {
-      if (await textIn(mac, `http://localhost:${apiPort}`, 'api-page')) return true
+    // One click, then time for the page: a click on the header of a group
+    // already showing its view folds the group, so a click every quarter of
+    // a second folds it on a slow machine. Another click only when the first
+    // came before the window knew the view (it then showed the sessions).
+    const apiPageShown = async () =>
+      (await textIn(mac, `http://localhost:${apiPort}`, 'api-page')) ? true : null
+    let groupShown = null
+    for (let round = 0; round < 6 && !groupShown; round++) {
       await groupHeader.click().catch(() => undefined)
-      return null
-    })
+      groupShown = await wait(apiPageShown, 10_000)
+    }
     t.check('a click on the group shows the API’s page', !!groupShown)
     const groupPartition = await mac.win
       .locator(`webview[src^="http://localhost:${apiPort}"]`)
