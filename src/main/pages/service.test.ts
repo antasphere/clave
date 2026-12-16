@@ -209,7 +209,7 @@ describe('a build page', () => {
     expect(readFileSync(s.registry.logOf(s.key), 'utf8')).toBe('step one\nstep two\n')
     const held = await s.service.hold(s.key, first.holdId)
     expect(held.preview?.lease).toBeDefined()
-    expect(s.forwards.resolve(held.preview!.lease)).toEqual({ port: 45123 })
+    expect(s.forwards.resolve(held.preview!.lease)).toEqual({ port: 45123, mode: 'preview' })
     expect(s.served).toEqual([s.registry.dirOf(s.key)])
     // A second hold renews, and builds nothing again.
     const again = await s.service.hold(s.key, held.holdId)

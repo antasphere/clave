@@ -2461,6 +2461,13 @@ const electronAPI = {
   checkPort: (port: number) => ipcRenderer.invoke('net:check-port', port) as Promise<boolean>,
   probeServerUrl: (url: string, timeoutMs?: number) =>
     ipcRenderer.invoke('net:probe-url', url, timeoutMs) as Promise<boolean>,
+  // ── PRDCT-4500: a page on a server's own loopback, in a profile of that server ──
+  serverViewProfile: (serverId: string) =>
+    ipcRenderer.invoke('views:server-profile', serverId) as Promise<{ partition: string }>,
+  probeServerViewUrl: (serverId: string, url: string, timeoutMs: number) =>
+    ipcRenderer.invoke('views:probe-server-url', serverId, url, timeoutMs) as Promise<
+      'up' | 'down' | 'not-carried'
+    >,
   // ── Lane B (server wave): a Mac as a server, the tailnet scan ──
   serverSetupScan: () => ipcRenderer.invoke('server-setup:scan') as Promise<TailnetScan>,
   serverSetupInstallStatus: () =>

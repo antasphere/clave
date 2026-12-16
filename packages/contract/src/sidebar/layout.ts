@@ -51,7 +51,14 @@ export type GroupTerminal = typeof GroupTerminal.Type
 export const GroupView = Schema.Struct({
   url: Schema.String,
   title: Schema.optional(Schema.String),
-  terminalId: Schema.optional(Schema.NullOr(Schema.String))
+  terminalId: Schema.optional(Schema.NullOr(Schema.String)),
+  /** PRDCT-4500: the other loopback ports of this machine the page calls
+   *  (`PagePorts` in `sessions.ts`, the same rule as a tab's page). */
+  ports: Schema.optional(
+    Schema.Array(Schema.Number.pipe(Schema.int(), Schema.between(1, 65535))).pipe(
+      Schema.maxItems(16)
+    )
+  )
 })
 export type GroupView = typeof GroupView.Type
 

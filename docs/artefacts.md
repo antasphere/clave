@@ -12,6 +12,15 @@ Asked to present one (`present: true`, or Present in the panel's ⋯ menu), Clav
 
 This works the same whether the session runs on this Mac or on a [Clave server](server-install.md) the Mac is attached to.
 
+## The look: the workspace's brand
+
+A page a session makes should look like the person's company, not like the agent's taste of the day. Clave holds no brand and no layout: both are Slideless references of the workspace, a **brand** (the fonts, the colours, the voice, its engines) and **templates** (the formats: a guide, a presentation, a note). Clave only points at them (PRDCT-6496):
+
+- the session instructions name it in one clause, on the Mac (`Its look, first: slideless brand pull.`) and on a server (`Before you make one: slideless brand pull, its AGENT.md gives the look and the format.`);
+- the description of `clave_open_artefact` carries the whole sentence (`BRAND_SENTENCE` in `src/main/mcp/artefact-tool.ts`): pull the workspace's default brand, read its `AGENT.md`, which names the format to start from (`slideless template list`, `slideless template start <name> <dir>`), and make the page as usual where there is no CLI or no brand.
+
+The Mac's clause is that short because its block is cut by the host at 2,000 characters (`instructions-budget.test.ts`) and had two left. Changing the brand or a format is done in Slideless (`slideless brand push`, `slideless brand default`), never here: a workspace that sets a default brand gets it in every session with no setting in Clave.
+
 ## Who owns an artefact
 
 The server a session runs on owns that session's artefact, in every shape a server takes: inside the app, as the app's own child process, or as a daemon on another machine. It keeps four things.
@@ -73,3 +82,5 @@ node_modules/.bin/bun scripts/check-artefact-forward.mjs
 ```
 
 The last one puts the real Slideless command line behind the real route and the real listener and checks the page, its assets, the reload, "Save version", a past version and each refusal.
+
+A page that is SERVED at an http address (a dev server, a dashboard) is not an artefact: the agent attaches it to a tab or a group, and it shows in the main pane as a small browser, a server's own `localhost` included. See [web-pages.md](web-pages.md).

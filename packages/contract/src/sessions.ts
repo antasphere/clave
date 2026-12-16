@@ -830,12 +830,26 @@ export const GetSessionHistory = Query.define('GetSessionHistory', {
 
 // ── Wave 4, lane C: the session records, and a session's release (PRDCT-3376) ──
 
+/**
+ * PRDCT-4500: the loopback ports a page names beside its own address: an API
+ * its scripts call on another port of the same machine. A window attached to
+ * this server reaches a loopback port of the server only when a page of the
+ * server names it (its own address, or this list), so the list is what an
+ * agent declares to have a second port carried. Sixteen at most.
+ */
+export const PagePorts = Schema.Array(
+  Schema.Number.pipe(Schema.int(), Schema.between(1, 65535))
+).pipe(Schema.maxItems(16))
+export type PagePorts = typeof PagePorts.Type
+
 /** The page behind a tab's dashboard icon, as the record keeps it. */
 export const SessionRecordView = Schema.Struct({
   url: Schema.String,
   title: Schema.optional(Schema.String),
   command: Schema.optional(Schema.String),
-  cwd: Schema.optional(Schema.String)
+  cwd: Schema.optional(Schema.String),
+  /** PRDCT-4500: the other loopback ports of this machine the page calls (`PagePorts`). */
+  ports: Schema.optional(PagePorts)
 })
 export type SessionRecordView = typeof SessionRecordView.Type
 
@@ -1029,7 +1043,9 @@ export const SessionPage = Schema.Struct({
   url: Schema.String,
   title: Schema.optional(Schema.String),
   command: Schema.optional(Schema.String),
-  cwd: Schema.optional(Schema.String)
+  cwd: Schema.optional(Schema.String),
+  /** PRDCT-4500: the other loopback ports of this machine the page calls (`PagePorts`). */
+  ports: Schema.optional(PagePorts)
 })
 export type SessionPage = typeof SessionPage.Type
 /** Put a page on a tab's row, or take it off with null. The session that

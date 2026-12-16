@@ -1,3 +1,5 @@
+import { isLoopbackHost } from '@clave/contract/forward'
+
 /**
  * Where a link followed inside a view goes.
  *
@@ -25,16 +27,13 @@
 export type NavigationDecision = 'in-pane' | 'external' | 'deny'
 
 /**
- * The local machine, by ADDRESS, never by name shape. The URL parser hands us a
- * canonical hostname (`0x7f000001` and `2130706433` both arrive as
- * `127.0.0.1`, an IPv4-mapped IPv6 loopback as `[::ffff:7f00:1]`), so the
- * whole 127/8 block is one dotted-quad test. A public name that merely starts
- * with `127.` (`127.0.0.1.nip.io`, `127.example.com`) is NOT local: wildcard
- * DNS resolves it wherever its owner likes, and a string prefix would have let
- * it into the pane. `localhost` and its subdomains are loopback by RFC 6761.
+ * The local machine, by ADDRESS, never by name shape: one rule for the view's
+ * link policy and for what a server forwards, kept in the contract
+ * (`@clave/contract/forward`). A public name that merely starts with `127.`
+ * (`127.0.0.1.nip.io`) is NOT local: wildcard DNS resolves it wherever its
+ * owner likes.
  */
-const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/
-const LOOPBACK_V6 = /^\[(?:::1|::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4})\]$/
+export { isLoopbackHost }
 
 /** The protocol that serves an .html file and its folder (src/main/preview-protocol.ts). */
 export const PREVIEW_PROTOCOL = 'clave-preview:'
@@ -46,18 +45,17 @@ const isHttp = (u: URL): boolean => u.protocol === 'http:' || u.protocol === 'ht
  *  under one in the unit tests. For http(s) it is exactly the origin. */
 const sameSite = (a: URL, b: URL): boolean => a.protocol === b.protocol && a.host === b.host
 
-export function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase()
-  return (
-    h === 'localhost' ||
-    h.endsWith('.localhost') ||
-    h === '0.0.0.0' ||
-    LOOPBACK_V4.test(h) ||
-    LOOPBACK_V6.test(h)
-  )
+export interface NavigationOptions {
+  /** The guest runs in a server's profile (PRDCT-4500): its loopback is the
+   *  server's, reached through the proxy, which carries http only. */
+  readonly server?: boolean
 }
 
-export function decideNavigation(home: string, target: string): NavigationDecision {
+export function decideNavigation(
+  home: string,
+  target: string,
+  options: NavigationOptions = {}
+): NavigationDecision {
   let t: URL
   try {
     t = new URL(target)
@@ -74,6 +72,10 @@ export function decideNavigation(home: string, target: string): NavigationDecisi
     return h && sameSite(h, t) ? 'in-pane' : 'deny'
   }
   if (!isHttp(t)) return 'deny'
+  // In a server's profile an https loopback address is neither the server's
+  // (https is not carried) nor this Mac's (it must never fall through to the
+  // Mac's own loopback): it goes nowhere.
+  if (options.server && t.protocol === 'https:' && isLoopbackHost(t.hostname)) return 'deny'
   if (isLoopbackHost(t.hostname)) return 'in-pane'
   if (h && isHttp(h) && sameSite(h, t)) return 'in-pane'
   return 'external'

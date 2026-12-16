@@ -1123,6 +1123,7 @@ async function handleAddGroupTerminal(payload: {
   serverUrl?: string
   groupView?: boolean
   launch?: boolean
+  ports?: number[]
   callerSessionId?: string
 }): Promise<unknown> {
   const state = useSessionStore.getState()
@@ -1161,7 +1162,9 @@ async function handleAddGroupTerminal(payload: {
     useSessionStore.getState().setGroupView(group.id, {
       url: payload.serverUrl,
       title: payload.command || undefined,
-      terminalId
+      terminalId,
+      // PRDCT-4500: the other loopback ports the group's page calls.
+      ...(payload.ports?.length ? { ports: payload.ports } : {})
     })
   }
 
@@ -1224,6 +1227,7 @@ async function handleSetGroupView(payload: {
   url: string | null
   title?: string
   terminalId?: string
+  ports?: number[]
   callerSessionId?: string
 }): Promise<unknown> {
   const state = useSessionStore.getState()
@@ -1261,7 +1265,9 @@ async function handleSetGroupView(payload: {
   const view: GroupViewConfig = {
     url,
     title: payload.title,
-    terminalId: payload.terminalId ?? null
+    terminalId: payload.terminalId ?? null,
+    // PRDCT-4500: the other loopback ports the page calls.
+    ...(payload.ports?.length ? { ports: payload.ports } : {})
   }
   state.setGroupView(group.id, view)
   // Mark the serving terminal so the binding survives where the group does
@@ -1283,6 +1289,7 @@ async function handleSetSessionView(payload: {
   title?: string
   command?: string
   cwd?: string
+  ports?: number[]
   callerSessionId?: string
 }): Promise<unknown> {
   const state = useSessionStore.getState()
@@ -1397,6 +1404,8 @@ async function handleSetSessionView(payload: {
     title: payload.title,
     command: payload.command,
     cwd: payload.cwd,
+    // PRDCT-4500: the other loopback ports the page calls.
+    ...(payload.ports?.length ? { ports: payload.ports } : {}),
     serverSessionId
   }
   // Attach only — never steal what the user is looking at; they see the view

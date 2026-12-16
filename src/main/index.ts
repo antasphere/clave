@@ -74,6 +74,7 @@ import { sweepSessionMcpConfigs } from './mcp/mcp-runtime'
 import { registerPreviewScheme, installPreviewProtocol } from './preview-protocol'
 import { loopbackForwards } from './forwards'
 import { installWindowGate } from './forwards/window-gate'
+import { closeServerPages } from './forwards/server-profiles'
 import { VIEW_PARTITION, hardenViewHost, installViewGuestPolicy } from './view-guests'
 import { startServer, markServerGone, ServerBootError, type ServerHandle } from './server-boot'
 import { serverLaunch } from './server-launch'
@@ -768,6 +769,8 @@ app.whenReady().then(() => {
   // Their listeners close with the app; the handlers themselves are wired
   // with the saved servers (`ipc-handlers/server-handlers.ts`).
   app.on('will-quit', () => void loopbackForwards.closeAll())
+  // PRDCT-4500: the proxies of the servers' pages, wired with the saved servers too.
+  app.on('will-quit', () => void closeServerPages())
   // MCP failure must not break the app — spawns just omit the --mcp-config flag.
   void startMcpServer().catch((err) => console.error('[mcp] failed to start', err))
   // The endpoint reaches the renderer over IPC and nowhere else (ADR 0003):

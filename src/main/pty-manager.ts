@@ -1591,6 +1591,8 @@ class PtyManager {
   /** The recorded session ids, read without pruning (PRDCT-4448). Asked of the backend at
    *  the call, not bound at load: a test's backend need not know it. */
   recordedSessionIds = (): string[] => ptyBackend.recordedSessionIds()
+  /** PRDCT-4500: every record's page, read without pruning, asked at the call like the ids. */
+  recordedPages = (): { url: string; ports?: number[] }[] => ptyBackend.recordedPages()
   discardSessionRecord = ptyBackend.discardSessionRecord.bind(ptyBackend)
 }
 export const ptyManager = new PtyManager()

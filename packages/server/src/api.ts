@@ -89,6 +89,8 @@ import { DecisionsLive } from './decisions/api'
 import { ArtefactsLive } from './artefacts/api'
 // ── PRDCT-6246: the add-ons and the pages ──
 import { AddonsLive } from './addons/api'
+// ── PRDCT-4500: a web page on the server's own loopback ──
+import { LoopbackLive } from './forward/api'
 // ── Issue #266: the server's version and its self-upgrade ──
 import { GetServerInfo, RequestServerUpgrade, SetServerName } from '@clave/contract/server-info'
 // ── PRDCT-4321: the conversations a server's tabs ran ──
@@ -309,6 +311,8 @@ export const ApiLive = HttpApiBuilder.api(ClaveApi).pipe(
       ArtefactsLive,
       // ── PRDCT-6246: the add-ons and the pages ──
       AddonsLive,
+      // ── PRDCT-4500: a web page on the server's own loopback ──
+      LoopbackLive,
       HealthLive
     )
   )

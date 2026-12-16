@@ -58,9 +58,16 @@ export const PageGuest = forwardRef<
      *  (`attachGuestTheme`), for a page that carries Clave's tokens itself, a routine's
      *  deck or an analytics page. Off for a page that is not ours. */
     theme?: boolean
+    /** The browser profile the guest runs in: the view's own by default, a
+     *  server's for a page on that server's loopback (PRDCT-4500). Main lets a
+     *  guest attach only on a partition it knows. */
+    partition?: string
     className?: string
   }
->(function PageGuest({ src, title, onTrail, onFirstLoad, theme, className }, ref) {
+>(function PageGuest(
+  { src, title, onTrail, onFirstLoad, theme, partition = VIEW_PARTITION, className },
+  ref
+) {
   const webviewRef = useRef<WebviewTag | null>(null)
   const onTrailRef = useRef(onTrail)
   useEffect(() => {
@@ -146,7 +153,7 @@ export const PageGuest = forwardRef<
       ref={webviewRef}
       src={src}
       // eslint-disable-next-line react/no-unknown-property -- Electron's own attribute
-      partition={VIEW_PARTITION}
+      partition={partition}
       // React does not know Electron's attribute and DROPS a boolean value
       // for an unknown one (typed boolean by @types/react, rendered by
       // nothing); the string is what reaches the element, and Electron
