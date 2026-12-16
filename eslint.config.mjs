@@ -18,7 +18,12 @@ export default defineConfig(
       'packages/server/src/terminals/proto/*_pb.ts',
       // The website shots' staged shop project: fixture content, not app code.
       'scripts/website-shots/project/**',
-      'scripts/website-shots/changes/**'
+      'scripts/website-shots/changes/**',
+      // The native phones' build output (Gradle's reports carry scripts, Xcode's
+      // derived data too); their own Node scripts under scripts/ are linted.
+      'apps/mobile-android/**/build/**',
+      'apps/mobile-android/.gradle/**',
+      'apps/mobile-ios/**/{DerivedData,DerivedData-*,build,.build}/**'
     ]
   },
   tseslint.configs.recommended,
