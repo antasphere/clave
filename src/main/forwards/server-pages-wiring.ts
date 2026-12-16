@@ -12,12 +12,9 @@ import type { ServerHold } from './server-pages'
 /** The server's base URL and token, as the saved connections give them. */
 export type EndpointOf = (serverId: string) => Promise<{ url: string; token: string }>
 
-// lane: reconcile with packages/client loopback
-type LoopbackClient = {
-  readonly loopback: { readonly hold: (port: number, holdId?: string) => Promise<ServerHold> }
-}
-
-/** The tag the client fails with when no page of the server names the port. */
+/** The tag the client fails with when no page of the server names the port
+ *  (`LoopbackForwardRefused` of `@clave/contract/loopback`): read by its name,
+ *  so this module loads the contract's Effect code only with the client. */
 const REFUSED_TAG = 'LoopbackForwardRefused'
 
 /** One client per server, rebuilt when its address or token changes. */
@@ -51,7 +48,7 @@ export async function holdOnServer(
   holdId?: string
 ): Promise<ServerHold> {
   const endpoint = await endpointOf(serverId)
-  const api = (await clientOf(serverId, endpoint)) as unknown as ClaveApiClient & LoopbackClient // lane: reconcile with packages/client loopback
+  const api = await clientOf(serverId, endpoint)
   try {
     return await api.loopback.hold(port, holdId)
   } catch (error) {
