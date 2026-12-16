@@ -42,14 +42,12 @@ describe('serverPageAddress (PRDCT-4513)', () => {
     expect(() => serverPageAddress(url)).toThrow(HTTPS_LOOPBACK_REFUSAL)
   })
 
-  it.each([
-    'ftp://example.test/file',
-    'localhost:3000',
-    'not a url',
-    ''
-  ])('refuses anything else: %s', (url) => {
-    expect(() => serverPageAddress(url)).toThrow(NOT_HTTP_REFUSAL)
-  })
+  it.each(['ftp://example.test/file', 'localhost:3000', 'not a url', ''])(
+    'refuses anything else: %s',
+    (url) => {
+      expect(() => serverPageAddress(url)).toThrow(NOT_HTTP_REFUSAL)
+    }
+  )
 })
 
 describe('pagePorts (PRDCT-4500)', () => {

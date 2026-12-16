@@ -450,7 +450,9 @@ describe('a page lease (PRDCT-4500)', () => {
     })
     expect(noToken.status).toBe(401)
     expect(noToken.headers['x-clave-forward-page']).toBeUndefined()
-    const unknown = await ask(port, `/forward/${'0'.repeat(32)}/private`, { headers: pageHeaders() })
+    const unknown = await ask(port, `/forward/${'0'.repeat(32)}/private`, {
+      headers: pageHeaders()
+    })
     expect(unknown.status).toBe(404)
     expect(unknown.headers['x-clave-forward-page']).toBeUndefined()
     // A preview lease's answers are not a page's.

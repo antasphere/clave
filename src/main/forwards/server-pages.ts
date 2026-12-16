@@ -517,8 +517,14 @@ export class ServerPageProxies {
 
   private upstreamAgent(proxy: Proxy, secure: boolean): http.Agent {
     if (secure)
-      return (proxy.agents.upstreamTls ??= new https.Agent({ keepAlive: true, maxSockets: UPSTREAM_SOCKETS }))
-    return (proxy.agents.upstream ??= new http.Agent({ keepAlive: true, maxSockets: UPSTREAM_SOCKETS }))
+      return (proxy.agents.upstreamTls ??= new https.Agent({
+        keepAlive: true,
+        maxSockets: UPSTREAM_SOCKETS
+      }))
+    return (proxy.agents.upstream ??= new http.Agent({
+      keepAlive: true,
+      maxSockets: UPSTREAM_SOCKETS
+    }))
   }
 
   private away(req: http.IncomingMessage, res: http.ServerResponse, reason: AwayReason): void {

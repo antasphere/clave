@@ -197,7 +197,9 @@ export async function startPageApp({
       if (!own(req) || req.headers.origin !== origin())
         return json(res, 403, { ok: false, why: `origin ${req.headers.origin}` })
       const user = userOf(req)
-      return user ? json(res, 200, { ok: true, user }) : json(res, 401, { ok: false, why: 'no session' })
+      return user
+        ? json(res, 200, { ok: true, user })
+        : json(res, 401, { ok: false, why: 'no session' })
     }
     if (url.pathname === '/api/secret') {
       seen.secret += 1
