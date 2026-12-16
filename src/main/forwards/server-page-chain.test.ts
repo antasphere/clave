@@ -187,6 +187,23 @@ describe("a server's page, every hop the real one", () => {
     expect(app.seen.logins).toBe(0)
   })
 
+  it('refuses the opaque Origin of a frame the browser does not call same-origin', async () => {
+    for (const site of ['cross-site', 'same-site', undefined]) {
+      const refused = await browse(`${origin()}/login`, {
+        method: 'POST',
+        headers: {
+          origin: 'null',
+          'content-type': 'application/x-www-form-urlencoded',
+          ...(site !== undefined && { 'sec-fetch-site': site })
+        },
+        body: 'user=ada'
+      })
+      expect(refused.status).toBe(403)
+    }
+    expect(app.seen.refusedLogins).toBe(0)
+    expect(app.seen.logins).toBe(0)
+  })
+
   it('signs in: the app sees its own Origin and Host, and its three cookies come back whole', async () => {
     const signedIn = await browse(`${origin()}/login`, {
       method: 'POST',
@@ -203,6 +220,24 @@ describe("a server's page, every hop the real one", () => {
     expect(lines[2]).toBe('__Host-seal=1; Path=/; Secure; HttpOnly; Max-Age=86400')
     // Nothing of the carrier reaches the page.
     expect(Object.keys(signedIn.headers).filter((name) => name.startsWith('x-clave'))).toEqual([])
+  })
+
+  it('signs in from the form of a no-referrer page: the null Origin the browser vouches for reaches the app', async () => {
+    // What a browser sends on a same-origin form POST of a page that says
+    // `Referrer-Policy: no-referrer`: `Origin: null`, and its own
+    // `sec-fetch-site: same-origin`, which a page's script cannot set.
+    const signedIn = await browse(`${origin()}/login`, {
+      method: 'POST',
+      headers: {
+        origin: 'null',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/x-www-form-urlencoded'
+      },
+      body: 'user=ada'
+    })
+    expect(signedIn.status).toBe(303)
+    expect(app.seen.logins).toBe(2)
+    expect(app.seen.refusedLogins).toBe(0)
   })
 
   it('shows the home page with its policy untouched once the cookie is sent back', async () => {
