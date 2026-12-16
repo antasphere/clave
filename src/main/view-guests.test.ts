@@ -220,6 +220,10 @@ describe('the link rule as it is wired on a guest (PRDCT-6510)', () => {
     redirect: Nav
     /** The address the guest shows, as `getURL` answers it. */
     at: string
+    /** Ask for a new window, as `window.open` or a `target="_blank"` link does. */
+    popup: (url: string) => void
+    /** Every address the app loaded in the guest itself. */
+    loaded: string[]
   }
 
   const SITE = 'https://app.example.test'
@@ -261,7 +265,13 @@ describe('the link rule as it is wired on a guest (PRDCT-6510)', () => {
     const guestSession = {}
     if (options.server)
       rememberServerProfile(`persist:view-server-${Math.random()}`, guestSession as never)
-    const guest: Guest = { navigate: () => {}, redirect: () => {}, at: '' }
+    const guest: Guest = {
+      navigate: () => {},
+      redirect: () => {},
+      at: '',
+      popup: () => {},
+      loaded: []
+    }
     created(
       {},
       {
@@ -270,8 +280,13 @@ describe('the link rule as it is wired on a guest (PRDCT-6510)', () => {
         // A guest's first load has no history to read: the entry is empty.
         navigationHistory: { getEntryAtIndex: () => ({ url: options.history ?? '' }) },
         getURL: () => guest.at,
-        setWindowOpenHandler: () => {},
-        loadURL: () => Promise.resolve(),
+        setWindowOpenHandler: (fn: (details: { url: string }) => unknown) => {
+          guest.popup = (url) => void fn({ url })
+        },
+        loadURL: (url: string) => {
+          guest.loaded.push(url)
+          return Promise.resolve()
+        },
         on: (name: string, fn: Nav) => {
           handlers[name] = fn
         }
@@ -304,9 +319,22 @@ describe('the link rule as it is wired on a guest (PRDCT-6510)', () => {
     expect(stays(guest.redirect, 'https://id.example.test/sign-in')).toBe(true)
     guest.at = 'https://id.example.test/sign-in'
     // The identity site's own next step, then the way home.
-    expect(stays(guest.navigate, 'https://second.example.test/step')).toBe(true)
+    expect(stays(guest.navigate, 'https://id.example.test/second-step')).toBe(true)
     expect(stays(guest.navigate, `${SITE}/callback`)).toBe(true)
     expect(openExternal).not.toHaveBeenCalled()
+    // From the site the redirect led to, yet another site is the browser's.
+    expect(stays(guest.navigate, 'https://second.example.test/step')).toBe(false)
+    expect(openExternal).toHaveBeenCalledWith('https://second.example.test/step')
+  })
+
+  it('browses the address a home redirected to as the home: its pages stay, other sites leave', () => {
+    // http to https, a short address to the real one: the home answered a redirect.
+    const guest = mount('http://app.example.test/')!
+    expect(stays(guest.redirect, `${SITE}/`)).toBe(true)
+    guest.at = `${SITE}/`
+    expect(stays(guest.navigate, `${SITE}/tasks`)).toBe(true)
+    expect(stays(guest.navigate, 'https://other.example.test/x')).toBe(false)
+    expect(openExternal).toHaveBeenCalledWith('https://other.example.test/x')
   })
 
   it("sends a link from the view's own site to another site to the system browser", () => {
@@ -333,6 +361,37 @@ describe('the link rule as it is wired on a guest (PRDCT-6510)', () => {
     expect(stays(carried.redirect, 'https://localhost:3000/')).toBe(false)
     expect(stays(carried.redirect, 'http://localhost:3000/next')).toBe(true)
     expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('hands a popup to the system browser, a page of this Mac included', () => {
+    const guest = mount(`${SITE}/`)!
+    guest.at = `${SITE}/`
+    guest.popup('https://other.example.test/x')
+    guest.popup('http://localhost:3000/board')
+    expect(openExternal.mock.calls.map(([url]) => url)).toEqual([
+      'https://other.example.test/x',
+      'http://localhost:3000/board'
+    ])
+    expect(guest.loaded).toEqual([])
+  })
+
+  it("loads a server's popup in the guest only when a page of the server asks", () => {
+    const guest = create({ server: true })
+    // The server's own page opens another of the server's: same guest.
+    guest.at = 'http://localhost:3000/'
+    guest.popup('http://localhost:3000/board')
+    expect(guest.loaded).toEqual(['http://localhost:3000/board'])
+    // A page a redirect led to, off the server, asks for the server's address:
+    // nowhere, neither this guest nor this Mac's browser.
+    guest.at = 'https://id.example.test/sign-in'
+    guest.popup('http://localhost:3000/admin')
+    guest.popup('http://127.0.0.1:8080/')
+    expect(guest.loaded).toEqual(['http://localhost:3000/board'])
+    expect(openExternal).not.toHaveBeenCalled()
+    // Its popup to the wider web still leaves for the system browser.
+    guest.popup('https://other.example.test/x')
+    expect(openExternal).toHaveBeenCalledWith('https://other.example.test/x')
+    expect(guest.loaded).toEqual(['http://localhost:3000/board'])
   })
 
   it('gives a refused attach no home, and a guest created without one reads its history', () => {

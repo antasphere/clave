@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react'
 import type { WebviewTag } from 'electron'
 import { attachGuestTheme } from '../../lib/guest-theme'
+import { pageLanding } from '../../lib/page-landing'
 
 /** Mirrors VIEW_PARTITION in src/main/view-guests.ts, where the session's
  *  permission handlers and the preview protocol live; the renderer cannot
@@ -13,6 +14,9 @@ export interface PageTrail {
   title: string
   canGoBack: boolean
   canGoForward: boolean
+  /** Where the last load of `src` landed, when a redirect took it elsewhere
+   *  than `src`: the pane is at home there too (PRDCT-6510). */
+  landing?: string
 }
 
 export interface PageGuestHandle {
@@ -99,16 +103,36 @@ export const PageGuest = forwardRef<
     return attachGuestTheme(wv)
   }, [src, theme])
 
+  const landingRef = useRef(pageLanding())
+
   useEffect(() => {
     const wv = webviewRef.current
     if (!wv) return
+    const landing = pageLanding()
+    landingRef.current = landing
+    // Registered before `sync`, which reads the landing on the same event.
+    const navigated = (): void => {
+      try {
+        landing.navigated(wv.getURL())
+      } catch {
+        // not attached yet
+      }
+    }
+    const failed = (event: Event): void => {
+      const e = event as Event & { errorCode?: number; isMainFrame?: boolean }
+      // -3 is a load another one replaced, not a failure of this one.
+      if (e.isMainFrame !== false && e.errorCode !== -3) landing.failed()
+    }
+    wv.addEventListener('did-navigate', navigated)
+    wv.addEventListener('did-fail-load', failed)
     const sync = (): void => {
       try {
         onTrailRef.current?.({
           url: wv.getURL() || src,
           title: wv.getTitle(),
           canGoBack: wv.canGoBack(),
-          canGoForward: wv.canGoForward()
+          canGoForward: wv.canGoForward(),
+          ...(landing.at ? { landing: landing.at } : {})
         })
       } catch {
         // not attached yet — the next event will land
@@ -123,6 +147,8 @@ export const PageGuest = forwardRef<
     ]
     for (const e of events) wv.addEventListener(e, sync)
     return () => {
+      wv.removeEventListener('did-navigate', navigated)
+      wv.removeEventListener('did-fail-load', failed)
       for (const e of events) wv.removeEventListener(e, sync)
     }
   }, [src])
@@ -142,7 +168,11 @@ export const PageGuest = forwardRef<
     () => ({
       back: () => guest((wv) => wv.goBack()),
       forward: () => guest((wv) => wv.goForward()),
-      home: () => guest((wv) => void wv.loadURL(src)),
+      home: () =>
+        guest((wv) => {
+          landingRef.current.home()
+          void wv.loadURL(src)
+        }),
       reload: () => guest((wv) => wv.reload())
     }),
     [guest, src]

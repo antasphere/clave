@@ -64,6 +64,22 @@ function paneAt(win, share) {
 
 const xterm = (hit) => !!hit.chain?.some((c) => c.includes('xterm'))
 
+/** How many guests the slot's page panels hold, shown or not. */
+const guests = (win) =>
+  win.evaluate(() => document.querySelectorAll('[data-page-session] webview').length)
+
+/** What the window's stored records say of a tab's page. */
+const records = (win, id) =>
+  win.evaluate((id) => {
+    const raw = localStorage.getItem('clave-artefact-view')
+    const state = raw ? JSON.parse(raw) : {}
+    return {
+      stored: raw !== null,
+      pageHidden: id in (state.pageHidden ?? {}),
+      front: id in (state.front ?? {})
+    }
+  }, id)
+
 export async function run(t) {
   mkdirSync(ROOT, { recursive: true })
   writeFileSync(PAGE, `<html><body style="background:#123456"><h1>${MARKER}</h1></body></html>`)
@@ -121,6 +137,17 @@ export async function run(t) {
       'and the session is still alive',
       (await callMcp(app, 'list', {})).sessions.find((s) => s.id === sessionId)?.alive === true
     )
+    // A hidden page is not kept running behind the terminal: its guest is gone.
+    t.equal('a hidden page keeps no guest mounted', await guests(win), 0)
+
+    // The agent attaches it again, at the same address: the reader hid it, the
+    // agent shows it, and the latest of the two wins (PRDCT-6508).
+    await callMcp(app, 'setSessionView', { sessionId, url: PAGE, title: 'Dash' })
+    await sleep(2500)
+    const again = await paneAt(win, 0.75)
+    t.equal('attached again at the same address, a hidden page shows', again.tag, 'WEBVIEW')
+    await win.click('[data-page-session] [aria-label="Hide page"]')
+    await sleep(1500)
 
     // The row's icon brings it back.
     const glyph = win.locator(`[data-sidebar-item-id="${sessionId}"] .sidebar-tab-view[data-view]`)
@@ -148,6 +175,21 @@ export async function run(t) {
         'WEBVIEW'
       )
     }
+
+    // A closed tab leaves nothing of its page in the window's records: a
+    // hidden page's record would otherwise stay in storage for ever.
+    await win.click('[data-page-session] [aria-label="Hide page"]')
+    await sleep(1200)
+    const kept = await records(win, sessionId)
+    t.check('CONTROL: the window remembers the hidden page of an open tab', kept.pageHidden, kept)
+    await callMcp(app, 'closeSession', { sessionId })
+    await sleep(2500)
+    const gone = await records(win, sessionId)
+    t.check(
+      "closing the tab forgets its page's records, in storage too",
+      gone.stored && !gone.pageHidden && !gone.front,
+      gone
+    )
   } finally {
     await app.close()
   }

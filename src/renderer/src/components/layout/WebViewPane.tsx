@@ -275,7 +275,12 @@ export function WebViewPane({
     trail.home === home
       ? trail
       : { url: home ?? url, title: '', canGoBack: false, canGoForward: false }
-  const atHome = !home || isAtHome(home, current.url)
+  // At home on the declared address, and on the address a load of it landed
+  // on when the home answers with a redirect (PRDCT-6510).
+  const atHome =
+    !home ||
+    isAtHome(home, current.url) ||
+    (!!current.landing && isAtHome(current.landing, current.url))
 
   // A file page follows its file: a report an agent is rewriting reloads in
   // place, where the reader is.

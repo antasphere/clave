@@ -40,7 +40,7 @@ describe('decideNavigation', () => {
   })
 })
 
-describe('decideNavigation on a redirect and on a detour (PRDCT-6510)', () => {
+describe('decideNavigation on a redirect and on the site it leads to (PRDCT-6510)', () => {
   const SITE = 'https://dash.example.com/board'
   const ID = 'https://id.example.net/sign-in'
 
@@ -57,12 +57,34 @@ describe('decideNavigation on a redirect and on a detour (PRDCT-6510)', () => {
     ).toBe('deny')
   })
 
-  it('lets a page off the view\u2019s own site link on, until it comes home', () => {
-    expect(decideNavigation(SITE, 'https://second.example.org/step', { current: ID })).toBe(
+  it('keeps a link to the site the pane is on, and the way home, in the pane', () => {
+    expect(decideNavigation(SITE, 'https://id.example.net/second-step', { current: ID })).toBe(
       'in-pane'
     )
     expect(decideNavigation(SITE, 'https://dash.example.com/callback', { current: ID })).toBe(
       'in-pane'
+    )
+    // A home that answered with a redirect to its https address: its pages stay.
+    expect(
+      decideNavigation('http://dash.example.com/', 'https://dash.example.com/tasks', {
+        current: 'https://dash.example.com/'
+      })
+    ).toBe('in-pane')
+  })
+
+  it('sends a link from a site a redirect led to, to yet another site, to the browser', () => {
+    // A redirect takes the pane to one more site, never to the whole web.
+    expect(decideNavigation(SITE, 'https://second.example.org/step', { current: ID })).toBe(
+      'external'
+    )
+    expect(
+      decideNavigation('http://dash.example.com/', 'https://elsewhere.example.org/', {
+        current: 'https://dash.example.com/'
+      })
+    ).toBe('external')
+    // Another port or another scheme is another site.
+    expect(decideNavigation(SITE, 'https://id.example.net:8443/x', { current: ID })).toBe(
+      'external'
     )
   })
 
@@ -79,10 +101,17 @@ describe('decideNavigation on a redirect and on a detour (PRDCT-6510)', () => {
     ).toBe('external')
   })
 
-  it('grants no detour to a home or a current page that does not parse', () => {
-    expect(decideNavigation('nonsense', 'https://example.com/', { current: ID })).toBe('external')
+  it('grants nothing to a current page that does not parse or is not a web page', () => {
     expect(decideNavigation(SITE, ID, { current: 'nonsense' })).toBe('external')
     expect(decideNavigation(SITE, ID, { current: '' })).toBe('external')
+    expect(
+      decideNavigation(SITE, 'https://example.com/', { current: 'clave-preview://a1b2c3/x.html' })
+    ).toBe('external')
+    // A home that does not parse loses only its own grant: the pane's site keeps its own.
+    expect(decideNavigation('nonsense', 'https://id.example.net/next', { current: ID })).toBe(
+      'in-pane'
+    )
+    expect(decideNavigation('nonsense', 'https://example.com/', { current: ID })).toBe('external')
   })
 })
 

@@ -667,9 +667,30 @@ export async function run(t) {
       .find((a) => a && a.family === 'IPv4' && !a.internal)?.address
     if (!lan) t.check('a first-load redirect: no address beside loopback here, not played', true)
     else {
+      // A second site (another port of the same address), where the first
+      // one's `/out/` sends its visitor: a home that answers with a redirect
+      // to ANOTHER site, as http to https or a short address does.
+      let FAR = ''
+      const link = (href, id) => `<a id="${id}" href="${href}">${id}</a>`
+      const near = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        if (req.url.startsWith('/more'))
+          return res.end(
+            `<html><head><title>More page</title></head><body>${link(`http://${lan}:9/else`, 'to-third-site')}${link(`${FAR}/home`, 'to-far-home')}</body></html>`
+          )
+        res.end(
+          `<html><head><title>Near page</title></head><body>${link('/more', 'to-more')}</body></html>`
+        )
+      })
+      await new Promise((resolve) => near.listen(0, lan, resolve))
+      const NEAR = `http://${lan}:${near.address().port}`
       const far = http.createServer((req, res) => {
         if (req.url.startsWith('/in/')) {
           res.writeHead(302, { Location: '/pass?to=%2Fhome' })
+          return res.end()
+        }
+        if (req.url.startsWith('/out/')) {
+          res.writeHead(302, { Location: `${NEAR}/landed` })
           return res.end()
         }
         if (req.url.startsWith('/pass')) {
@@ -681,7 +702,7 @@ export async function run(t) {
       })
       await new Promise((resolve) => far.listen(0, lan, resolve))
       try {
-        const FAR = `http://${lan}:${far.address().port}`
+        FAR = `http://${lan}:${far.address().port}`
         const openedFar = await callMcp(app, 'openSession', {
           mode: 'terminal',
           cwd: ROOT,
@@ -712,8 +733,50 @@ export async function run(t) {
             .some((el) => /Loading the page/.test(el.textContent ?? ''))
         )
         t.equal('and the loading notice has left the pane', veil, false)
+
+        // The home answers with a redirect to another site. The pane is at
+        // home where it landed; that site's own pages stay, the way back to
+        // the declared site stays, any other site is the system browser's.
+        // (Before, the pane was "away from home" for ever: every link stayed
+        // in it, to any site, and Home never greyed.)
+        await callMcp(app, 'setSessionView', {
+          sessionId: openedFar?.sessionId,
+          url: `${FAR}/out/token`,
+          title: 'Far two'
+        })
+        h = await untilAt(win, '/landed', 'Far two', 10000)
+        t.equal(
+          'a home that redirects to another site lands there, in the pane',
+          (await guest(win))?.url,
+          `${NEAR}/landed`
+        )
+        t.equal('where it landed is home: Home is greyed', h.home, false)
+        t.equal('and nothing went to the system browser', (await external()).length - beforeFar, 0)
+        await clickInGuest(win, 'to-more')
+        h = await untilAt(win, '/more', 'More page')
+        t.equal('a link within the site it landed on stays in the pane', h.url, `${NEAR}/more`)
+        t.equal('and Home is enabled away from the landing', h.home, true)
+        await clickInGuest(win, 'to-third-site')
+        await sleep(1500)
+        const afterThird = await external()
+        t.equal(
+          'from there, a link to yet another site opens the system browser',
+          afterThird.length - beforeFar,
+          1
+        )
+        t.equal('with its address', afterThird[afterThird.length - 1], `http://${lan}:9/else`)
+        t.equal('and the pane stays where it was', (await guest(win))?.url, `${NEAR}/more`)
+        await clickInGuest(win, 'to-far-home')
+        h = await untilAt(win, '/home', 'Landed page')
+        t.equal('a link back to the declared site stays in the pane', h.url, `${FAR}/home`)
+        t.equal('and opens nothing more', (await external()).length, afterThird.length)
+        await goHome(win)
+        h = await untilAt(win, '/landed', 'Far two', 10000)
+        t.equal('Home loads the declared address again, and lands', h.url, `${NEAR}/landed`)
+        t.equal('greyed again where it landed', h.home, false)
       } finally {
         far.close()
+        near.close()
       }
     }
 

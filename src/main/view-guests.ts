@@ -127,11 +127,14 @@ export function installViewGuestPolicy(): void {
     // A plain link is the in-pane path; that is where the trail rule applies.
     // The one exception is a server's own address in a server's profile
     // (PRDCT-4500): the system browser is on this Mac and would open this
-    // Mac's own localhost, so it loads in the same guest.
+    // Mac's own localhost, so it loads in the same guest. Only a page of the
+    // server gets that: asked by any other page (one a redirect led to), the
+    // popup goes nowhere, since a load the app starts would reach the server
+    // as the reader's own, not as that page's.
     contents.setWindowOpenHandler(({ url }) => {
-      if (isServerProfile(contents.session) && serverAddress(url))
-        contents.loadURL(url).catch(() => {})
-      else if (HTTP.test(url)) shell.openExternal(url).catch(() => {})
+      if (isServerProfile(contents.session) && serverAddress(url)) {
+        if (serverAddress(contents.getURL())) contents.loadURL(url).catch(() => {})
+      } else if (HTTP.test(url)) shell.openExternal(url).catch(() => {})
       return { action: 'deny' }
     })
 
