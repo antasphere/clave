@@ -79,6 +79,8 @@ import { DecisionsPort, decisionHandlers } from './decisions'
 import { ArtefactsEventsLive, ArtefactsPort, artefactHandlers } from './artefacts'
 // ── PRDCT-6246: the add-ons and the pages ──
 import { PagesEventsLive, PagesPort, addonHandlers } from './addons'
+// ── PRDCT-4500: a web page on this server's own loopback ──
+import { LoopbackForwardPort, loopbackHandlers } from './forward'
 
 export interface ServerOptions {
   /** The bearer token every request and every push hello must present. */
@@ -143,6 +145,8 @@ export type ServerServices =
   | ArtefactsPort
   // ── PRDCT-6246: the pages ──
   | PagesPort
+  // ── PRDCT-4500: a web page on this server's own loopback ──
+  | LoopbackForwardPort
 
 /** Everything but the listener. */
 export const ServicesLive = (options: ServerOptions): Layer.Layer<ServerServices> => {
@@ -282,7 +286,9 @@ export const BusesLive = busesLayer.pipe(
       // ── PRDCT-4472: the artefacts ──
       ...artefactHandlers,
       // ── PRDCT-6246: the add-ons and the pages ──
-      ...addonHandlers
+      ...addonHandlers,
+      // ── PRDCT-4500: a web page on this server's own loopback ──
+      ...loopbackHandlers
       // ── Lane B: ...terminalHandlers ──
     )
   )
