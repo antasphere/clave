@@ -92,6 +92,12 @@ const startFakeServer = async (): Promise<FakeServer> => {
       res.on('close', () => clearInterval(tick))
       return
     }
+    if (rest.startsWith('/raw-cookie')) {
+      // The hop's own cookie line, and no carrier: nothing of it is the page's.
+      res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': ['raw=server-own'] })
+      res.end('ok')
+      return
+    }
     if (rest.startsWith('/cookies')) {
       res.writeHead(200, {
         'content-type': 'text/plain',
@@ -362,9 +368,38 @@ describe('the proxy of a server pages: the relay', () => {
     expect(JSON.stringify(answer.headers)).not.toContain(TOKEN)
   })
 
+  it('drops the page names a page forges when it has no cookie, authorization or origin of its own', async () => {
+    // The page's own values would overwrite a forged one; with none of its
+    // own, only the drop on the way up keeps the forgery from riding through.
+    const answer = await ask(`http://${PAGE}/api/me`, {
+      headers: {
+        [FORWARD_COOKIE_HEADER]: 'session=forged-cookie',
+        [FORWARD_ORIGIN_HEADER]: 'http://forged-origin.example',
+        [FORWARD_AUTHORIZATION_HEADER]: 'Bearer forged-authorization'
+      }
+    })
+    expect(answer.status).toBe(200)
+    const got = fake.seen.at(-1)!
+    expect(got.headers[FORWARD_COOKIE_HEADER]).toBeUndefined()
+    expect(got.headers[FORWARD_ORIGIN_HEADER]).toBeUndefined()
+    expect(got.headers[FORWARD_AUTHORIZATION_HEADER]).toBeUndefined()
+    expect(JSON.stringify(got.headers)).not.toMatch(/forged/)
+    expect(got.headers.authorization).toBe(`Bearer ${TOKEN}`)
+  })
+
   it('keeps the path exactly as received: a .. is never resolved here', async () => {
     await ask(`http://${PAGE}/a/../b`)
     expect(fake.seen.at(-1)!.url).toMatch(/^\/forward\/[0-9a-f]{32}\/a\/\.\.\/b$/)
+  })
+
+  it('refuses a request line whose address has a user part (400), and asks nothing', async () => {
+    // An address with credentials in it is never a page's own: it would
+    // read as one host to a person and as another to a parser.
+    for (const url of [`http://user@${PAGE}/`, `http://user:secret@${PAGE}/`]) {
+      expect((await ask(url, { headers: { host: PAGE } })).status).toBe(400)
+    }
+    expect(fake.seen).toHaveLength(0)
+    expect(holds).toHaveLength(0)
   })
 
   it('hands two encoded Set-Cookie lines to the page as two headers, and never a raw one', async () => {
@@ -374,6 +409,13 @@ describe('the proxy of a server pages: the relay', () => {
       'b=2, with a comma; Path=/'
     ])
     expect(answer.headers[FORWARD_SET_COOKIE_HEADER]).toBeUndefined()
+  })
+
+  it('sets no cookie on the page when the hop answers a raw Set-Cookie and no carrier', async () => {
+    const answer = await ask(`http://${PAGE}/raw-cookie`)
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('ok')
+    expect(answer.headers['set-cookie']).toBeUndefined()
   })
 
   it('refuses an Origin on another host, or an opaque one, for a POST, a GET and a socket, and never asks the server', async () => {
@@ -665,6 +707,24 @@ describe('the proxy of a server pages: probe', () => {
       throw Object.assign(new Error('no such road'), { notCarried: true })
     }
     expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe('not-carried')
+    holdAnswer = grant
+  })
+
+  it('reads a hold that failed any other way as a server not answering, never one to update', async () => {
+    holdAnswer = async () => {
+      throw new Error('boom')
+    }
+    expect(await proxies.probe(SERVER, `http://${PAGE}/`, 2_000)).toBe('down')
+    const page = await ask(`http://${PAGE}/`, { headers: { 'sec-fetch-mode': 'navigate' } })
+    expect(page.status).toBe(503)
+    expect(page.body).toContain('Clave cannot reach right now')
+    expect(page.body).not.toContain('Update Clave')
+    const plain = await ask(`http://${PAGE}/api`, { headers: { accept: 'application/json' } })
+    expect(plain.status).toBe(502)
+    expect(plain.body).not.toContain('cannot show its own localhost')
+    const socket = await socketThrough('/socket', ownOrigin)
+    expect(socket).toEqual({ status: 502 })
+    expect(fake.seen).toHaveLength(0)
     holdAnswer = grant
   })
 

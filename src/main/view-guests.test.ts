@@ -39,7 +39,8 @@ vi.mock('electron', () => ({
   shell: { openExternal: vi.fn(() => Promise.resolve()) }
 }))
 
-const { installViewGuestPolicy, VIEW_PARTITION } = await import('./view-guests')
+const { hardenViewHost, installViewGuestPolicy, VIEW_PARTITION } = await import('./view-guests')
+const { rememberServerProfile } = await import('./forwards/server-profile-registry')
 
 /**
  * Invoke the request handler the way Chromium does, and read the answer.
@@ -160,5 +161,51 @@ describe('installViewGuestPolicy', () => {
       const checked = check('media', c.origin, { mediaType: c.type, isMainFrame: c.main })
       expect({ ...c, asked, checked }).toEqual({ ...c, asked, checked: asked })
     }
+  })
+})
+
+describe('hardenViewHost: the partition a guest attaches on (PRDCT-4500)', () => {
+  type Attach = (
+    event: { preventDefault: () => void },
+    webPreferences: Record<string, unknown>,
+    params: { src?: string; partition?: string }
+  ) => void
+
+  /** The window's `will-attach-webview` handler, captured as it is installed. */
+  const attachHandler = (): Attach => {
+    let handler: Attach | undefined
+    const win = {
+      webContents: {
+        on: (name: string, fn: Attach) => {
+          if (name === 'will-attach-webview') handler = fn
+        }
+      }
+    }
+    hardenViewHost(win as never)
+    if (!handler) throw new Error('no will-attach-webview handler was installed')
+    return handler
+  }
+
+  /** True when the attach went ahead. */
+  const attaches = (partition: string | undefined): boolean => {
+    const preventDefault = vi.fn()
+    attachHandler()({ preventDefault }, {}, { src: 'http://localhost:3000/', partition })
+    return preventDefault.mock.calls.length === 0
+  }
+
+  it("lets a guest attach on the view's own partition", () => {
+    expect(attaches(VIEW_PARTITION)).toBe(true)
+  })
+
+  it('lets a guest attach on a server profile made this run', () => {
+    rememberServerProfile('persist:view-server-made-this-run', {} as never)
+    expect(attaches('persist:view-server-made-this-run')).toBe(true)
+  })
+
+  it('refuses a partition that is neither, a server-looking one never made included', () => {
+    expect(attaches('persist:view-server-never-made')).toBe(false)
+    expect(attaches('persist:other')).toBe(false)
+    expect(attaches('')).toBe(false)
+    expect(attaches(undefined)).toBe(false)
   })
 })

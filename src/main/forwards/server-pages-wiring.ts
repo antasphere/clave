@@ -4,8 +4,9 @@
  * client, the way main reads a saved server's version
  * (`ipc-handlers/server-handlers.ts`). The server answers only for a port its
  * own records name as a page; its tagged refusal becomes an error with
- * `refused: true`, and the answer of a server that has no such road one with
- * `notCarried: true`: the proxy answers each with the page that says so.
+ * `refused: true`, and the answer of a server that has no such road (its 404,
+ * or `CapabilityUnavailable`) one with `notCarried: true`: the proxy answers
+ * each with the page that says so. Every other failure is thrown as it is.
  */
 import type { ClaveApiClient } from '@clave/client'
 import type { ServerHold } from './server-pages'
@@ -56,17 +57,30 @@ export async function holdOnServer(
     const tag = (error as { _tag?: unknown } | null)?._tag
     if (tag === REFUSED_TAG)
       throw Object.assign(new Error('No page of this server names that port.'), { refused: true })
-    // The server did not answer, or said no to the token: the proxy's away
-    // pages say so. Anything else is a server that answered and has no such
-    // road (an older Clave lacks the route, one that forwards nothing says
-    // `CapabilityUnavailable`): the pane says to update it, not that the page
-    // is down.
-    if (tag === 'ServerUnreachable' || tag === 'ServerRefused') throw error
-    throw Object.assign(new Error('This server carries no page of its own loopback.'), {
-      notCarried: true,
-      cause: error
-    })
+    // Only a server that answered without the road says to update it: an
+    // older Clave's router 404, or `CapabilityUnavailable` from one that
+    // forwards nothing (read as `isSpeechMissing` reads the speech). Anything
+    // else (unreachable, a refused token, a 5xx, a timeout, an answer that
+    // does not decode) is thrown as it is, and the proxy's away page says the
+    // server is not answering: a failing server is never called old.
+    if (tag === 'CapabilityUnavailable' || (await answeredWithoutRoad(error)))
+      throw Object.assign(new Error('This server carries no page of its own loopback.'), {
+        notCarried: true,
+        cause: error
+      })
+    throw error
   }
+}
+
+/** The client's error for a route the server's router does not know. Loaded
+ *  here, on a failure, for the same reason as the client itself. */
+const answeredWithoutRoad = async (error: unknown): Promise<boolean> => {
+  if (!(error instanceof Error)) return false
+  const [{ Schema }, { NotFoundProblem }] = await Promise.all([
+    import('effect'),
+    import('@structure-ai/http')
+  ])
+  return Schema.is(NotFoundProblem)(error.cause)
 }
 
 /** Every client let go of, when the app quits. */
