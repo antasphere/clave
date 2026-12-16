@@ -13,8 +13,14 @@ vi.mock('electron', () => ({ session: { defaultSession } }))
 const { flushRendererStorage } = await import('./flush-storage')
 const { rememberServerProfile } = await import('./forwards/server-profile-registry')
 
-const standIn = (fails: 'storage' | 'cookies' | 'none' = 'none') => {
-  const profile = {
+interface StandIn {
+  flushStorageData: ReturnType<typeof vi.fn>
+  cookieFlushes: number
+  cookies: { flushStore: () => Promise<void> }
+}
+
+const standIn = (fails: 'storage' | 'cookies' | 'none' = 'none'): StandIn => {
+  const profile: StandIn = {
     flushStorageData: vi.fn(() => {
       if (fails === 'storage') throw new Error('storage flush failed')
     }),
