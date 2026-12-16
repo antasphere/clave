@@ -390,12 +390,13 @@ describe('the proxy of a server pages: the relay', () => {
   })
 
   it('refuses an opaque Origin unless the browser says same-origin, and another site even then', async () => {
-    for (const headers of [
+    const cases: Record<string, string>[] = [
       { origin: 'null', 'sec-fetch-site': 'cross-site' },
       { origin: 'null', 'sec-fetch-site': 'same-site' },
       { origin: 'null' },
       { origin: 'https://other.example', 'sec-fetch-site': 'same-origin' }
-    ]) {
+    ]
+    for (const headers of cases) {
       expect((await ask(`http://${PAGE}/login`, { method: 'POST', headers })).status).toBe(403)
       expect(await socketThrough('/socket', headers)).toEqual({ status: 403 })
     }
