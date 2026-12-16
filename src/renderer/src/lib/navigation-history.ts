@@ -5,9 +5,9 @@ import type { ActiveView } from '../store/session-types'
  * Back and Forward through the places the content area showed (PRDCT-5155).
  *
  * A place is what the content column shows, plus the workspace it shows it
- * in: the view, the tabs of the mosaic and the one focused, a group's or a
- * tab's page over them, a plugin's page or panel, and what sits beside a tab
- * shown alone. The history is the list of places in the order the person
+ * in: the view, the tabs of the mosaic and the one focused, a group's page
+ * over them, a plugin's page or panel, and what sits beside a tab shown alone.
+ * A tab's own page sits beside its chat (PRDCT-6508) and is no place of its own. The history is the list of places in the order the person
  * went through them, whoever made the move: a click, a key, an agent opening
  * a tab or an artefact. Per window, in memory, empty at launch.
  *
@@ -44,14 +44,11 @@ export interface Place {
   focused: string | null
   /** activeGroupViewId, only when that group exists and has a view, else null */
   groupView: string | null
-  /** activeSessionViewId, only when that session exists and has a view, else null */
-  tabView: string | null
   /** the plugin page or main panel covering the content column, else null */
   plugin: PlacePlugin | null
   /** What shows beside each SESSION tab of `tabs` (file tabs never have one): its artefact,
    *  its document, or null. `null` for the whole field when no card can show: the mosaic is
-   *  covered (view is not 'terminals', or a plugin, a group view or a tab view fills the
-   *  column) or it holds several tabs (the pane draws a card beside a tab shown alone only).
+   *  covered (view is not 'terminals', or a plugin or a group view fills the column) or it holds several tabs (the pane draws a card beside a tab shown alone only).
    *  Then nothing beside a tab is visible, it is not part of the place, and a restore leaves
    *  it alone. */
   beside: Record<string, BesideCard | null> | null
@@ -135,7 +132,6 @@ function sameSurroundings(a: Place, b: Place): boolean {
     a.view === b.view &&
     a.section === b.section &&
     a.groupView === b.groupView &&
-    a.tabView === b.tabView &&
     samePlugin(a.plugin, b.plugin) &&
     sameBeside(a.beside, b.beside)
   )
@@ -147,7 +143,8 @@ export function samePlace(a: Place, b: Place): boolean {
 }
 
 /** A page fills the content column: Settings, Extensions, Ongoing, a plugin's page or panel,
- *  a group's or a tab's own page. The tabs under it are hidden. (The Agents view is no such
+ *  a group's page. The tabs under it are hidden. (A tab's own page shows beside its chat,
+ *  PRDCT-6508, and covers nothing.) (The Agents view is no such
  *  page: it shows the selected agent's tab.) */
 export function isCovered(p: Place): boolean {
   return (
@@ -155,8 +152,7 @@ export function isCovered(p: Place): boolean {
     p.view === 'extensions' ||
     p.view === 'ongoing' ||
     p.plugin !== null ||
-    p.groupView !== null ||
-    p.tabView !== null
+    p.groupView !== null
   )
 }
 
@@ -171,13 +167,7 @@ export function sameSpot(a: Place, b: Place): boolean {
 
 /** Nothing on screen: the bare mosaic with no tab in it. Never recorded. */
 export function isEmptyPlace(p: Place): boolean {
-  return (
-    p.view === 'terminals' &&
-    p.tabs.length === 0 &&
-    p.groupView === null &&
-    p.tabView === null &&
-    p.plugin === null
-  )
+  return p.view === 'terminals' && p.tabs.length === 0 && p.groupView === null && p.plugin === null
 }
 
 /**

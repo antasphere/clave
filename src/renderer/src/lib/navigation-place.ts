@@ -43,11 +43,6 @@ export function tabOfPlace(
 const groupHasView = (s: SessionState, id: string): boolean =>
   s.groups.some((group) => group.id === id && !!group.view)
 
-/** A tab's own page, still there for the place: its tab is, and it still has the page. */
-const tabHasView = (s: SessionState, id: string, workspaceId: string | null): boolean =>
-  tabOfPlace(s, id, workspaceId) &&
-  s.sessions.some((session) => session.id === id && !!session.view)
-
 const isSettingsSection = (section: string | null): section is SettingsSection =>
   section !== null && Object.hasOwn(SETTINGS_SECTION_LABELS, section)
 
@@ -114,23 +109,11 @@ export function readPlace(): Place {
     )
       ? s.activeGroupViewId
       : null
-  const tabView =
-    s.activeSessionViewId !== null &&
-    s.sessions.some(
-      (x) => x.id === s.activeSessionViewId && x.view && inActiveWorkspace(x, workspaceId)
-    )
-      ? s.activeSessionViewId
-      : null
   const plugin = coveringPlugin()
   const tabs = [...s.selectedSessionIds]
   // A card shows beside a tab shown alone in the uncovered mosaic, never beside the tiles
   // of a mosaic of several (`alone` in TerminalGrid). A file tab never has one.
-  const alone =
-    view === 'terminals' &&
-    plugin === null &&
-    groupView === null &&
-    tabView === null &&
-    tabs.length === 1
+  const alone = view === 'terminals' && plugin === null && groupView === null && tabs.length === 1
   return {
     workspaceId,
     view,
@@ -139,7 +122,6 @@ export function readPlace(): Place {
     tabs,
     focused: s.focusedSessionId,
     groupView,
-    tabView,
     plugin,
     beside: !alone ? null : isFileTabId(tabs[0]) ? {} : { [tabs[0]]: cardBeside(tabs[0]) }
   }
@@ -158,11 +140,7 @@ export function placeAsShown(p: Place): Place {
   if (tabs.length === p.tabs.length) return p
   const focused = p.focused !== null && tabs.includes(p.focused) ? p.focused : (tabs[0] ?? null)
   const alone =
-    p.view === 'terminals' &&
-    p.plugin === null &&
-    p.groupView === null &&
-    p.tabView === null &&
-    tabs.length === 1
+    p.view === 'terminals' && p.plugin === null && p.groupView === null && tabs.length === 1
   const beside = !alone ? null : isFileTabId(tabs[0]) ? {} : { [tabs[0]]: cardBeside(tabs[0]) }
   return { ...p, tabs, focused, beside }
 }
@@ -179,7 +157,6 @@ export function placeAlive(p: Place): boolean {
   const s = useSessionStore.getState()
   if (p.tabs.some((id) => tabOfPlace(s, id, p.workspaceId))) return true
   if (p.groupView !== null && groupHasView(s, p.groupView)) return true
-  if (p.tabView !== null && tabHasView(s, p.tabView, p.workspaceId)) return true
   return p.plugin !== null && pluginRunning(p.plugin, usePluginUIStore.getState().records)
 }
 
@@ -260,7 +237,7 @@ async function applyBeside(
 
 /**
  * Show the place again: its workspace first (the switch tells main before anything changes
- * in the window), then its tabs and the one focused, the group's or tab's page over them,
+ * in the window), then its tabs and the one focused, the group's page over them,
  * the view, the plugin covering the column, and what showed beside the tab, unless a card the
  * person has not `seen` shows there now. What is gone is left out; the caller reads back what
  * actually showed. False when the workspace could not be switched to: then nothing changed.
@@ -288,13 +265,8 @@ export async function applyPlace(p: Place, seen: (card: BesideCard) => boolean):
 
   const s = useSessionStore.getState()
   if (p.groupView !== null && groupHasView(s, p.groupView)) s.setActiveGroupView(p.groupView)
-  else if (p.tabView !== null && tabHasView(s, p.tabView, p.workspaceId)) {
-    s.setActiveSessionView(p.tabView)
-  } else {
-    // With none of its tabs left, nothing above cleared the page of the place being left.
-    if (s.activeGroupViewId !== null) s.setActiveGroupView(null)
-    if (s.activeSessionViewId !== null) s.setActiveSessionView(null)
-  }
+  // With none of its tabs left, nothing above cleared the page of the place being left.
+  else if (s.activeGroupViewId !== null) s.setActiveGroupView(null)
 
   if (p.view === 'settings') s.openSettings(isSettingsSection(p.section) ? p.section : undefined)
   else if (p.view === 'extensions') {
@@ -324,7 +296,7 @@ const FOCUS_DELAY_MS = 50
  * meanwhile wins.
  */
 export function focusPlace(p: Place): void {
-  if (p.view !== 'terminals' || p.plugin || p.groupView || p.tabView || p.focused === null) return
+  if (p.view !== 'terminals' || p.plugin || p.groupView || p.focused === null) return
   const id = p.focused
   setTimeout(() => {
     if (useSessionStore.getState().focusedSessionId !== id) return
@@ -386,7 +358,6 @@ export type PlaceKind =
   | 'tabs'
   | 'file'
   | 'group-page'
-  | 'tab-page'
   | 'plugin'
   | 'settings'
   | 'agents'
@@ -396,14 +367,6 @@ export type PlaceKind =
   | 'document'
 
 const lastSegment = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host || url
-  } catch {
-    return url
-  }
-}
 
 function tabName(s: SessionState, id: string): string | null {
   const session = s.sessions.find((x) => x.id === id)
@@ -455,14 +418,6 @@ function describePlace(p: Place): { label: string; kind: PlaceKind } {
   if (p.groupView !== null) {
     const group = s.groups.find((g) => g.id === p.groupView)
     return { label: group?.name ?? 'Group page', kind: 'group-page' }
-  }
-  // A tab's page whose tab left for another workspace is not what going there shows: the
-  // tabs still there are, and only they are named.
-  if (p.tabView !== null && tabOfPlace(s, p.tabView, p.workspaceId)) {
-    const session = s.sessions.find((x) => x.id === p.tabView)
-    const page = session?.view ? session.view.title || hostOf(session.view.url) : null
-    const name = session?.name ?? 'Tab'
-    return { label: page ? `${name} · ${page}` : name, kind: 'tab-page' }
   }
   const named = p.tabs.flatMap((id) => {
     const name = tabOfPlace(s, id, p.workspaceId) ? tabName(s, id) : null

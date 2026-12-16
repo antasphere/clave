@@ -184,7 +184,6 @@ export function initNavigationHistory(): () => void {
         state.selectedSessionIds !== prev.selectedSessionIds ||
         state.focusedSessionId !== prev.focusedSessionId ||
         state.activeGroupViewId !== prev.activeGroupViewId ||
-        state.activeSessionViewId !== prev.activeSessionViewId ||
         state.sessions !== prev.sessions ||
         state.groups !== prev.groups
       ) {
@@ -234,7 +233,6 @@ interface NavigationSnapshot {
     tabs: string[]
     focused: string | null
     groupView: string | null
-    tabView: string | null
     /** `page:<pluginId>/<actionId>` or `panel:<pluginId>/<panelId>` */
     plugin: string | null
     /** `artefact:<target>` or `document:<id>` per session tab */
@@ -272,7 +270,6 @@ function snapshot(): NavigationSnapshot {
         tabs: [...p.tabs],
         focused: p.focused,
         groupView: p.groupView,
-        tabView: p.tabView,
         plugin:
           p.plugin === null
             ? null

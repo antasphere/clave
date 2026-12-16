@@ -28,7 +28,6 @@ function tab(name: string, over: Partial<Place> = {}): Place {
     tabs: [name],
     focused: name,
     groupView: null,
-    tabView: null,
     plugin: null,
     beside: { [name]: null },
     ...over
@@ -135,7 +134,6 @@ describe('recordPlace (PRDCT-5155)', () => {
     expect(isEmptyPlace(EMPTY)).toBe(true)
     expect(isEmptyPlace({ ...EMPTY, view: 'settings', section: 'general' })).toBe(false)
     expect(isEmptyPlace({ ...EMPTY, groupView: 'group-1' })).toBe(false)
-    expect(isEmptyPlace({ ...EMPTY, tabView: 'tab-1' })).toBe(false)
     expect(isEmptyPlace({ ...EMPTY, plugin: page() })).toBe(false)
     expect(isEmptyPlace({ ...EMPTY, tabs: ['tab-1'], focused: 'tab-1' })).toBe(false)
   })
@@ -219,8 +217,7 @@ describe('samePlace and sameSpot', () => {
         one({ view: 'settings', section: 'general', beside: null }),
         one({ view: 'settings', section: 'keymaps', beside: null })
       ],
-      [one({ groupView: 'group-1', beside: null }), one({ groupView: 'group-2', beside: null })],
-      [one({ tabView: 'tab-1', beside: null }), one({ tabView: 'tab-2', beside: null })]
+      [one({ groupView: 'group-1', beside: null }), one({ groupView: 'group-2', beside: null })]
     ]
     for (const [a, b] of pairs) {
       expect(samePlace(a, b)).toBe(false)
@@ -244,8 +241,7 @@ describe('a page over the tabs (PRDCT-5155)', () => {
     ['Ongoing', { view: 'ongoing' }],
     ['a plugin’s page', { plugin: page() }],
     ['a plugin’s panel', { plugin: { kind: 'panel', pluginId: 'plugin.one', panelId: 'home' } }],
-    ['a group’s page', { groupView: 'group-1' }],
-    ['a tab’s page', { tabView: 'tab-1' }]
+    ['a group’s page', { groupView: 'group-1' }]
   ]
 
   it('is a page filling the column; the Agents view and the bare mosaic are not', () => {
@@ -274,7 +270,6 @@ describe('a page over the tabs (PRDCT-5155)', () => {
   it('never makes two pages, or a page and the mosaic, the same spot', () => {
     const board = over(['tab-1'], 'tab-1', { groupView: 'group-1' })
     expect(sameSpot(board, over(['tab-1'], 'tab-1', { groupView: 'group-2' }))).toBe(false)
-    expect(sameSpot(board, over(['tab-1'], 'tab-1', { tabView: 'tab-1' }))).toBe(false)
     expect(sameSpot(board, tab('tab-1'))).toBe(false)
     const general = over(['tab-1'], 'tab-1', { view: 'settings', section: 'general' })
     expect(

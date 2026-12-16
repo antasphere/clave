@@ -41,7 +41,6 @@ const place = (tabs: string[], over: Partial<Place> = {}): Place => ({
   tabs,
   focused: tabs[0] ?? null,
   groupView: null,
-  tabView: null,
   plugin: null,
   beside: tabs.length === 1 ? { [tabs[0]]: null } : null,
   ...over
@@ -91,11 +90,6 @@ describe('a tab of a place (PRDCT-5155)', () => {
     expect(placeAlive(place(['tab-moved', 'tab-2']))).toBe(true)
     // In the workspace it moved to, it is that workspace's.
     expect(placeAlive(place(['tab-moved'], { workspaceId: 'ws-b' }))).toBe(true)
-    // A tab's page goes with its tab.
-    expect(placeAlive(place(['tab-moved'], { tabView: 'tab-moved', beside: null }))).toBe(false)
-    expect(
-      placeAlive(place(['tab-moved'], { workspaceId: 'ws-b', tabView: 'tab-moved', beside: null }))
-    ).toBe(true)
   })
 
   it('is never named in the lists of a place it left', () => {
@@ -103,10 +97,6 @@ describe('a tab of a place (PRDCT-5155)', () => {
       'Tab tab-2'
     )
     expect(placeLabel(place(['tab-1', 'tab-2'])).label).toBe('Tab tab-1 + 1')
-    // Its page is not what going there shows: the tabs still there are.
-    expect(
-      placeLabel(place(['tab-moved', 'tab-2'], { tabView: 'tab-moved', beside: null })).label
-    ).toBe('Tab tab-2')
   })
 })
 
