@@ -409,4 +409,35 @@ describe("a server's page, every hop the real one", () => {
       await six.close()
     }
   })
+
+  it('reads a server that answers its router’s 404 as one to update, and a failing one as failing', async () => {
+    // What a Clave older than this road answers to the hold, and what a
+    // server in trouble answers: only the first is told to update.
+    const answering = async (status: number, error: string): Promise<unknown> => {
+      const other = http.createServer((_req, res) => {
+        res
+          .writeHead(status, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ error, message: 'as the server says it', correlationId: 'c' }))
+      })
+      await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+      const { port } = other.address() as { port: number }
+      try {
+        return await holdOnServer(
+          async () => ({ url: `http://127.0.0.1:${port}`, token: 't' }),
+          `other-${status}`,
+          3000
+        ).catch((thrown: unknown) => thrown)
+      } finally {
+        other.closeAllConnections()
+        await new Promise((resolve) => other.close(resolve))
+      }
+    }
+    const old = await answering(404, 'NotFound')
+    expect(old).toBeInstanceOf(Error)
+    expect((old as { notCarried?: boolean }).notCarried).toBe(true)
+    const failing = await answering(500, 'InternalServerError')
+    expect(failing).toBeInstanceOf(Error)
+    expect((failing as { notCarried?: boolean }).notCarried).toBeUndefined()
+    expect((failing as { refused?: boolean }).refused).toBeUndefined()
+  })
 })
