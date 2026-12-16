@@ -2,7 +2,14 @@ import { useViewRegistry } from '../../views/store'
 import { initLinkedDocuments, useLinkedDocumentStore } from '../../store/linked-document-store'
 import { LinkedDocumentPanel } from '../files/LinkedDocumentPanel'
 import { ArtefactPanel } from '../files/ArtefactPanel'
-import { initArtefacts, isShown, SPLIT_DEFAULT, useArtefactStore } from '../../store/artefact-store'
+import {
+  initArtefacts,
+  isShown,
+  panelOf,
+  SPLIT_DEFAULT,
+  useArtefactStore,
+  type PanelFront
+} from '../../store/artefact-store'
 import { initPresenter } from '../../lib/artefact-presenter'
 import { latestOpenedWins, type PaneLook } from './latest-opened-wins'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -25,7 +32,8 @@ import { GroupViewPanel } from './GroupViewPanel'
 import { KeptPagesLayer } from './KeptPagesLayer'
 import { isToolbarOwner, pageId, toolbarOwner, usePageStore } from '../../store/page-store'
 import { usePinnedStore } from '../../store/pinned-store'
-import { SessionViewPanel } from './SessionViewPanel'
+import { SessionPagePanel } from './SessionPagePanel'
+import { SlotDivider } from './SlotDivider'
 import { usePluginMainPanelOpen } from '../plugins/plugin-ui-store'
 import { settleOnReveal } from '../../lib/settle-on-reveal'
 import { nextKept, sameList, type KeptArtefacts } from '../../lib/kept-artefacts'
@@ -110,6 +118,9 @@ export function TerminalGrid(): React.JSX.Element {
   const artefacts = useArtefactStore((s) => s.artefacts)
   const artefactHidden = useArtefactStore((s) => s.hidden)
   const artefactSplit = useArtefactStore((s) => s.split)
+  // PRDCT-6508: a tab's web page takes the same slot, the latest shown of the two.
+  const pageHidden = useArtefactStore((s) => s.pageHidden)
+  const front = useArtefactStore((s) => s.front)
   useEffect(() => {
     initArtefacts()
     // PRDCT-4980: an agent's ask to present its deck is this window's when it holds the tab.
@@ -124,9 +135,36 @@ export function TerminalGrid(): React.JSX.Element {
       ),
     [artefacts, artefactHidden]
   )
-  const lastLook = useRef<PaneLook>({ documents: [], shownArtefacts: new Set() })
+  const selectedSessionIds = useSessionStore((s) => s.selectedSessionIds)
+  const sessions = useSessionStore((s) => s.sessions)
+  /** What the slot beside a tab shows of its page and its artefact (panelOf). */
+  const panelFor = (id: string): PanelFront | null => {
+    const page = sessions.find((s) => s.id === id)?.view?.url ?? null
+    return panelOf({
+      page,
+      artefact: !!artefacts[id],
+      artefactShown: shownArtefacts.has(id),
+      pageHidden: pageHidden[id],
+      front: front[id]
+    })
+  }
+  // The tabs whose page the slot shows: a page counts as an artefact does for
+  // the latest opened (latest-opened-wins.ts).
+  const shownPagesKey = sessions
+    .filter((s) => s.view && panelFor(s.id) === 'page')
+    .map((s) => s.id)
+    .join('\n')
+  const shownPages = useMemo(
+    () => new Set<string>(shownPagesKey ? shownPagesKey.split('\n') : []),
+    [shownPagesKey]
+  )
+  const lastLook = useRef<PaneLook>({
+    documents: [],
+    shownArtefacts: new Set(),
+    shownPages: new Set()
+  })
   useEffect(() => {
-    const next: PaneLook = { documents: linked, shownArtefacts }
+    const next: PaneLook = { documents: linked, shownArtefacts, shownPages }
     const change = latestOpenedWins(lastLook.current, next)
     lastLook.current = next
     for (const doc of change.hideDocuments)
@@ -137,9 +175,11 @@ export function TerminalGrid(): React.JSX.Element {
       const artefact = useArtefactStore.getState().artefacts[sessionId]
       if (artefact) useArtefactStore.getState().setHidden(sessionId, artefact.openedAt)
     }
-  }, [linked, shownArtefacts])
-  const selectedSessionIds = useSessionStore((s) => s.selectedSessionIds)
-  const sessions = useSessionStore((s) => s.sessions)
+    for (const sessionId of change.hidePages) {
+      const url = useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.view?.url
+      if (url) useArtefactStore.getState().hidePage(sessionId, url)
+    }
+  }, [linked, shownArtefacts, shownPages])
   // Asked again when a tab arrives, and when a restored tab's process is back
   // (`Session.restoring` cleared, PRDCT-3527): the documents are listed for
   // the sessions the host runs, and a restore places its tabs before that.
@@ -151,7 +191,6 @@ export function TerminalGrid(): React.JSX.Element {
   const groups = useSessionStore((s) => s.groups)
   const displayOrder = useSessionStore((s) => s.displayOrder)
   const activeGroupViewId = useSessionStore((s) => s.activeGroupViewId)
-  const activeSessionViewId = useSessionStore((s) => s.activeSessionViewId)
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId)
   const activeView = useSessionStore((s) => s.activeView)
   const pluginMainPanelOpen = usePluginMainPanelOpen()
@@ -186,25 +225,13 @@ export function TerminalGrid(): React.JSX.Element {
   /** Something over the mosaic in the group-view layer: a view or a page. */
   const layerUp = Boolean(viewGroup || pageGroup)
 
-  // Same re-validation for a session's view — the id may be stale (session
-  // closed, view detached, workspace switched); stale falls back to the grid.
-  const viewSession =
-    (activeSessionViewId &&
-      sessions.find(
-        (s) => s.id === activeSessionViewId && s.view && inActiveWorkspace(s, activeWorkspaceId)
-      )) ||
-    null
-
   // Every view this pane has opened stays mounted; only the active one is
   // visible. Validity is re-checked on each render against the same conditions
-  // that gate the active one, so a pane whose group or session went away, lost
-  // its view, or left the workspace is unmounted rather than kept alive hidden.
+  // that gate the active one, so a pane whose group went away, lost its view,
+  // or left the workspace is unmounted rather than kept alive hidden.
   const mountedViewGroups = useEverShown(activeGroupViewId, (id) =>
     groups.some((g) => g.id === id && g.view && inActiveWorkspace(g, activeWorkspaceId))
   ).map((id) => groups.find((g) => g.id === id)!)
-  const mountedViewSessions = useEverShown(activeSessionViewId, (id) =>
-    sessions.some((s) => s.id === id && s.view && inActiveWorkspace(s, activeWorkspaceId))
-  ).map((id) => sessions.find((s) => s.id === id)!)
 
   const orderedSessions = useMemo(() => {
     const order = getDisplayOrder({ sessions, groups, displayOrder })
@@ -260,16 +287,19 @@ export function TerminalGrid(): React.JSX.Element {
     (id) => !isFileTabId(id) && !agentSessionIds.has(id)
   )
 
-  const alone =
-    selectedSessionIds.length === 1 && !layerUp && !viewSession ? selectedSessionIds[0] : undefined
+  const alone = selectedSessionIds.length === 1 && !layerUp ? selectedSessionIds[0] : undefined
   const linkedActive = alone ? linked.find((d) => d.sessionId === alone && !d.hidden) : undefined
-  const artefactActive =
-    alone && !linkedActive && shownArtefacts.has(alone) ? artefacts[alone] : undefined
+  // A tab's artefact or its page (PRDCT-6508), the one panelOf says, in the
+  // slot a linked document takes first.
+  const alonePanel = alone && !linkedActive ? panelFor(alone) : null
+  const artefactActive = alone && alonePanel === 'artefact' ? artefacts[alone] : undefined
+  const pageActive =
+    alone && alonePanel === 'page' ? sessions.find((s) => s.id === alone) : undefined
   // The share of the pane the session keeps beside its card, and whether one shows.
   const cardSplit = linkedActive
     ? linkedActive.split
-    : artefactActive
-      ? (artefactSplit[artefactActive.sessionId] ?? SPLIT_DEFAULT)
+    : alone && (artefactActive || pageActive)
+      ? (artefactSplit[alone] ?? SPLIT_DEFAULT)
       : undefined
   const cardActive = cardSplit !== undefined
   const keptArtefacts = useRecentlyShown(
@@ -280,6 +310,21 @@ export function TerminalGrid(): React.JSX.Element {
         !!session &&
         !!artefacts[id] &&
         shownArtefacts.has(id) &&
+        inActiveWorkspace(session, activeWorkspaceId)
+      )
+    },
+    KEPT_ARTEFACTS
+  )
+  // The pages of the last tabs shown alone stay mounted the same way
+  // (PRDCT-6508), so a change of tab keeps each page where it was. One the
+  // person closed lets its guest go.
+  const keptTabPages = useRecentlyShown(
+    pageActive?.id ?? null,
+    (id) => {
+      const session = sessions.find((s) => s.id === id)
+      return (
+        !!session?.view &&
+        pageHidden[id] !== session.view.url &&
         inActiveWorkspace(session, activeWorkspaceId)
       )
     },
@@ -328,7 +373,7 @@ export function TerminalGrid(): React.JSX.Element {
     >
       {/* Nothing selected: the pane's empty state, over the mosaic that
           stays mounted beneath it. */}
-      {!hasSelection && !layerUp && !viewSession && (
+      {!hasSelection && !layerUp && (
         <div className="absolute inset-0 flex items-center justify-center z-10">
           <PaneEmpty kind="select" />
         </div>
@@ -359,26 +404,6 @@ export function TerminalGrid(): React.JSX.Element {
 
       {pagesLayer}
 
-      {/* A session's attached web view replaces its terminal the same way;
-          the grid below stays mounted (hidden) so the terminal keeps running.
-          The two are mutually exclusive: setting either active id clears the
-          other (see session-store) — so a session pane is visible only when no
-          group view is showing. */}
-      {mountedViewSessions.map((s) => (
-        <div
-          key={s.id}
-          className="absolute inset-0"
-          style={
-            !layerUp && s.id === viewSession?.id
-              ? undefined
-              : { visibility: 'hidden', pointerEvents: 'none' }
-          }
-          aria-hidden={!layerUp && s.id === viewSession?.id ? undefined : true}
-        >
-          <SessionViewPanel session={s} active={!layerUp && s.id === viewSession?.id} />
-        </div>
-      ))}
-
       {linked.map((doc) => (
         <div
           key={doc.id}
@@ -388,42 +413,14 @@ export function TerminalGrid(): React.JSX.Element {
             display: linkedActive?.id === doc.id ? undefined : 'none'
           }}
         >
-          <div
-            className="linked-document-divider"
-            role="separator"
-            aria-label="Resize linked document"
-            aria-orientation="vertical"
-            tabIndex={0}
-            onKeyDown={(event) => {
-              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                event.preventDefault()
-                void window.electronAPI.linkedDocuments.update(doc.id, doc.revision, {
-                  split: Math.max(
-                    0.25,
-                    Math.min(0.75, doc.split + (event.key === 'ArrowLeft' ? -0.05 : 0.05))
-                  )
-                })
-              }
-            }}
-            onPointerDown={(event) => {
-              event.preventDefault()
-              const parent = event.currentTarget.parentElement?.parentElement
-              if (!parent) return
-              const bounds = parent.getBoundingClientRect()
-              const move = (e: PointerEvent): void => {
-                void window.electronAPI.linkedDocuments
-                  .update(doc.id, doc.revision, {
-                    split: Math.max(0.25, Math.min(0.75, (e.clientX - bounds.left) / bounds.width))
-                  })
-                  .catch(console.error)
-              }
-              const up = (): void => {
-                window.removeEventListener('pointermove', move)
-                window.removeEventListener('pointerup', up)
-              }
-              window.addEventListener('pointermove', move)
-              window.addEventListener('pointerup', up)
-            }}
+          <SlotDivider
+            label="Resize linked document"
+            split={doc.split}
+            onSplit={(value) =>
+              void window.electronAPI.linkedDocuments
+                .update(doc.id, doc.revision, { split: Math.max(0.25, Math.min(0.75, value)) })
+                .catch(console.error)
+            }
           />
           <LinkedDocumentPanel document={doc} />
         </div>
@@ -448,42 +445,48 @@ export function TerminalGrid(): React.JSX.Element {
             aria-hidden={showing ? undefined : true}
             data-artefact-session={id}
           >
-            <div
-              className="linked-document-divider"
-              role="separator"
-              aria-label="Resize artefact"
-              aria-orientation="vertical"
-              tabIndex={showing ? 0 : -1}
-              onKeyDown={(event) => {
-                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                  event.preventDefault()
-                  useArtefactStore
-                    .getState()
-                    .setSplit(id, split + (event.key === 'ArrowLeft' ? -0.05 : 0.05))
-                }
-              }}
-              onPointerDown={(event) => {
-                event.preventDefault()
-                const parent = event.currentTarget.parentElement?.parentElement
-                if (!parent) return
-                const bounds = parent.getBoundingClientRect()
-                const move = (e: PointerEvent): void => {
-                  useArtefactStore.getState().setSplit(id, (e.clientX - bounds.left) / bounds.width)
-                }
-                const up = (): void => {
-                  window.removeEventListener('pointermove', move)
-                  window.removeEventListener('pointerup', up)
-                }
-                window.addEventListener('pointermove', move)
-                window.addEventListener('pointerup', up)
-              }}
+            <SlotDivider
+              label="Resize artefact"
+              split={split}
+              focusable={showing}
+              onSplit={(value) => useArtefactStore.getState().setSplit(id, value)}
             />
             <ArtefactPanel sessionId={id} artefact={artefact} />
           </div>
         )
       })}
-      {/* A hidden document or artefact is reopened from the session's own
-          header (LinkedDocumentReopen), not from a chip floating over its content. */}
+      {/* The pages of the last tabs shown alone (PRDCT-6508), kept as the
+          artefacts above: the one of the tab on screen shows beside its chat,
+          the others stay mounted and hidden, each where it was. */}
+      {keptTabPages.map((id) => {
+        const session = sessions.find((s) => s.id === id)
+        if (!session) return null
+        const showing = pageActive?.id === id
+        const split = artefactSplit[id] ?? SPLIT_DEFAULT
+        return (
+          <div
+            key={`page:${id}`}
+            className="linked-document-slot"
+            style={{
+              left: `${split * 100}%`,
+              ...(showing ? {} : { visibility: 'hidden', pointerEvents: 'none' })
+            }}
+            aria-hidden={showing ? undefined : true}
+            data-page-session={id}
+          >
+            <SlotDivider
+              label="Resize page"
+              split={split}
+              focusable={showing}
+              onSplit={(value) => useArtefactStore.getState().setSplit(id, value)}
+            />
+            <SessionPagePanel session={session} active={showing} />
+          </div>
+        )
+      })}
+      {/* A hidden document, artefact or page is reopened from the session's
+          own header (LinkedDocumentReopen), not from a chip floating over its
+          content. */}
 
       {/* Grid renders ALL terminals and ALL file tabs to keep them alive; the
           unselected ones are hidden (see each loop below). */}
@@ -493,18 +496,17 @@ export function TerminalGrid(): React.JSX.Element {
           width: cardSplit !== undefined ? `${cardSplit * 100}%` : '100%',
           gridTemplateColumns: `repeat(${cols}, 1fr)`,
           gridTemplateRows: `repeat(${rows}, 1fr)`,
-          // EITHER view hides the mosaic, and `visibility` (not `display`) is
-          // what keeps every terminal mounted and sized behind it.
+          // A group's view hides the mosaic, and `visibility` (not `display`)
+          // is what keeps every terminal mounted and sized behind it.
           //
-          // A session view without this looked broken in a way the DOM denied:
-          // the panel rendered, its header showed, and the terminal still
-          // covered the page. The panel is `absolute` with z-index auto, so it
-          // paints in the positioned layer — but so does xterm, whose own
+          // A view over the grid without this looked broken in a way the DOM
+          // denied: the panel rendered, its header showed, and the terminal
+          // still covered the page. The panel is `absolute` with z-index auto,
+          // so it paints in the positioned layer, but so does xterm, whose own
           // wrappers are `position: relative`, and among z-index-auto siblings
-          // DOM order wins. The grid comes second, so the terminal painted over
-          // the view's body while leaving its header visible. The group-view
-          // path never showed it because it has always hidden the grid.
-          ...(layerUp || viewSession ? { visibility: 'hidden' as const } : {})
+          // DOM order wins. A tab's page (PRDCT-6508) sits in the slot beside
+          // the grid instead, above it (`.linked-document-slot` has z-index 1).
+          ...(layerUp ? { visibility: 'hidden' as const } : {})
         }}
       >
         {orderedSessions.map((session) => {
@@ -582,7 +584,6 @@ export function TerminalGrid(): React.JSX.Element {
                       gridVisible &&
                       isSelected &&
                       !layerUp &&
-                      !viewSession &&
                       inActiveWorkspace(session, activeWorkspaceId)
                     }
                   />
