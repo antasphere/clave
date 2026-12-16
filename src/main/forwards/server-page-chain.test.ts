@@ -281,17 +281,17 @@ describe("a server's page, every hop the real one", () => {
     expect(away.status).toBe(403)
     away.socket.destroy()
     const before = app.seen.sockets
-    for (const headers of [
+    const strangers: Array<{ headers: Record<string, string>; from?: string }> = [
       // No window header on the request inside the tunnel.
-      { cookie: 'sid=x' },
+      { headers: { cookie: 'sid=x' } },
       // A page of another site.
-      { [WINDOW_HEADER]: proxy.secret, origin: 'https://other.example' }
-    ]) {
+      { headers: { [WINDOW_HEADER]: proxy.secret }, from: 'https://other.example' }
+    ]
+    for (const { headers, from } of strangers) {
       const { socket } = await tunnel(`localhost:${app.port}`)
-      const { origin: from, ...rest } = headers as Record<string, string>
       const ws = new WebSocket(`ws://localhost:${app.port}/ws`, {
         createConnection: () => socket as never,
-        headers: rest,
+        headers,
         ...(from !== undefined && { origin: from })
       })
       const refusal = await new Promise<number>((resolve) => {
@@ -326,7 +326,12 @@ describe("a server's page, every hop the real one", () => {
     await new Promise<void>((resolve) => hidden.listen(0, '127.0.0.1', resolve))
     const port = (hidden.address() as { port: number }).port
     try {
-      for (const headers of [{}, { origin: origin() }, { 'sec-fetch-mode': 'navigate' }]) {
+      const asks: Array<Record<string, string>> = [
+        {},
+        { origin: origin() },
+        { 'sec-fetch-mode': 'navigate' }
+      ]
+      for (const headers of asks) {
         const answer = await browse(`http://localhost:${port}/`, { headers })
         expect(answer.status).toBe(403)
         expect(answer.body).not.toContain('a console nobody meant to show')
