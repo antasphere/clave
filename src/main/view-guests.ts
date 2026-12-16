@@ -27,13 +27,17 @@ import { isServerPartition, isServerProfile } from './forwards/server-profile-re
  *    tested because a rule too loose fails silently: a page nobody vetted
  *    gets a microphone and nothing in the app looks any different.
  *  - Where a link goes is decided by `decideNavigation` (shared, unit-tested):
- *    the local machine and the view's own origin stay in the pane, the rest of
- *    the web opens in the system browser, anything else is dropped. The rule
- *    runs on `will-navigate` AND on every `will-redirect` hop — a 302 is a
- *    navigation like any other, and the one a page cannot be trusted with.
- *    Home is the first entry of the guest's history, the `src` the pane
- *    mounted with. Popups follow the app window's own rule: the system
- *    browser, never a new Electron window.
+ *    the local machine and the view's own origin stay in the pane, a link
+ *    from there to the rest of the web opens in the system browser, anything
+ *    else is dropped. The rule runs on `will-navigate` AND on every
+ *    `will-redirect` hop: a redirect is followed in the pane (a sign-in that
+ *    leaves and comes back), except to what no navigation may reach.
+ *    Home is the `src` the pane mounted the guest with, noted when the guest
+ *    attaches: a guest's first load has no history to read it from, and a
+ *    redirect on that load was once judged against an empty home and sent to
+ *    the system browser, the pane left waiting (PRDCT-6510). Popups follow
+ *    the app window's own rule: the system browser, never a new Electron
+ *    window.
  *
  * The partition is persistent and shared by every view: cookies and storage
  * behave as in one browser profile, so a dashboard's sign-in survives a
@@ -52,8 +56,17 @@ const ATTACHABLE = /^(?:https?|clave-preview):\/\//i
 /** The one session every view guest runs in — `WebViewPane` mounts the tag on it. */
 export const VIEW_PARTITION = 'persist:view'
 
+/**
+ * The home of each guest: the `src` its pane mounted it with. Electron emits
+ * `will-attach-webview` on the host and then creates the guest in the same
+ * turn, so the `src` noted there is the one of the next guest created.
+ */
+const homes = new WeakMap<WebContents, string>()
+let attachingSrc: string | null = null
+
 export function hardenViewHost(win: BrowserWindow): void {
   win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    attachingSrc = null
     delete webPreferences.preload
     webPreferences.nodeIntegration = false
     webPreferences.contextIsolation = true
@@ -62,18 +75,29 @@ export function hardenViewHost(win: BrowserWindow): void {
     // The guest scrolls like the app around it: the native macOS rubber-band
     // (see the main window's `scrollBounce` in index.ts for the full story).
     webPreferences.scrollBounce = true
-    if (!ATTACHABLE.test(params.src ?? '')) event.preventDefault()
+    let refused = false
+    const refuse = (): void => {
+      refused = true
+      event.preventDefault()
+    }
+    if (!ATTACHABLE.test(params.src ?? '')) refuse()
     // A guest runs in the view's profile, or in a server's profile made this
     // run (PRDCT-4500): never in a partition a page or a stale renderer names.
     const partition = params.partition ?? ''
-    if (partition !== VIEW_PARTITION && !isServerPartition(partition)) event.preventDefault()
+    if (partition !== VIEW_PARTITION && !isServerPartition(partition)) refuse()
+    if (!refused) attachingSrc = params.src ?? null
   })
 }
 
 /** Apply the link rule to one navigation of a guest; false = it was stopped. */
-function policeNavigation(contents: WebContents, url: string): boolean {
-  const home = contents.navigationHistory.getEntryAtIndex(0)?.url || contents.getURL()
-  const decision = decideNavigation(home, url, { server: isServerProfile(contents.session) })
+function policeNavigation(contents: WebContents, url: string, redirect: boolean): boolean {
+  const home =
+    homes.get(contents) || contents.navigationHistory.getEntryAtIndex(0)?.url || contents.getURL()
+  const decision = decideNavigation(home, url, {
+    server: isServerProfile(contents.session),
+    redirect,
+    current: contents.getURL() || undefined
+  })
   if (decision === 'in-pane') return true
   if (decision === 'external') shell.openExternal(url).catch(() => {})
   return false
@@ -94,6 +118,8 @@ export function installViewGuestPolicy(): void {
 
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return
+    if (attachingSrc) homes.set(contents, attachingSrc)
+    attachingSrc = null
 
     // A popup ALWAYS leaves, local or not, by design: a page that asks for a
     // new window wants the reader to keep this one (a demo guide opening the
@@ -101,19 +127,22 @@ export function installViewGuestPolicy(): void {
     // A plain link is the in-pane path; that is where the trail rule applies.
     // The one exception is a server's own address in a server's profile
     // (PRDCT-4500): the system browser is on this Mac and would open this
-    // Mac's own localhost, so it loads in the same guest.
+    // Mac's own localhost, so it loads in the same guest. Only a page of the
+    // server gets that: asked by any other page (one a redirect led to), the
+    // popup goes nowhere, since a load the app starts would reach the server
+    // as the reader's own, not as that page's.
     contents.setWindowOpenHandler(({ url }) => {
-      if (isServerProfile(contents.session) && serverAddress(url))
-        contents.loadURL(url).catch(() => {})
-      else if (HTTP.test(url)) shell.openExternal(url).catch(() => {})
+      if (isServerProfile(contents.session) && serverAddress(url)) {
+        if (serverAddress(contents.getURL())) contents.loadURL(url).catch(() => {})
+      } else if (HTTP.test(url)) shell.openExternal(url).catch(() => {})
       return { action: 'deny' }
     })
 
     contents.on('will-navigate', (event, url) => {
-      if (!policeNavigation(contents, url)) event.preventDefault()
+      if (!policeNavigation(contents, url, false)) event.preventDefault()
     })
     contents.on('will-redirect', (event, url) => {
-      if (!policeNavigation(contents, url)) event.preventDefault()
+      if (!policeNavigation(contents, url, true)) event.preventDefault()
     })
   })
 }

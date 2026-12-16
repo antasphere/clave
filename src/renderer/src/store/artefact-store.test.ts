@@ -48,7 +48,10 @@ beforeAll(async () => {
     'clave-artefact-view',
     JSON.stringify({
       hidden: { s1: 'old', gone: 'x', [REMOTE]: 'y' },
-      split: { s1: 0.9, gone: 0.3, [REMOTE]: 0.4 }
+      split: { s1: 0.9, gone: 0.3, [REMOTE]: 0.4, paged: 0.6 },
+      // PRDCT-6508: a tab's page records, one of them malformed.
+      pageHidden: { paged: 'http://localhost:4000/', bad: 3 },
+      front: { paged: 'page', s1: 'artefact', bad: 'frame' }
     })
   )
   mod = await import('./artefact-store')
@@ -81,8 +84,18 @@ describe('the artefact store', () => {
     const { hidden, split, artefacts } = mod.useArtefactStore.getState()
     expect(Object.keys(artefacts)).toEqual(['s1'])
     expect(hidden).toEqual({ s1: 'old', [REMOTE]: 'y' })
-    expect(split).toEqual({ s1: 0.75, [REMOTE]: 0.4 })
-    expect(JSON.parse(memory.get('clave-artefact-view')!)).toEqual({ hidden, split })
+    // A tab with a page record keeps its split; its page records are not
+    // judged by the artefacts' list (PRDCT-6508).
+    expect(split).toEqual({ s1: 0.75, [REMOTE]: 0.4, paged: 0.6 })
+    const { pageHidden, front } = mod.useArtefactStore.getState()
+    expect(pageHidden).toEqual({ paged: 'http://localhost:4000/' })
+    expect(front).toEqual({ paged: 'page', s1: 'artefact' })
+    expect(JSON.parse(memory.get('clave-artefact-view')!)).toEqual({
+      hidden,
+      split,
+      pageHidden,
+      front
+    })
     // The server answers later with nothing for that session: pruned then.
     listed = [artefact('s1'), artefact(sessionKey({ serverId: 'srv', sessionId: 'w2' }))]
     await mod.refreshArtefacts()
@@ -164,5 +177,127 @@ describe('the artefact a session shows', () => {
     mod.useArtefactStore.getState().setLists({ s1: [] }, 's1')
     expect(mod.useArtefactStore.getState().artefacts.s1).toBeUndefined()
     expect(mod.useArtefactStore.getState().lists.s1).toBeUndefined()
+  })
+})
+
+/** A tab's page beside its chat (PRDCT-6508): what the slot shows, and the window's word on it. */
+describe('the page beside a tab', () => {
+  const PAGE = 'http://localhost:4000/'
+  const base = {
+    page: PAGE as string | null,
+    artefact: true,
+    artefactShown: true,
+    pageHidden: undefined as string | undefined,
+    front: undefined as 'page' | 'artefact' | undefined
+  }
+
+  it.each([
+    ['nothing at all', { page: null, artefact: false, artefactShown: false }, null],
+    ['a page alone', { artefact: false, artefactShown: false }, 'page'],
+    ['a page alone, closed at its address', { artefact: false, pageHidden: PAGE }, null],
+    [
+      'a page alone, closed at another address',
+      { artefact: false, pageHidden: 'http://x/' },
+      'page'
+    ],
+    ['an artefact alone', { page: null }, 'artefact'],
+    ['an artefact alone, hidden', { page: null, artefactShown: false }, null],
+    ['both, no front known', {}, 'artefact'],
+    ['both, the page in front', { front: 'page' }, 'page'],
+    ['both, the artefact in front', { front: 'artefact' }, 'artefact'],
+    ['both, the page in front but closed', { front: 'page', pageHidden: PAGE }, 'artefact'],
+    ['both, the artefact in front but hidden', { front: 'artefact', artefactShown: false }, 'page'],
+    ['both, no front, the artefact hidden', { artefactShown: false }, 'page'],
+    [
+      'both hidden, the page in front',
+      { front: 'page', pageHidden: PAGE, artefactShown: false },
+      null
+    ]
+  ] as const)('%s', (_name, over, expected) => {
+    expect(mod.panelOf({ ...base, ...over })).toBe(expected)
+  })
+
+  const a = (openedAt: string): Artefact => ({ ...artefact('t1', openedAt), target: openedAt })
+
+  it('shows the page in front and again once closed, and hides it at its address, persisted', () => {
+    const store = mod.useArtefactStore.getState()
+    store.hidePage('t1', PAGE)
+    expect(mod.useArtefactStore.getState().pageHidden.t1).toBe(PAGE)
+    expect(JSON.parse(memory.get('clave-artefact-view')!).pageHidden.t1).toBe(PAGE)
+    store.showPage('t1')
+    expect(mod.useArtefactStore.getState().pageHidden.t1).toBeUndefined()
+    expect(mod.useArtefactStore.getState().front.t1).toBe('page')
+    expect(JSON.parse(memory.get('clave-artefact-view')!).front.t1).toBe('page')
+  })
+
+  it('gives the front to an artefact the agent opens after the page, and to a pick', () => {
+    const store = mod.useArtefactStore.getState()
+    store.setLists({ t1: [a('2026-12-16T09:00:00.000Z')] }, 't1')
+    store.showPage('t1')
+    // A read that brings nothing newer leaves the page in front.
+    mod.useArtefactStore.getState().setLists({ ...mod.useArtefactStore.getState().lists })
+    expect(mod.useArtefactStore.getState().front.t1).toBe('page')
+    mod.useArtefactStore
+      .getState()
+      .setLists({ t1: [a('2026-12-16T09:00:00.000Z'), a('2026-12-16T10:00:00.000Z')] }, 't1')
+    expect(mod.useArtefactStore.getState().front.t1).toBe('artefact')
+    mod.useArtefactStore.getState().showPage('t1')
+    mod.useArtefactStore.getState().setHidden('t1', '2026-12-16T10:00:00.000Z')
+    mod.useArtefactStore.getState().pick('t1', '2026-12-16T09:00:00.000Z')
+    expect(mod.useArtefactStore.getState().front.t1).toBe('artefact')
+    // A pick shows the artefact even if the person had hidden one.
+    expect(mod.useArtefactStore.getState().hidden.t1).toBeUndefined()
+  })
+
+  it('a first read at start keeps the front the window kept', () => {
+    mod.useArtefactStore.setState({ lists: {}, front: { t2: 'page' } })
+    mod.useArtefactStore.getState().setLists({ t2: [a('2026-12-16T11:00:00.000Z')] })
+    expect(mod.useArtefactStore.getState().front.t2).toBe('page')
+  })
+
+  it('forgets the page records when the page is detached', () => {
+    const store = mod.useArtefactStore.getState()
+    store.showPage('t3')
+    store.hidePage('t3', PAGE)
+    store.forgetPage('t3')
+    expect(mod.useArtefactStore.getState().pageHidden.t3).toBeUndefined()
+    expect(mod.useArtefactStore.getState().front.t3).toBeUndefined()
+    expect(JSON.parse(memory.get('clave-artefact-view')!).front.t3).toBeUndefined()
+  })
+
+  it('never prunes the page records, and keeps the split of a tab that has one', () => {
+    const view = {
+      hidden: {},
+      split: { fronted: 0.4, closed: 0.4, bare: 0.4, [REMOTE]: 0.4 },
+      pageHidden: { closed: PAGE, [REMOTE]: PAGE },
+      front: { fronted: 'page' as const }
+    }
+    expect(mod.pruneView(view, new Set(), new Set(['local']))).toEqual({
+      ...view,
+      // `bare` has no artefact listed and no page record: its split goes.
+      split: { fronted: 0.4, closed: 0.4, [REMOTE]: 0.4 }
+    })
+  })
+
+  it('an artefact shown again comes in front of the page; one hidden leaves the front alone', () => {
+    const store = mod.useArtefactStore.getState()
+    store.showPage('t4')
+    store.setHidden('t4', '2026-12-16T09:00:00.000Z')
+    expect(mod.useArtefactStore.getState().front.t4).toBe('page')
+    store.setHidden('t4', null)
+    expect(mod.useArtefactStore.getState().front.t4).toBe('artefact')
+    expect(JSON.parse(memory.get('clave-artefact-view')!).front.t4).toBe('artefact')
+  })
+
+  it('the page divider keeps its split, and records the page for a tab with no record', () => {
+    const store = mod.useArtefactStore.getState()
+    store.splitPage('t5', 0.9)
+    expect(mod.useArtefactStore.getState().split.t5).toBe(0.75)
+    expect(mod.useArtefactStore.getState().front.t5).toBe('page')
+    // A record that is there is left as it is: the divider is no pick.
+    mod.useArtefactStore.setState({ front: { t6: 'artefact' } })
+    mod.useArtefactStore.getState().splitPage('t6', 0.5)
+    expect(mod.useArtefactStore.getState().front.t6).toBe('artefact')
+    expect(JSON.parse(memory.get('clave-artefact-view')!).split.t6).toBe(0.5)
   })
 })

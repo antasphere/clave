@@ -883,3 +883,80 @@ describe('what a server tab’s record says, read at every snapshot (PRDCT-5399)
     }
   })
 })
+
+/**
+ * A server tab's web page shows beside its chat (PRDCT-6508): a live snapshot that brings a
+ * new address on a tab the window knew shows the page, as an agent's attach does on this
+ * Mac; a first sight never un-hides a page the person closed.
+ */
+describe('a server tab’s page in a snapshot (PRDCT-6508)', () => {
+  const PAGE = 'http://localhost:4100/'
+  const withPage = (owner: string, url: string | null): FleetSnapshot => {
+    const base = snapshot(owner)
+    return {
+      ...base,
+      records: [
+        {
+          id: base.sessions[0].id,
+          cwd: '/server/repo',
+          folderName: 'repo',
+          claudeMode: true,
+          running: true,
+          ...(url ? { view: { url } } : {})
+        } as unknown as FleetSnapshot['records'][number]
+      ]
+    }
+  }
+  const keyOf = (owner: string): string => resourceKey('session', owner, 'same')
+  const view = async (): Promise<ReturnType<typeof import('./artefact-store').readView>> => {
+    const { useArtefactStore } = await import('./artefact-store')
+    const { hidden, split, pageHidden, front } = useArtefactStore.getState()
+    return { hidden, split, pageHidden, front }
+  }
+
+  it('shows a page attached on a tab the window knew, and leaves a first sight alone', async () => {
+    const { useArtefactStore } = await import('./artefact-store')
+    const owner = `page-${serial}`
+    const id = keyOf(owner)
+    // The person closed this page in an earlier run of the window.
+    useArtefactStore.getState().hidePage(id, PAGE)
+    fleet.applyFleetSnapshot(withPage(owner, PAGE))
+    expect((await view()).pageHidden[id]).toBe(PAGE)
+    expect((await view()).front[id]).toBeUndefined()
+    // The same address again is no news.
+    fleet.applyFleetSnapshot(withPage(owner, PAGE))
+    expect((await view()).pageHidden[id]).toBe(PAGE)
+    // An agent attached another address: it shows, in front.
+    fleet.applyFleetSnapshot(withPage(owner, 'http://localhost:4200/'))
+    expect((await view()).pageHidden[id]).toBeUndefined()
+    expect((await view()).front[id]).toBe('page')
+  })
+
+  it('a cached snapshot shows nothing', async () => {
+    const owner = `page-cached-${serial}`
+    const id = keyOf(owner)
+    fleet.applyFleetSnapshot(withPage(owner, null), { cached: true })
+    fleet.applyFleetSnapshot(withPage(owner, PAGE), { cached: true })
+    expect((await view()).front[id]).toBeUndefined()
+  })
+
+  it('forgets the records of a page detached, and of a tab the server no longer lists', async () => {
+    const { useArtefactStore } = await import('./artefact-store')
+    const owner = `page-gone-${serial}`
+    const id = keyOf(owner)
+    fleet.applyFleetSnapshot(withPage(owner, null))
+    fleet.applyFleetSnapshot(withPage(owner, PAGE))
+    expect((await view()).front[id]).toBe('page')
+    fleet.applyFleetSnapshot(withPage(owner, null))
+    expect((await view()).front[id]).toBeUndefined()
+
+    fleet.applyFleetSnapshot(withPage(owner, PAGE))
+    useArtefactStore.getState().hidePage(id, PAGE)
+    // Another server's snapshot is no word on this one's tabs.
+    fleet.applyFleetSnapshot(snapshot(`other-${serial}`))
+    expect((await view()).pageHidden[id]).toBe(PAGE)
+    fleet.applyFleetSnapshot({ ...snapshot(owner), sessions: [], records: [] })
+    expect((await view()).pageHidden[id]).toBeUndefined()
+    expect((await view()).front[id]).toBeUndefined()
+  })
+})

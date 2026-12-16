@@ -6,7 +6,7 @@ import {
   type SettingsSection
 } from '../store/session-store'
 import { findWorkspace, useWorkspaceStore } from '../store/workspace-store'
-import { isShown, useArtefactStore } from '../store/artefact-store'
+import { isShown, panelOf, useArtefactStore, type PanelFront } from '../store/artefact-store'
 import { useLinkedDocumentStore } from '../store/linked-document-store'
 import { pluginPanels, usePluginUIStore } from '../components/plugins/plugin-ui-store'
 import type { PluginRecord } from '../../../main/plugins/plugin-store'
@@ -42,11 +42,6 @@ export function tabOfPlace(
 
 const groupHasView = (s: SessionState, id: string): boolean =>
   s.groups.some((group) => group.id === id && !!group.view)
-
-/** A tab's own page, still there for the place: its tab is, and it still has the page. */
-const tabHasView = (s: SessionState, id: string, workspaceId: string | null): boolean =>
-  tabOfPlace(s, id, workspaceId) &&
-  s.sessions.some((session) => session.id === id && !!session.view)
 
 const isSettingsSection = (section: string | null): section is SettingsSection =>
   section !== null && Object.hasOwn(SETTINGS_SECTION_LABELS, section)
@@ -85,16 +80,35 @@ function coveringPlugin(): PlacePlugin | null {
   return pluginRunning(panel, records) ? panel : null
 }
 
+/** Which of a tab's page and its artefact the slot beside it shows, as TerminalGrid asks
+ *  it (`panelOf`, PRDCT-6508), and the tab's page address. */
+function panelBeside(sessionId: string): { panel: PanelFront | null; page: string | null } {
+  const { artefacts, hidden, pageHidden, front } = useArtefactStore.getState()
+  const artefact = artefacts[sessionId]
+  const page =
+    useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.view?.url ?? null
+  const panel = panelOf({
+    page,
+    artefact: !!artefact,
+    artefactShown: !!artefact && isShown(artefact, hidden),
+    pageHidden: pageHidden[sessionId],
+    front: front[sessionId]
+  })
+  return { panel, page }
+}
+
 /** What the pane draws beside a session shown alone, in TerminalGrid's order: its visible
- *  linked document first, else its artefact when shown, else nothing. */
+ *  linked document first, else the one of its artefact and its page the slot shows, else
+ *  nothing. */
 function cardBeside(sessionId: string): BesideCard | null {
   const doc = useLinkedDocumentStore
     .getState()
     .documents.find((d) => d.sessionId === sessionId && !d.hidden)
   if (doc) return { kind: 'document', id: doc.id }
-  const { artefacts, hidden } = useArtefactStore.getState()
-  const artefact = artefacts[sessionId]
-  if (artefact && isShown(artefact, hidden)) {
+  const { panel, page } = panelBeside(sessionId)
+  if (panel === 'page' && page !== null) return { kind: 'page', id: page }
+  const artefact = useArtefactStore.getState().artefacts[sessionId]
+  if (panel === 'artefact' && artefact) {
     return { kind: 'artefact', id: artefact.target, openedAt: artefact.openedAt }
   }
   return null
@@ -114,23 +128,11 @@ export function readPlace(): Place {
     )
       ? s.activeGroupViewId
       : null
-  const tabView =
-    s.activeSessionViewId !== null &&
-    s.sessions.some(
-      (x) => x.id === s.activeSessionViewId && x.view && inActiveWorkspace(x, workspaceId)
-    )
-      ? s.activeSessionViewId
-      : null
   const plugin = coveringPlugin()
   const tabs = [...s.selectedSessionIds]
   // A card shows beside a tab shown alone in the uncovered mosaic, never beside the tiles
   // of a mosaic of several (`alone` in TerminalGrid). A file tab never has one.
-  const alone =
-    view === 'terminals' &&
-    plugin === null &&
-    groupView === null &&
-    tabView === null &&
-    tabs.length === 1
+  const alone = view === 'terminals' && plugin === null && groupView === null && tabs.length === 1
   return {
     workspaceId,
     view,
@@ -139,7 +141,6 @@ export function readPlace(): Place {
     tabs,
     focused: s.focusedSessionId,
     groupView,
-    tabView,
     plugin,
     beside: !alone ? null : isFileTabId(tabs[0]) ? {} : { [tabs[0]]: cardBeside(tabs[0]) }
   }
@@ -158,11 +159,7 @@ export function placeAsShown(p: Place): Place {
   if (tabs.length === p.tabs.length) return p
   const focused = p.focused !== null && tabs.includes(p.focused) ? p.focused : (tabs[0] ?? null)
   const alone =
-    p.view === 'terminals' &&
-    p.plugin === null &&
-    p.groupView === null &&
-    p.tabView === null &&
-    tabs.length === 1
+    p.view === 'terminals' && p.plugin === null && p.groupView === null && tabs.length === 1
   const beside = !alone ? null : isFileTabId(tabs[0]) ? {} : { [tabs[0]]: cardBeside(tabs[0]) }
   return { ...p, tabs, focused, beside }
 }
@@ -179,7 +176,6 @@ export function placeAlive(p: Place): boolean {
   const s = useSessionStore.getState()
   if (p.tabs.some((id) => tabOfPlace(s, id, p.workspaceId))) return true
   if (p.groupView !== null && groupHasView(s, p.groupView)) return true
-  if (p.tabView !== null && tabHasView(s, p.tabView, p.workspaceId)) return true
   return p.plugin !== null && pluginRunning(p.plugin, usePluginUIStore.getState().records)
 }
 
@@ -216,21 +212,31 @@ async function applyBeside(
     if (!Object.hasOwn(beside, sessionId)) continue
     const card = beside[sessionId]
     // What shows now, read as `readPlace` reads it: the visible document first, then the
-    // shown artefact.
+    // one of the artefact and the page the slot shows.
     if (besideAction(card, cardBeside(sessionId), seen) === 'leave') continue
     const visible = documents.filter((d) => d.sessionId === sessionId && !d.hidden)
     if (card === null) {
-      const { artefacts, hidden, setHidden } = useArtefactStore.getState()
+      // Nothing showed: both the artefact and the page are hidden, whichever is in front,
+      // or hiding the one would only uncover the other.
+      const { artefacts, hidden, setHidden, hidePage } = useArtefactStore.getState()
       const shown = artefacts[sessionId]
       if (shown && isShown(shown, hidden)) setHidden(sessionId, shown.openedAt)
+      const { page } = panelBeside(sessionId)
+      if (page !== null) hidePage(sessionId, page)
       for (const doc of visible) setDocumentHidden(doc.id, doc.revision, true)
     } else if (card.kind === 'artefact') {
       const store = useArtefactStore.getState()
       if (!(store.lists[sessionId] ?? []).some((a) => a.target === card.id)) continue
       if (store.artefacts[sessionId]?.target !== card.id) store.pick(sessionId, card.id)
-      const after = useArtefactStore.getState()
-      const shown = after.artefacts[sessionId]
-      if (shown && !isShown(shown, after.hidden)) after.setHidden(sessionId, null)
+      // Shown again and in front of the tab's page: `setHidden` gives it the front.
+      if (panelBeside(sessionId).panel !== 'artefact') {
+        useArtefactStore.getState().setHidden(sessionId, null)
+      }
+      for (const doc of visible) setDocumentHidden(doc.id, doc.revision, true)
+    } else if (card.kind === 'page') {
+      // The page the tab has now, when it is still the one of the place.
+      if (panelBeside(sessionId).page !== card.id) continue
+      useArtefactStore.getState().showPage(sessionId)
       for (const doc of visible) setDocumentHidden(doc.id, doc.revision, true)
     } else {
       const doc = documents.find((d) => d.id === card.id && d.sessionId === sessionId)
@@ -260,7 +266,7 @@ async function applyBeside(
 
 /**
  * Show the place again: its workspace first (the switch tells main before anything changes
- * in the window), then its tabs and the one focused, the group's or tab's page over them,
+ * in the window), then its tabs and the one focused, the group's page over them,
  * the view, the plugin covering the column, and what showed beside the tab, unless a card the
  * person has not `seen` shows there now. What is gone is left out; the caller reads back what
  * actually showed. False when the workspace could not be switched to: then nothing changed.
@@ -288,13 +294,8 @@ export async function applyPlace(p: Place, seen: (card: BesideCard) => boolean):
 
   const s = useSessionStore.getState()
   if (p.groupView !== null && groupHasView(s, p.groupView)) s.setActiveGroupView(p.groupView)
-  else if (p.tabView !== null && tabHasView(s, p.tabView, p.workspaceId)) {
-    s.setActiveSessionView(p.tabView)
-  } else {
-    // With none of its tabs left, nothing above cleared the page of the place being left.
-    if (s.activeGroupViewId !== null) s.setActiveGroupView(null)
-    if (s.activeSessionViewId !== null) s.setActiveSessionView(null)
-  }
+  // With none of its tabs left, nothing above cleared the page of the place being left.
+  else if (s.activeGroupViewId !== null) s.setActiveGroupView(null)
 
   if (p.view === 'settings') s.openSettings(isSettingsSection(p.section) ? p.section : undefined)
   else if (p.view === 'extensions') {
@@ -324,7 +325,7 @@ const FOCUS_DELAY_MS = 50
  * meanwhile wins.
  */
 export function focusPlace(p: Place): void {
-  if (p.view !== 'terminals' || p.plugin || p.groupView || p.tabView || p.focused === null) return
+  if (p.view !== 'terminals' || p.plugin || p.groupView || p.focused === null) return
   const id = p.focused
   setTimeout(() => {
     if (useSessionStore.getState().focusedSessionId !== id) return
@@ -386,7 +387,6 @@ export type PlaceKind =
   | 'tabs'
   | 'file'
   | 'group-page'
-  | 'tab-page'
   | 'plugin'
   | 'settings'
   | 'agents'
@@ -394,16 +394,9 @@ export type PlaceKind =
   | 'ongoing'
   | 'artefact'
   | 'document'
+  | 'page'
 
 const lastSegment = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host || url
-  } catch {
-    return url
-  }
-}
 
 function tabName(s: SessionState, id: string): string | null {
   const session = s.sessions.find((x) => x.id === id)
@@ -423,6 +416,10 @@ function cardTitle(sessionId: string, card: BesideCard): string {
   if (card.kind === 'document') {
     const doc = useLinkedDocumentStore.getState().documents.find((d) => d.id === card.id)
     return doc?.title ?? 'Document'
+  }
+  if (card.kind === 'page') {
+    const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId)
+    return session?.view?.title || 'Page'
   }
   const artefact = useArtefactStore.getState().lists[sessionId]?.find((a) => a.target === card.id)
   return artefact?.title ?? lastSegment(card.id)
@@ -455,14 +452,6 @@ function describePlace(p: Place): { label: string; kind: PlaceKind } {
   if (p.groupView !== null) {
     const group = s.groups.find((g) => g.id === p.groupView)
     return { label: group?.name ?? 'Group page', kind: 'group-page' }
-  }
-  // A tab's page whose tab left for another workspace is not what going there shows: the
-  // tabs still there are, and only they are named.
-  if (p.tabView !== null && tabOfPlace(s, p.tabView, p.workspaceId)) {
-    const session = s.sessions.find((x) => x.id === p.tabView)
-    const page = session?.view ? session.view.title || hostOf(session.view.url) : null
-    const name = session?.name ?? 'Tab'
-    return { label: page ? `${name} · ${page}` : name, kind: 'tab-page' }
   }
   const named = p.tabs.flatMap((id) => {
     const name = tabOfPlace(s, id, p.workspaceId) ? tabName(s, id) : null

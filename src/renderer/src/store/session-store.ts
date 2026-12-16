@@ -4,6 +4,7 @@ import { linkedEditorBlocksClose } from './linked-document-store'
 import { adoptServerStartedTerminals, adoptServerStartedSessions } from '../lib/adopt-record'
 import { emitTabClosed } from '../lib/exchange-capture'
 import { clearSessionDraft } from '../views/draft-store'
+import { useArtefactStore } from './artefact-store'
 import { subagentPresentation } from '../lib/subagent-presentation'
 import { entryTarget, workPresentation } from '../lib/work-presentation'
 import { finishesTurn } from '../lib/tab-status'
@@ -191,7 +192,6 @@ interface SessionState {
    *  mosaic (set by clicking a group that has a view). Cleared by any explicit
    *  tab selection. Stale ids are harmless — the grid re-validates. */
   activeGroupViewId: string | null
-  activeSessionViewId: string | null
   sidebarOpen: boolean
   sidebarWidth: number
   theme: Theme
@@ -376,10 +376,6 @@ interface SessionState {
   setActiveGroupView: (groupId: string | null) => void
   /** Attach (or clear, with null) a session's web view; persists to its record. */
   setSessionView: (sessionId: string, view: SessionViewConfig | null) => void
-  /** Show (or hide, with null) a session's web view in the main pane. */
-  setActiveSessionView: (sessionId: string | null) => void
-  /** The dashboard-icon click: select the session AND show its view. */
-  openSessionView: (sessionId: string) => void
   addGroupTerminal: (groupId: string, config: Omit<GroupTerminalConfig, 'sessionId'>) => void
   removeGroupTerminal: (groupId: string, terminalId: string) => void
   updateGroupTerminal: (
@@ -1480,7 +1476,6 @@ export const useSessionStore = create<SessionState>((set) => ({
   groups: [],
   displayOrder: [],
   activeGroupViewId: null,
-  activeSessionViewId: null,
   sidebarOpen: true,
   sidebarWidth: 260,
   theme: (localStorage.getItem('clave-theme') as Theme) || 'light',
@@ -1852,6 +1847,8 @@ export const useSessionStore = create<SessionState>((set) => ({
       // linger until it ages out. (A move to another window is
       // `removeSessionForRehome`, which keeps it.)
       clearSessionDraft(id)
+      // Its page's records in the window go with it (PRDCT-6508), for the same reason.
+      useArtefactStore.getState().forgetPage(id)
       // A closed session takes its hidden serving session (session.view) with
       // it: nothing else owns that process, and an orphan would idle invisibly.
       const owner = state.sessions.find((s) => s.id === id)
@@ -1878,7 +1875,6 @@ export const useSessionStore = create<SessionState>((set) => ({
         focusedSessionId =
           selectedSessionIds[0] ?? visibleSessions[visibleSessions.length - 1]?.id ?? null
       }
-      const viewPatch = state.activeSessionViewId === id ? { activeSessionViewId: null } : {}
       if (selectedSessionIds.length === 0 && visibleSessions.length > 0) {
         const lastId = visibleSessions[visibleSessions.length - 1].id
         return {
@@ -1886,12 +1882,11 @@ export const useSessionStore = create<SessionState>((set) => ({
           selectedSessionIds: [lastId],
           focusedSessionId: lastId,
           groups,
-          displayOrder,
-          ...viewPatch
+          displayOrder
         }
       }
 
-      return { sessions, selectedSessionIds, focusedSessionId, groups, displayOrder, ...viewPatch }
+      return { sessions, selectedSessionIds, focusedSessionId, groups, displayOrder }
     }),
 
   // Picking a tab or a group is leaving whatever page a plugin opened in the
@@ -1922,8 +1917,7 @@ export const useSessionStore = create<SessionState>((set) => ({
           selectedSessionIds: newSelected,
           focusedSessionId,
           activeView: targetView,
-          activeGroupViewId: null,
-          activeSessionViewId: null
+          activeGroupViewId: null
         }
       }
       return {
@@ -1931,8 +1925,7 @@ export const useSessionStore = create<SessionState>((set) => ({
         selectedSessionIds: [id],
         focusedSessionId: id,
         activeView: targetView,
-        activeGroupViewId: null,
-        activeSessionViewId: null
+        activeGroupViewId: null
       }
     })
   },
@@ -1943,8 +1936,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       selectedSessionIds: ids,
       focusedSessionId: ids[0] ?? null,
       activeView: 'terminals' as ActiveView,
-      activeGroupViewId: null,
-      activeSessionViewId: null
+      activeGroupViewId: null
     }))
   },
 
@@ -2125,11 +2117,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       ...(view === null && state.activeGroupViewId === groupId ? { activeGroupViewId: null } : {})
     })),
 
-  setActiveGroupView: (groupId) =>
-    set(() => ({
-      activeGroupViewId: groupId,
-      ...(groupId !== null ? { activeSessionViewId: null } : {})
-    })),
+  setActiveGroupView: (groupId) => set(() => ({ activeGroupViewId: groupId })),
 
   setSessionView: (sessionId, view) => {
     // The record (main process) is what survives a restart — renderer state
@@ -2143,32 +2131,9 @@ export const useSessionStore = create<SessionState>((set) => ({
       )
       .catch(() => {})
     set((state) => ({
-      sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, view } : s)),
-      // Clearing the view that is currently showing drops back to the terminal.
-      ...(view === null && state.activeSessionViewId === sessionId
-        ? { activeSessionViewId: null }
-        : {})
+      sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, view } : s))
     }))
   },
-
-  setActiveSessionView: (sessionId) =>
-    set(() => ({
-      activeSessionViewId: sessionId,
-      ...(sessionId !== null ? { activeGroupViewId: null } : {})
-    })),
-
-  openSessionView: (sessionId) =>
-    set((state) => {
-      const session = state.sessions.find((s) => s.id === sessionId)
-      if (!session?.view) return state
-      return {
-        selectedSessionIds: [sessionId],
-        focusedSessionId: sessionId,
-        activeView: 'terminals' as ActiveView,
-        activeGroupViewId: null,
-        activeSessionViewId: sessionId
-      }
-    }),
 
   addGroupTerminal: (groupId, config) =>
     set((state) => ({
@@ -2703,8 +2668,7 @@ export const useSessionStore = create<SessionState>((set) => ({
       return {
         sessions: state.sessions
           .filter((s) => s.id !== gone)
-          .map((s) => (s.id === id ? { ...s, view } : s)),
-        ...(view === null && state.activeSessionViewId === id ? { activeSessionViewId: null } : {})
+          .map((s) => (s.id === id ? { ...s, view } : s))
       }
     }),
 
@@ -3073,8 +3037,7 @@ export const useSessionStore = create<SessionState>((set) => ({
             selectedSessionIds: [existing?.id ?? tab.id],
             focusedSessionId: existing?.id ?? tab.id,
             activeView: 'terminals' as ActiveView,
-            activeGroupViewId: null,
-            activeSessionViewId: null
+            activeGroupViewId: null
           }
         : {}
       if (existing) {

@@ -7,8 +7,9 @@ import { ViewRefusal } from './ViewRefusal'
 /**
  * A group's attached web view (group.view) — shown in place of the tiled
  * session mosaic when the group is clicked. Thin adapter over WebViewPane:
- * the start action runs the group terminal that serves the page, and "back"
- * returns to the mosaic. The probe/header/frame machinery lives in the pane.
+ * the start action runs the group terminal that serves the page, and the
+ * bar's close (« Back to sessions ») returns to the mosaic. The
+ * probe/header/frame machinery lives in the pane.
  *
  * A terminal the `.clave` declared `auto` starts unasked the first time the
  * pane finds its server down: clicking a project group means "show me the
@@ -41,16 +42,23 @@ export function GroupViewPanel({
   // it cannot carry say so.
   const road = isRemoteKey(group.id) ? remotePageRoad(view.url) : null
   if (road === 'https-loopback' || road === 'file')
-    return <ViewRefusal road={road} onBack={() => setActiveGroupView(null)} />
+    return (
+      <ViewRefusal
+        road={road}
+        title={view.title || group.name}
+        closeLabel="Back to sessions"
+        onClose={() => setActiveGroupView(null)}
+      />
+    )
 
   return (
     <WebViewPane
       url={view.url}
       title={view.title || group.name}
-      backLabel="Sessions"
+      closeLabel="Back to sessions"
       active={active}
       serverId={road === 'server' ? ownerOf(group.id) : undefined}
-      onBack={() => setActiveGroupView(null)}
+      onClose={() => setActiveGroupView(null)}
       start={
         linkedTerminal
           ? {

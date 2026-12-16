@@ -33,8 +33,7 @@ beforeEach(() => {
     selectedSessionIds: ['tab-1'],
     focusedSessionId: 'tab-1',
     activeView: 'terminals',
-    activeGroupViewId: null,
-    activeSessionViewId: null
+    activeGroupViewId: null
   })
 })
 

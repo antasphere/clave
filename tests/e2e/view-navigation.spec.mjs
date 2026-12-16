@@ -6,8 +6,9 @@
 /**
  * A link followed inside a view is never a dead end.
  *
- * The view is an Electron <webview> with a history of its own, and the header
- * carries back, forward and home and names the page the reader is actually on.
+ * The view is an Electron <webview> with a history of its own, and its bar
+ * (the artefact panel's, PRDCT-6508) carries back and forward, home in its
+ * menu, and names the page the reader is actually on.
  * Before this, the view was an iframe the app could neither read nor drive: a
  * link inside an exos wave page navigated it in place, the header kept the
  * declared title, and nothing brought the wave page back (PRDCT-2247).
@@ -18,8 +19,9 @@
  * The link policy is asserted at its boundaries: a link to another local
  * port stays in the pane; a link to the wider web opens in the system browser
  * (a stubbed shell.openExternal counts it) and leaves the pane where it was;
- * a 302 to the wider web is treated the same, a 302 to a local page is
- * followed; a file: link does neither; a popup goes to the browser. The
+ * a redirect is followed in the pane, to the wider web as to a local page,
+ * and sends nothing to the browser (PRDCT-6510); a file: link does neither;
+ * a popup goes to the browser. The
  * guest's confinement is asserted from inside it: no require, no process, no
  * bridge, and a file: src never attaches at all. Delete the `will-navigate` or
  * `will-redirect` handler in view-guests.ts and the matching checks go red;
@@ -35,6 +37,7 @@ import {
 } from './harness.mjs'
 import { mkdirSync, writeFileSync, symlinkSync, existsSync } from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 
 const DIR = userDataDir('view-navigation')
 const ROOT = fixturePath('view-navigation-root')
@@ -111,7 +114,11 @@ function header(win) {
       url: q('view-current-url')?.textContent ?? null,
       back: q('view-nav-back') ? !q('view-nav-back').disabled : null,
       forward: q('view-nav-forward') ? !q('view-nav-forward').disabled : null,
-      home: q('view-nav-home') ? !q('view-nav-home').disabled : null
+      // Home is in the page menu (PRDCT-6508): the bar says whether it is enabled.
+      home: (() => {
+        const bar = q('view-title')?.closest('[data-at-home]')
+        return bar ? bar.getAttribute('data-at-home') === 'false' : null
+      })()
     }
   })
 }
@@ -208,7 +215,9 @@ async function untilAt(win, suffix, title = null, ms = 6000) {
   return h
 }
 
-function paneCentreTag(win) {
+/** What is painted at three quarters of the pane's width: where a tab's page
+ *  shows, beside its terminal (PRDCT-6508). */
+function paneSlotTag(win) {
   return win.evaluate(() => {
     const grid = [...document.querySelectorAll('div')].find((d) =>
       (d.className || '').toString().includes('grid gap-2')
@@ -216,8 +225,26 @@ function paneCentreTag(win) {
     const pane = grid?.parentElement
     if (!pane) return null
     const r = pane.getBoundingClientRect()
-    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.tagName ?? null
+    return document.elementFromPoint(r.x + r.width * 0.75, r.y + r.height / 2)?.tagName ?? null
   })
+}
+
+/** The slot's tag once the page has painted: a served page keeps its loading
+ *  notice over the frame until its first load ends. */
+async function untilSlotWebview(win, ms = 6000) {
+  const t0 = Date.now()
+  let tag = await paneSlotTag(win)
+  while (tag !== 'WEBVIEW' && Date.now() - t0 < ms) {
+    await sleep(150)
+    tag = await paneSlotTag(win)
+  }
+  return tag
+}
+
+/** Home, from the page menu of the page on screen. */
+async function goHome(win) {
+  await win.click('[aria-label="Page menu"]:visible')
+  await win.click('[role="menuitem"]:has-text("Home")')
 }
 
 export async function run(t) {
@@ -247,17 +274,12 @@ export async function run(t) {
     t.check('a session opens to carry the view', typeof sessionId === 'string', opened)
     await sleep(2500)
 
+    // Attaching shows the page beside the tab's terminal (PRDCT-6508).
     await callMcp(app, 'setSessionView', { sessionId, url: HOME, title: 'Nav' })
-    await sleep(1000)
-    await win.evaluate(() =>
-      [...document.querySelectorAll('[data-sidebar-item-type="session"] span[role="button"]')]
-        .find((s) => s.getAttribute('title') === 'Nav')
-        ?.click()
-    )
     let h = await untilAt(win, `${port}/`)
     t.equal(
-      'the view is a web view, painted at the centre of the pane',
-      await paneCentreTag(win),
+      'the view is a web view, painted beside the terminal',
+      await untilSlotWebview(win),
       'WEBVIEW'
     )
     t.equal('CONTROL: at home the header names the declared title', h.title, 'Nav')
@@ -299,7 +321,7 @@ export async function run(t) {
     await clickInGuest(win, 'to-third')
     h = await untilAt(win, '/third')
     t.equal('a second link goes deeper', h.url, `${HOME}/third`)
-    await win.click('[data-testid="view-nav-home"]:visible')
+    await goHome(win)
     h = await untilAt(win, `${port}/`)
     t.equal('home returns from two deep in one click', h.url, `${HOME}/`)
     g = await guest(win)
@@ -437,29 +459,28 @@ export async function run(t) {
     )
     t.equal('and moves nothing', (await guest(win))?.url, `${HOME}/second`)
 
-    // A redirect is a navigation like any other: out goes to the browser,
-    // local is followed.
+    // A redirect belongs to the navigation that started it (PRDCT-6510): a link
+    // of the page's own site that answers a 302 to another site lands in the
+    // pane, as a sign-in passing through another site does, and nothing goes
+    // to the system browser. A link straight to another site still does (the
+    // `to-web` check above). A local redirect is followed as before.
     await runInGuest(win, "location.assign('/redirects')")
     h = await untilAt(win, '/redirects', 'Redirects page')
     const beforeRedirect = (await external()).length
     await clickInGuest(win, 'to-redirect-out')
-    await sleep(1500)
-    const afterRedirect = await external()
+    // The target may not answer on a machine with no network: the pane lands
+    // on it all the same, an error page at that address.
+    h = await untilAt(win, '/landed', null, 8000)
     t.equal(
-      'a 302 to the wider web opens in the system browser',
-      afterRedirect.length - beforeRedirect,
-      1
-    )
-    t.equal(
-      'with the redirect target',
-      afterRedirect[afterRedirect.length - 1],
+      'a 302 to another site is followed in the pane',
+      (await guest(win))?.url,
       'https://example.com/landed'
     )
-    t.equal(
-      'and the pane stays on the page that redirected',
-      (await guest(win))?.url,
-      `${HOME}/redirects`
-    )
+    t.equal('and the bar says where the pane landed', h.url, 'https://example.com/landed')
+    const afterRedirect = await external()
+    t.equal('and nothing goes to the system browser', afterRedirect.length - beforeRedirect, 0)
+    await win.click('[data-testid="view-nav-back"]:visible')
+    h = await untilAt(win, '/redirects', 'Redirects page')
     await clickInGuest(win, 'to-redirect-local')
     h = await untilAt(win, '/third', 'Third page')
     t.equal('a 302 to a local page is followed', h.url, `${HOME}/third`)
@@ -474,23 +495,27 @@ export async function run(t) {
     h = await untilAt(win, '/second', 'Second page')
 
     // Reload keeps the trail: still on the second page, back still possible.
-    await win.click('button[title="Reload"]:visible')
+    await win.click('[data-testid="view-reload"]:visible')
     await sleep(1500)
     h = await header(win)
     t.equal('reload reloads the page the reader is on, not home', h.url, `${HOME}/second`)
     t.check('and the trail survives it', h.back === true, h)
 
-    // Leaving the view and coming back keeps the page (the pane stays mounted).
-    await win.click('.segmented-item:visible:has-text("Terminal")')
+    // Leaving for another tab and coming back keeps the page: the page of a
+    // tab shown alone stays mounted, hidden, while another tab shows.
+    const other = await callMcp(app, 'openSession', { mode: 'terminal', cwd: ROOT, name: 'other' })
+    await sleep(1500)
+    await win.click(`[data-sidebar-item-id="${other?.sessionId}"]`)
     await sleep(800)
-    await win.evaluate(() =>
-      [...document.querySelectorAll('[data-sidebar-item-type="session"] span[role="button"]')]
-        .find((s) => s.getAttribute('title') === 'Nav')
-        ?.click()
+    t.check(
+      "another tab on screen hides the first tab's page",
+      (await paneSlotTag(win)) !== 'WEBVIEW',
+      await paneSlotTag(win)
     )
+    await win.click(`[data-sidebar-item-id="${sessionId}"]`)
     await sleep(800)
     h = await header(win)
-    t.equal('leaving for the terminal and coming back keeps the page', h.url, `${HOME}/second`)
+    t.equal('leaving for another tab and coming back keeps the page', h.url, `${HOME}/second`)
 
     // ---- A page served from disk gets the same trail, scoped to its folder.
     const FOLDER = `${ROOT}/pages`
@@ -534,15 +559,12 @@ export async function run(t) {
       title: 'Dash'
     })
     await sleep(800)
-    await win.evaluate(() =>
-      [...document.querySelectorAll('[data-sidebar-item-type="session"] span[role="button"]')]
-        .find((s) => s.getAttribute('title') === 'Dash')
-        ?.click()
-    )
+    // The row's page icon selects the tab and shows its page.
+    await win.click(`[data-sidebar-item-id="${fileSessionId}"] .sidebar-tab-view[data-view]`)
     h = await untilAt(win, '/pages/dash.html', 'Dash')
     t.equal(
-      'a file view is a web view too, painted at the centre of the pane',
-      await paneCentreTag(win),
+      'a file view is a web view too, painted beside the terminal',
+      await untilSlotWebview(win),
       'WEBVIEW'
     )
     t.check("at home the address line is the file's path", h.url.endsWith('/pages/dash.html'), h)
@@ -584,7 +606,7 @@ export async function run(t) {
     )
     h = await header(win)
     t.check('and back is there to leave it', h.back === true, h)
-    await win.click('[data-testid="view-nav-home"]:visible')
+    await goHome(win)
     h = await untilAt(win, '/pages/dash.html', 'Dash')
     t.check('home returns to the file', h.url.endsWith('/pages/dash.html'), h)
 
@@ -592,7 +614,7 @@ export async function run(t) {
     await clickInGuest(win, 'to-local-http')
     h = await untilAt(win, '/second', 'Second page')
     t.equal('a link to a local server stays in the pane', h.url, `${HOME}/second`)
-    await win.click('[data-testid="view-nav-home"]:visible')
+    await goHome(win)
     h = await untilAt(win, '/pages/dash.html', 'Dash')
     const beforeFileWeb = (await external()).length
     await clickInGuest(win, 'to-web-from-file')
@@ -633,6 +655,138 @@ export async function run(t) {
       dashTitle = await runInGuest(win, 'document.title', false)
     }
     t.equal('a change on disk reloads the file view by itself', dashTitle, 'Dash page v2')
+
+    // ---- A page on another host whose FIRST answer is a redirect (PRDCT-6510).
+    // The pane read its home off a history a first load does not have, so the
+    // hop was judged a link to another site: the address went to the system
+    // browser and the pane stayed on « Loading the page… » for ever. Played on
+    // an address of this machine that is not loopback, where a local page's
+    // grant does not hide it; a machine with none says so and skips.
+    const lan = Object.values(os.networkInterfaces())
+      .flat()
+      .find((a) => a && a.family === 'IPv4' && !a.internal)?.address
+    if (!lan) t.check('a first-load redirect: no address beside loopback here, not played', true)
+    else {
+      // A second site (another port of the same address), where the first
+      // one's `/out/` sends its visitor: a home that answers with a redirect
+      // to ANOTHER site, as http to https or a short address does.
+      let FAR = ''
+      let outs = 0
+      const link = (href, id) => `<a id="${id}" href="${href}">${id}</a>`
+      const near = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        if (req.url.startsWith('/more'))
+          return res.end(
+            `<html><head><title>More page</title></head><body>${link(`http://${lan}:9/else`, 'to-third-site')}${link(`${FAR}/home`, 'to-far-home')}</body></html>`
+          )
+        res.end(
+          `<html><head><title>Near page</title></head><body>${link('/more', 'to-more')}</body></html>`
+        )
+      })
+      await new Promise((resolve) => near.listen(0, lan, resolve))
+      const NEAR = `http://${lan}:${near.address().port}`
+      const far = http.createServer((req, res) => {
+        if (req.url.startsWith('/in/')) {
+          res.writeHead(302, { Location: '/pass?to=%2Fhome' })
+          return res.end()
+        }
+        if (req.url.startsWith('/out/')) {
+          // The second visit lands elsewhere: a home's redirect may change
+          // (signed out, then signed in), and Home greys where THIS load landed.
+          outs += 1
+          res.writeHead(302, { Location: outs > 1 ? `${NEAR}/landed?again=1` : `${NEAR}/landed` })
+          return res.end()
+        }
+        if (req.url.startsWith('/pass')) {
+          res.writeHead(302, { Location: '/home' })
+          return res.end()
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        res.end('<html><head><title>Landed page</title></head><body>landed</body></html>')
+      })
+      await new Promise((resolve) => far.listen(0, lan, resolve))
+      try {
+        FAR = `http://${lan}:${far.address().port}`
+        const openedFar = await callMcp(app, 'openSession', {
+          mode: 'terminal',
+          cwd: ROOT,
+          name: 'far'
+        })
+        await sleep(1500)
+        const beforeFar = (await external()).length
+        await callMcp(app, 'setSessionView', {
+          sessionId: openedFar?.sessionId,
+          url: `${FAR}/in/token`,
+          title: 'Far'
+        })
+        await sleep(800)
+        await win.click(
+          `[data-sidebar-item-id="${openedFar?.sessionId}"] .sidebar-tab-view[data-view]`
+        )
+        h = await untilAt(win, '/home', 'Landed page', 10000)
+        t.equal(
+          'a redirect on a page’s first load is followed in the pane',
+          (await guest(win))?.url,
+          `${FAR}/home`
+        )
+        t.equal('and the bar says where it landed', h.url, `${FAR}/home`)
+        t.equal('and nothing goes to the system browser', (await external()).length - beforeFar, 0)
+        const veil = await win.evaluate(() =>
+          [...document.querySelectorAll('[data-testid="web-page-panel"]')]
+            .filter((el) => !el.closest('[aria-hidden="true"]'))
+            .some((el) => /Loading the page/.test(el.textContent ?? ''))
+        )
+        t.equal('and the loading notice has left the pane', veil, false)
+
+        // The home answers with a redirect to another site. The pane is at
+        // home where it landed; that site's own pages stay, the way back to
+        // the declared site stays, any other site is the system browser's.
+        // (Before, the pane was "away from home" for ever: every link stayed
+        // in it, to any site, and Home never greyed.)
+        await callMcp(app, 'setSessionView', {
+          sessionId: openedFar?.sessionId,
+          url: `${FAR}/out/token`,
+          title: 'Far two'
+        })
+        h = await untilAt(win, '/landed', 'Far two', 10000)
+        t.equal(
+          'a home that redirects to another site lands there, in the pane',
+          (await guest(win))?.url,
+          `${NEAR}/landed`
+        )
+        t.equal('where it landed is home: Home is greyed', h.home, false)
+        t.equal('and nothing went to the system browser', (await external()).length - beforeFar, 0)
+        await clickInGuest(win, 'to-more')
+        h = await untilAt(win, '/more', 'More page')
+        t.equal('a link within the site it landed on stays in the pane', h.url, `${NEAR}/more`)
+        t.equal('and Home is enabled away from the landing', h.home, true)
+        await clickInGuest(win, 'to-third-site')
+        await sleep(1500)
+        const afterThird = await external()
+        t.equal(
+          'from there, a link to yet another site opens the system browser',
+          afterThird.length - beforeFar,
+          1
+        )
+        t.equal('with its address', afterThird[afterThird.length - 1], `http://${lan}:9/else`)
+        t.equal('and the pane stays where it was', (await guest(win))?.url, `${NEAR}/more`)
+        await clickInGuest(win, 'to-far-home')
+        h = await untilAt(win, '/home', 'Landed page')
+        t.equal('a link back to the declared site stays in the pane', h.url, `${FAR}/home`)
+        t.equal('and opens nothing more', (await external()).length, afterThird.length)
+        await goHome(win)
+        h = await untilAt(win, '/landed?again=1', 'Far two', 10000)
+        t.equal(
+          'Home loads the declared address again, and lands where it leads this time',
+          h.url,
+          `${NEAR}/landed?again=1`
+        )
+        t.equal('greyed again where this load landed', h.home, false)
+      } finally {
+        far.close()
+        near.close()
+      }
+    }
 
     // ---- An .html FILE TAB is the same guest: it follows the file, and reloads.
     const TAB = `${ROOT}/tab.html`

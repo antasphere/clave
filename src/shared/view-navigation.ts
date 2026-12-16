@@ -17,9 +17,17 @@ import { isLoopbackHost } from '@clave/contract/forward'
  *    `clave-preview` protocol scopes a file's token to its own directory, so
  *    "same token" IS "same folder"). Home is always one click away, so
  *    wandering here is safe.
- *  - `external`: any other http(s) URL. The pane is a place, not a browser;
- *    a link to the wider web opens where the user's bookmarks and sessions are,
- *    exactly as a popup from the page already does.
+ *    A redirect is followed too (PRDCT-6510): it belongs to the navigation
+ *    that started it, as in a browser, so a sign-in that passes through
+ *    another site and comes back works, and so does a home that answers with
+ *    a redirect (http to https, a short address to the real one). And a link
+ *    to the site the pane is ON stays: a page a redirect led to is browsed
+ *    like the home, its own pages in the pane.
+ *  - `external`: any other http(s) URL, which is a link to ANOTHER site than
+ *    the one the pane is on and than its home. It opens where the user's
+ *    bookmarks and sessions are, exactly as a popup from the page already
+ *    does. So a redirect takes the pane to one more site, never to the whole
+ *    web: from there too, the next site is the system browser's.
  *  - `deny`: anything else — a custom scheme, `file:`, `javascript:`, a
  *    `clave-preview` token that is not the view's own. Nothing in a view may
  *    reach the app's own protocols or the disk beyond its folder.
@@ -49,6 +57,13 @@ export interface NavigationOptions {
   /** The guest runs in a server's profile (PRDCT-4500): its loopback is the
    *  server's, reached through the proxy, which carries http only. */
   readonly server?: boolean
+  /** The target is a hop of a redirect: the navigation that led to it was
+   *  already let through, and a redirect is followed as a browser follows it
+   *  (PRDCT-6510). */
+  readonly redirect?: boolean
+  /** The address of the page that navigates: a link to its own site stays
+   *  in the pane, wherever a redirect took the pane (PRDCT-6510). */
+  readonly current?: string
 }
 
 export function decideNavigation(
@@ -78,6 +93,19 @@ export function decideNavigation(
   if (options.server && t.protocol === 'https:' && isLoopbackHost(t.hostname)) return 'deny'
   if (isLoopbackHost(t.hostname)) return 'in-pane'
   if (h && isHttp(h) && sameSite(h, t)) return 'in-pane'
+  if (options.redirect) return 'in-pane'
+  // The site the pane is on: a redirect took it there (the home's own
+  // redirect, a sign-in), and its pages are browsed in the pane as the
+  // home's are. Any other site is a link out, from here as from home.
+  if (options.current !== undefined) {
+    let c: URL | null = null
+    try {
+      c = new URL(options.current)
+    } catch {
+      // an unparseable current page grants nothing
+    }
+    if (c && isHttp(c) && sameSite(c, t)) return 'in-pane'
+  }
   return 'external'
 }
 
