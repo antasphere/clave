@@ -3648,24 +3648,37 @@ describe('the page tools on the server (PRDCT-4513)', () => {
   }, 15_000)
 
   it('refuses a page on a tab that keeps no record before anything stops or starts, and tells no window', async () => {
-    const { client, started, stopped, published } = await pageFixture({
+    // The tab already has a page with a live serving terminal: a refusal
+    // that came after the stop would take that terminal with it.
+    let refuse = false
+    const { client, started, stopped, published, keepRecords } = await pageFixture({
       host: {
         setPage: () => {
-          throw new Error('This tab keeps no record, so a page cannot be attached to it')
+          if (refuse)
+            throw new Error('This tab keeps no record, so a page cannot be attached to it')
         }
       }
     })
+    await call(client, 'clave_set_session_view', {
+      sessionId: 'mine',
+      url: 'http://localhost:3000',
+      command: 'npm run dev'
+    })
+    keepRecords()
+    expect(started).toHaveLength(1)
+    const told = published.length
+    refuse = true
     const refused = errorText(
       await call(client, 'clave_set_session_view', {
         sessionId: 'mine',
-        url: 'http://localhost:3000',
-        command: 'npm run dev'
+        url: 'http://localhost:4000',
+        command: 'npm run other'
       })
     )
     expect(refused).toContain('This tab keeps no record, so a page cannot be attached to it')
-    expect(started).toEqual([])
+    expect(started).toHaveLength(1)
     expect(stopped).toEqual([])
-    expect(published).toEqual([])
+    expect(published).toHaveLength(told)
   }, 15_000)
 
   it('keeps the page and tells the windows of it when its serving terminal does not start', async () => {
@@ -3684,6 +3697,7 @@ describe('the page tools on the server (PRDCT-4513)', () => {
       })
     )
     expect(failed).toContain('no shell on this machine')
+    expect(failed).toContain('The page is attached to the tab')
     const page = { url: 'http://localhost:3000', command: 'npm run dev' }
     expect(pages).toEqual([['caller', page]])
     expect(published).toEqual([

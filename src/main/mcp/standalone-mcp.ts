@@ -1757,9 +1757,14 @@ function buildServer(
           )
         } catch (error) {
           // The page is attached and its terminal did not start: the windows
-          // are told of the page all the same, and the caller of the failure.
+          // are told of the page all the same, and the caller that the page
+          // holds, so it neither attaches it again nor reads a refusal.
           options.publish?.({ _tag: 'session.page_changed', id, page, servingSessionId: null })
-          throw error
+          const why = error instanceof Error ? error.message : String(error)
+          throw new Error(
+            `The page is attached to the tab, but the terminal that serves it did not start (${why}). Do not attach it again: the page's pane offers to start the command.`,
+            { cause: error }
+          )
         }
       }
       // Told as the server's `SetSessionPage` tells it: these tools call the host past the bus.
