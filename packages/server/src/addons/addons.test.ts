@@ -699,6 +699,26 @@ describe('a page’s variants (PRDCT-6489)', () => {
     expect(files.pages.get(keyOfSync())?.variantsRefused).toBeUndefined()
   })
 
+  it('never sends the list command to a window: the page read holds the fields it held before, and variants: true', async () => {
+    files.addAddon(withVariants(), 'x')
+    const group = single(await files.read(repo('acme', 'project: acme\n')))
+    const page = group.pages?.[0]
+    // Exactly what a build page of an add-on carried before (PRDCT-6340), plus `variants`.
+    expect(page).toStrictEqual({
+      id: 'sync',
+      title: 'Sync',
+      icon: 'bolt',
+      color: 'purple',
+      build: `tasks page build 'acme' --out '${files.pages.dirOf(keyOfSync())}'`,
+      key: keyOfSync(),
+      source: 'addon:tasks',
+      variants: true
+    })
+    const sent = JSON.stringify(page)
+    expect(sent).not.toContain('tasks cycles')
+    expect(sent).not.toContain(files.pages.get(keyOfSync())!.variants!)
+  })
+
   it('carries none on a .clave group’s own page that writes one', async () => {
     const group = single(
       await files.read(

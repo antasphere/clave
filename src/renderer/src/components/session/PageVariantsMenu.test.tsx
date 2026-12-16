@@ -168,4 +168,56 @@ describe('the menu of a page’s variants', () => {
       await act(async () => root.unmount())
     })
   })
+
+  it('drops an answer that comes after its menu closed: a late list never shows', async () => {
+    await withFakeDom(async (document) => {
+      type Answer = { variants: typeof LIST.variants; current: string | null }
+      const answers: Array<(value: Answer) => void> = []
+      const variants = vi.fn(
+        () =>
+          new Promise<Answer>((resolve) => {
+            answers.push(resolve)
+          })
+      )
+      fake.electronAPI = { pages: { variants } }
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container as unknown as HTMLElement)
+      await act(async () =>
+        root.render(
+          <PageVariantsMenu
+            page={sync}
+            color={undefined}
+            sizeClass="btn-icon-xs"
+            visibleId={null}
+            onChoose={() => {}}
+          />
+        )
+      )
+      const items = (): string[] =>
+        container
+          .all()
+          .filter((n) => n.attributes.role === 'menuitem')
+          .map((n) => n.textContent)
+      // Opened, closed while its list is asked, opened again: two asks pending.
+      await act(async () => menu.onOpenChange!(true))
+      await act(async () => menu.onOpenChange!(false))
+      await act(async () => menu.onOpenChange!(true))
+      expect(variants).toHaveBeenCalledTimes(2)
+      expect(answers).toHaveLength(2)
+      // The first ask answers late: its list is not this open's.
+      await act(async () =>
+        answers[0]!({
+          variants: [{ id: 'old', label: 'STALE', key: `${sync.key}~old` }],
+          current: null
+        })
+      )
+      expect(items()).toEqual(['Loading…'])
+      expect(items()).not.toContain('STALE')
+      // The second ask answers: its list shows.
+      await act(async () => answers[1]!(LIST))
+      expect(items()).toEqual(['Cycle 02 · at the gate', 'Cycle 01 · closed'])
+      await act(async () => root.unmount())
+    })
+  })
 })
