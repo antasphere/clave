@@ -351,12 +351,37 @@ export async function run(t) {
       sw: 'service worker ok as ada',
       cookies: '__Host-seal,pref,sid'
     }
-    for (const [id, text] of Object.entries(expect))
+    const signedIn = await wait(async () =>
+      (await textIn(mac, APP, 'home')) === 'Notes of ada' ? true : null
+    )
+    if (!signedIn) {
+      // Where the guest went instead, and what the app saw: the rest of the
+      // spec stands on the sign-in, so it stops here with the picture.
+      const guests = await mac.app.evaluate(({ webContents }) =>
+        webContents
+          .getAllWebContents()
+          .filter((w) => w.getType() === 'webview' && !w.isDestroyed())
+          .map((w) => ({ url: w.getURL(), title: w.getTitle() }))
+      )
+      const body = await inGuest(mac, 'http://', `document.body?.innerText ?? ''`)
+      t.check('the sign-in lands on the home page', false, {
+        guests,
+        body,
+        seen: { ...app.seen, hosts: [...app.seen.hosts] }
+      })
+      return
+    }
+    for (const [id, text] of Object.entries(expect)) {
+      const read = await wait(async () => {
+        const got = await textIn(mac, APP, id)
+        return got === text ? { got } : null
+      }, 30_000)
       t.equal(
         `#${id} reads as the app’s own page would`,
-        await wait(async () => ((await textIn(mac, APP, id)) === text ? text : null)),
+        read?.got ?? (await textIn(mac, APP, id)),
         text
       )
+    }
     const homeIds = await inGuest(
       mac,
       APP,
