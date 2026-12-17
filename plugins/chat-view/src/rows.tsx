@@ -16,6 +16,18 @@ const EMPTY_CONTAINER_STYLE: React.CSSProperties = {}
 const PLAIN_ITEM_STYLE: React.CSSProperties = { position: 'relative' }
 const NOOP_REF = (): void => {}
 
+function isEditableElement(el: Element | null): boolean {
+  if (!el) return false
+  if (
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement
+  ) {
+    return true
+  }
+  return el instanceof HTMLElement && el.isContentEditable
+}
+
 /** The rows' box, sized and positioned by the virtualiser; the class is what
  *  the stylesheet hangs the column's rhythm and entrance on. */
 function RowsBox({ style, children, ref }: CustomContainerComponentProps): React.JSX.Element {
@@ -155,11 +167,12 @@ function TranscriptRowsInner<T extends { key: string }>({
   const [held, setHeld] = useState<number | null>(null)
 
   // Latch onto Virtualizer when an already-rendered short conversation grows
-  // past the threshold. If a control inside the plain rows currently owns
-  // focus, defer the switch until focus leaves so interactive state and caret
-  // position are never disrupted mid-edit (if a focused row is removed without
-  // firing focusout, the next rows.length change re-runs this effect and sees
-  // focus has left).
+  // past the threshold. If an editable control inside the plain rows currently
+  // owns focus, defer the switch until focus leaves so in-progress text and
+  // caret position are never disrupted mid-edit (passive focus on disclosure
+  // summaries/buttons must not pin a growing transcript unvirtualized). If a
+  // focused row is removed without firing focusout, the next rows.length change
+  // re-runs this effect and sees focus has left.
   useLayoutEffect(() => {
     if (isVirtualized || rows.length <= VIRTUALIZE_THRESHOLD) return
     const capture = (): void => {
@@ -169,7 +182,7 @@ function TranscriptRowsInner<T extends { key: string }>({
     }
     const container = plainContainer.current
     const active = typeof document !== 'undefined' ? document.activeElement : null
-    if (container && active && container.contains(active)) {
+    if (container && active && container.contains(active) && isEditableElement(active)) {
       let rafId: number | null = null
       const commit = (): void => {
         container.removeEventListener('focusout', onFocusOut)
@@ -178,18 +191,19 @@ function TranscriptRowsInner<T extends { key: string }>({
       }
       const onFocusOut = (event: FocusEvent): void => {
         const next = event.relatedTarget
-        if (next instanceof Node && container.contains(next)) return
+        if (next instanceof Element && container.contains(next) && isEditableElement(next)) return
         if (next instanceof Node) {
           commit()
           return
         }
         // When `relatedTarget` is null (blur or programmatic focus handoff),
         // defer one frame so an internal focus transition finishes before
-        // deciding whether focus actually left the plain rows.
+        // deciding whether an editable control inside the plain rows still has focus.
         if (rafId !== null) cancelAnimationFrame(rafId)
         rafId = requestAnimationFrame(() => {
           rafId = null
-          if (!container.contains(document.activeElement)) commit()
+          const currentActive = document.activeElement
+          if (!container.contains(currentActive) || !isEditableElement(currentActive)) commit()
         })
       }
       container.addEventListener('focusout', onFocusOut)
@@ -214,8 +228,9 @@ function TranscriptRowsInner<T extends { key: string }>({
       if (rows.length > 0) handle.current?.scrollToIndex(rows.length - 1, { align: 'end' })
       scroller.scrollTop = scroller.scrollHeight
     } else if (saved.top > 0) {
-      if (handle.current) handle.current.scrollTo(saved.top)
-      else scroller.scrollTop = saved.top
+      // Set scrollTop synchronously rather than calling handle.scrollTo, which
+      // schedules a deferred virtua jump that can overwrite a subsequent scroll.
+      scroller.scrollTop = saved.top
     }
   }, [isVirtualized, rows.length, scroll])
 
