@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentQuestion } from '../../../shared/session-model'
 import { answerProblem } from '@clave/contract/input-kinds'
+import { describeApproval, isQuestion } from '../../../../plugins/chat-view/src/approvals'
 import { answersOf } from '../../../../plugins/chat-view/src/input-request'
 import {
   cardQuestion,
@@ -196,5 +197,42 @@ describe("the words under « Claude asks » on the agent's own question", () => 
     expect(nativeHeadline('Before I deploy, two things.', [lint, host])).toBe(
       'Before I deploy, two things.'
     )
+  })
+})
+
+describe('ACP elicitation/create requests', () => {
+  it('treats elicitation/create with questions as a native question card', () => {
+    const request = {
+      type: 'permission_request' as const,
+      id: '7',
+      description: 'Antigravity asks 2 questions',
+      toolName: 'elicitation/create',
+      options: [
+        { id: 'answer', label: 'Submit' },
+        { id: 'deny', label: 'Skip' }
+      ],
+      questions: [lint, host]
+    }
+    expect(isQuestion(request)).toBe(true)
+    expect(nativeHeadline(request.description, request.questions)).toBeNull()
+  })
+
+  it('describes a non-question elicitation/create approval cleanly', () => {
+    expect(
+      describeApproval({
+        type: 'permission_request',
+        id: '8',
+        description: 'Confirm action',
+        toolName: 'elicitation/create',
+        input: { message: 'Proceed with deployment?' },
+        options: [
+          { id: 'accept', label: 'Accept' },
+          { id: 'decline', label: 'Decline' }
+        ]
+      })
+    ).toEqual({
+      label: 'Answer a prompt',
+      target: 'Proceed with deployment?'
+    })
   })
 })

@@ -723,4 +723,26 @@ describe('a chat kept whole on disk (PRDCT-4666)', () => {
     expect(existsSync(join(dir, 'b.jsonl'))).toBe(false)
     expect(() => new SessionManager().sweepTimelines(new Set(['a']))).not.toThrow()
   })
+
+  it('reads dynamic adapter capabilities(handle) over static adapter.images', async () => {
+    const manager = new SessionManager()
+    let supportsImages = false
+    const dynamicAdapter: SessionAdapter = {
+      id: 'dyn',
+      provider: 'antigravity',
+      transports: ['events'],
+      images: false,
+      capabilities: () => ({ images: supportsImages }),
+      spawn: async (spec) => ({ id: spec.id }),
+      attach: async (id) => ({ id }),
+      write: () => {},
+      kill: () => {},
+      on: () => () => {}
+    }
+    manager.registerAdapter(dynamicAdapter)
+    await manager.create({ ...session('d1'), adapterId: 'dyn' })
+    expect(manager.capabilities('d1')).toEqual({ images: false })
+    supportsImages = true
+    expect(manager.capabilities('d1')).toEqual({ images: true })
+  })
 })

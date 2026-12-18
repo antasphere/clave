@@ -9,8 +9,8 @@ import {
   canOpenRemotePage
 } from '../../../src/renderer/src/lib/fleet-identity'
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
-import { createEntryMarkdownPlugins } from './markdown-append'
+import { ChatMarkdown } from './ChatMarkdown'
+import { ChatMarkdownContext } from './chat-markdown-helpers'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -79,7 +79,6 @@ import { useViewSessionStore } from '../../../src/renderer/src/views/session-sto
 import { acceptRung } from '../../../src/renderer/src/lib/account-policy'
 import { useLimitSentence } from './limit-words'
 import type { HistoryListEntry } from '../../../src/preload/index.d'
-import { ChatCode } from './code'
 import { ContextMeter } from './TerminalStatus'
 import {
   emptyStatus,
@@ -126,7 +125,6 @@ import {
   pathForMessage,
   pathsFromDataTransfer
 } from '../../../src/renderer/src/lib/dropped-paths'
-import { openLink, wantsExternal } from '../../../src/renderer/src/lib/open-link'
 import { PROVIDER_LOGOS } from './provider-logo'
 import { useMarkPack } from '../../../src/renderer/src/components/plugins/native-marks'
 
@@ -327,33 +325,6 @@ export const EntryRow = memo(function EntryRow({
   onError: (error: unknown) => void
 }): React.JSX.Element | null {
   const streaming = entry.kind === 'assistant' && !entry.final
-  const remarkPlugins = useMemo(() => createEntryMarkdownPlugins(streaming), [streaming])
-  // Stable component types retain existing links/tables while text grows.
-  const markdownComponents = useMemo<Components>(
-    () => ({
-      code: ChatCode,
-      table: ({ children }) => (
-        <div className="chat-table-scroll">
-          <table>{children}</table>
-        </div>
-      ),
-      a: ({ href, children }) =>
-        href && /^(https?:|mailto:)/i.test(href) ? (
-          <a
-            href={href}
-            onClick={(event) => {
-              event.preventDefault()
-              void openLink(href, { external: wantsExternal(event) }).catch(onError)
-            }}
-          >
-            {children}
-          </a>
-        ) : (
-          <span>{children}</span>
-        )
-    }),
-    [onError]
-  )
   if (entry.kind === 'user') {
     // A message another tab sent: its sender in a chip, its words without
     // the bracketed header, in the delivery's own tint.
@@ -390,9 +361,9 @@ export const EntryRow = memo(function EntryRow({
       <div className="chat-turn-wrap" data-side="start">
         {entry.text.trim() !== '' && (
           <article className="chat-turn chat-prose" data-role="assistant">
-            <ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
+            <ChatMarkdown streaming={streaming} onError={onError}>
               {entry.text}
-            </ReactMarkdown>
+            </ChatMarkdown>
           </article>
         )}
         {entry.card && <EntryStatusCard entry={entry} card={entry.card} />}
@@ -1153,56 +1124,58 @@ export function ChatView({
             )}
             {/* Mounted from the start, empty or not: what it gains is told apart
                 from what it opened on by the rows it rendered before. */}
-            <ToolDisclosure.Provider value={disclosure}>
-              <QuestionContext.Provider
-                // PRDCT-4157: how a question card drawn in the transcript
-                // answers: the view's own path, so a card inline and the
-                // dock's say the same thing to the same host.
-                value={{
-                  answer,
-                  busy: (id) => !ready || state === 'ended' || pending.includes(id),
-                  agent: agentNameOf(session.provider),
-                  remote: isRemoteKey(session.id),
-                  live: (entry) => liveCards.has(entry),
-                  drafts: questionDrafts,
-                  working: state === 'working',
-                  // PRDCT-4210: the reader's typing reaches the form's draft
-                  // by the same write, on this Mac or the session's server.
-                  type: typingWriter(dispatch, write)
-                }}
-              >
-                <ExchangeContext.Provider value={exchanges}>
-                  <StretchContext.Provider value={stretchContext}>
-                    <CurrentCardContext.Provider value={current}>
-                      <TranscriptRows
-                        rows={blocks}
-                        settled={pastRead}
-                        scroll={transcript.scroll}
-                        reveal={reveal}
-                      >
-                        {({ block, key }, index, arriving) => (
-                          <TranscriptRow
-                            rowKey={key}
-                            key={key}
-                            block={block}
-                            first={index === 0}
-                            arriving={arriving}
-                            onError={report}
-                          />
-                        )}
-                      </TranscriptRows>
-                    </CurrentCardContext.Provider>
-                  </StretchContext.Provider>
-                </ExchangeContext.Provider>
-                {tail.length > 0 && (
-                  <FormTail>
-                    {tail.map((entry) => (
-                      <InlineQuestion key={entry.request.id} entry={entry} />
-                    ))}
-                  </FormTail>
-                )}
-              </QuestionContext.Provider>
-            </ToolDisclosure.Provider>
+            <ChatMarkdownContext.Provider value={session.cwd}>
+              <ToolDisclosure.Provider value={disclosure}>
+                <QuestionContext.Provider
+                  // PRDCT-4157: how a question card drawn in the transcript
+                  // answers: the view's own path, so a card inline and the
+                  // dock's say the same thing to the same host.
+                  value={{
+                    answer,
+                    busy: (id) => !ready || state === 'ended' || pending.includes(id),
+                    agent: agentNameOf(session.provider),
+                    remote: isRemoteKey(session.id),
+                    live: (entry) => liveCards.has(entry),
+                    drafts: questionDrafts,
+                    working: state === 'working',
+                    // PRDCT-4210: the reader's typing reaches the form's draft
+                    // by the same write, on this Mac or the session's server.
+                    type: typingWriter(dispatch, write)
+                  }}
+                >
+                  <ExchangeContext.Provider value={exchanges}>
+                    <StretchContext.Provider value={stretchContext}>
+                      <CurrentCardContext.Provider value={current}>
+                        <TranscriptRows
+                          rows={blocks}
+                          settled={pastRead}
+                          scroll={transcript.scroll}
+                          reveal={reveal}
+                        >
+                          {({ block, key }, index, arriving) => (
+                            <TranscriptRow
+                              rowKey={key}
+                              key={key}
+                              block={block}
+                              first={index === 0}
+                              arriving={arriving}
+                              onError={report}
+                            />
+                          )}
+                        </TranscriptRows>
+                      </CurrentCardContext.Provider>
+                    </StretchContext.Provider>
+                  </ExchangeContext.Provider>
+                  {tail.length > 0 && (
+                    <FormTail>
+                      {tail.map((entry) => (
+                        <InlineQuestion key={entry.request.id} entry={entry} />
+                      ))}
+                    </FormTail>
+                  )}
+                </QuestionContext.Provider>
+              </ToolDisclosure.Provider>
+            </ChatMarkdownContext.Provider>
             {showMark && <ProviderMark provider={session.provider} />}
             {state === 'ended' && (
               <EndedNotice sessionId={session.id} exitCode={conversation.exitCode} />

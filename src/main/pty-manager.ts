@@ -168,6 +168,7 @@ const antigravityChatAdapter = new AcpAdapter({
   id: 'antigravity-chat',
   provider: 'antigravity',
   label: 'Antigravity',
+  claveTools: 'acp-http',
   sessionOptions: true
 })
 sessionManager.registerAdapter(antigravityChatAdapter)

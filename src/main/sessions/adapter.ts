@@ -29,6 +29,9 @@ export interface SessionAdapter {
   /** True when the adapter hands the provider image content directly; absent
    *  or false, an attached image can only go as a file reference. */
   readonly images?: boolean
+  /** Dynamic per-session capabilities (e.g. negotiated via ACP `initialize`).
+   *  Overrides the static `images` flag when present. */
+  capabilities?(handle: SessionHandle): { images: boolean }
   spawn(spec: SpawnSpec): Promise<SessionHandle>
   attach(sessionId: string): Promise<SessionHandle>
   /** Called after consumer listeners are bound; completed once, retried if it throws. */

@@ -306,6 +306,7 @@ export class SessionManager {
   /** What the session's adapter can take beyond text. */
   capabilities(id: string): { images: boolean } {
     const entry = this.require(id)
+    if (entry.adapter.capabilities) return entry.adapter.capabilities(entry.handle)
     return { images: entry.adapter.images === true }
   }
   async commands(id: string): Promise<CommandOption[]> {

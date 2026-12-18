@@ -1,6 +1,7 @@
 import './folio.css'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import { ChatMarkdown } from '../ChatMarkdown'
+import { ChatMarkdownContext } from '../chat-markdown-helpers'
 import {
   ArrowUpIcon,
   CheckIcon,
@@ -27,7 +28,6 @@ import {
   pathForMessage,
   pathsFromDataTransfer
 } from '../../../../src/renderer/src/lib/dropped-paths'
-import { openLink, wantsExternal } from '../../../../src/renderer/src/lib/open-link'
 import { claudeContextWindow } from '../../../../src/shared/claude-models'
 import {
   attachmentIssue,
@@ -38,8 +38,6 @@ import { EndedNotice, type ChatViewProps } from '../ChatView'
 import { openRequests, type Entry } from '../reducer'
 import { StatusCard } from '../StatusCard'
 import { currentCard } from '../status-current'
-import { createEntryMarkdownPlugins } from '../markdown-append'
-import { ChatCode } from '../code'
 import { describeToolHead, runTitle, toolHint, toolVerb, type ToolEntry } from '../tools'
 import { KIND_ICONS } from '../tool-icons'
 import { ToolPanel } from '../ToolGroup'
@@ -135,20 +133,19 @@ const Block = memo(function Block({
   markdown,
   reading,
   streaming,
-  components
+  onError
 }: {
   n: number
   markdown: string
   reading: boolean
   streaming: boolean
-  components: Components
+  onError: (error: unknown) => void
 }): React.JSX.Element {
-  const remarkPlugins = useMemo(() => createEntryMarkdownPlugins(streaming), [streaming])
   return (
     <div className="folio-block" data-block={n} data-reading={reading ? 'true' : undefined}>
-      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+      <ChatMarkdown streaming={streaming} onError={onError}>
         {markdown}
-      </ReactMarkdown>
+      </ChatMarkdown>
     </div>
   )
 })
@@ -169,31 +166,6 @@ const Prose = memo(function Prose({
 }): React.JSX.Element {
   const streaming = !entry.final
   const blocks = useMemo(() => entryBlocks(entry.text), [entry.text])
-  const components = useMemo<Components>(
-    () => ({
-      code: ChatCode,
-      table: ({ children }) => (
-        <div className="chat-table-scroll">
-          <table>{children}</table>
-        </div>
-      ),
-      a: ({ href, children }) =>
-        href && /^(https?:|mailto:)/i.test(href) ? (
-          <a
-            href={href}
-            onClick={(event) => {
-              event.preventDefault()
-              void openLink(href, { external: wantsExternal(event) }).catch(onError)
-            }}
-          >
-            {children}
-          </a>
-        ) : (
-          <span>{children}</span>
-        )
-    }),
-    [onError]
-  )
   return (
     <div className="chat-prose folio-prose" data-streaming={streaming ? 'true' : undefined}>
       {blocks.map((markdown, i) => (
@@ -204,7 +176,7 @@ const Prose = memo(function Prose({
           markdown={markdown}
           reading={reading === first + i}
           streaming={streaming && i === blocks.length - 1}
-          components={components}
+          onError={onError}
         />
       ))}
     </div>
@@ -1231,20 +1203,22 @@ export function FolioView({
                 <span>{LAB_VIEW.tagline}</span>
               </div>
             )}
-            {page && (
-              <PageView
-                key={page.key}
-                page={page}
-                of={pages.length}
-                title={titleOf(page)}
-                sessionId={session.id}
-                direction={turned.direction}
-                voice={voice}
-                autoRead={autoRead}
-                current={current}
-                onError={report}
-              />
-            )}
+            <ChatMarkdownContext.Provider value={session.cwd}>
+              {page && (
+                <PageView
+                  key={page.key}
+                  page={page}
+                  of={pages.length}
+                  title={titleOf(page)}
+                  sessionId={session.id}
+                  direction={turned.direction}
+                  voice={voice}
+                  autoRead={autoRead}
+                  current={current}
+                  onError={report}
+                />
+              )}
+            </ChatMarkdownContext.Provider>
             {state === 'ended' && onLatest && (
               <EndedNotice sessionId={session.id} exitCode={conversation.exitCode} />
             )}

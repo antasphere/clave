@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 import {
   SessionInputSchema,
+  providerPrompt,
   userMessageEvent,
   type CommandOption,
   type HistoryItem,
@@ -34,8 +36,17 @@ import { lastWords, startRefusal } from './start-refusal'
 import { splitUnsent } from './unsent'
 import { connectionHandover } from '../../connection-handover'
 import { lazyTerminalPorts } from '../../ports/terminals'
-import { readClaveMcpEndpoint, withOpencodeClaveTools } from '../../clave-tools-launch'
+import {
+  readClaveMcpEndpoint,
+  withOpencodeClaveTools,
+  type ClaveMcpEndpoint
+} from '../../clave-tools-launch'
 import { OPENCODE_CONFIG_ENV } from '../../provider-injection'
+import {
+  parseAcpElicitation,
+  serializeAcpElicitationAnswers,
+  type ParsedAcpElicitation
+} from './acp-elicitation'
 import {
   STYLE_SUPPORT,
   messageWithoutStyle,
@@ -55,9 +66,12 @@ export interface AcpAgentSpec {
   id: string
   provider: string
   label: string
-  /** PRDCT-4507: hand every chat Clave's own tools in OpenCode's inline
-   *  configuration (`opencode`, the app's OpenCode chat); none otherwise. */
-  claveTools?: 'opencode'
+  /** PRDCT-4507: hand every chat Clave's own tools: in OpenCode's inline
+   *  configuration (`opencode`), or over ACP HTTP `mcpServers` (`acp-http`,
+   *  when the agent advertises `mcpCapabilities.http`); none otherwise. */
+  claveTools?: 'opencode' | 'acp-http'
+  /** Static fallback for image support before or without `promptCapabilities.image`. */
+  images?: boolean
   /** The agent's `mode` option is its permission ladder and its
    *  `thought_level` option the model's effort, as `agy acp`'s are: the chat
    *  shows and switches both. Off for OpenCode, whose modes are its agents. */
@@ -132,10 +146,17 @@ interface AuthMethod {
   name: string
   description: string
 }
-interface PendingPermission {
-  rpcId: RpcId
-  options: { optionId: string; kind: string }[]
-}
+type PendingPermission =
+  | {
+      kind: 'permission'
+      rpcId: RpcId
+      options: { optionId: string; kind: string }[]
+    }
+  | {
+      kind: 'elicitation'
+      rpcId: RpcId
+      elicitation: ParsedAcpElicitation
+    }
 type Queued = {
   [K in keyof SessionAdapterEvents]: { event: K; value: SessionAdapterEvents[K] }
 }[keyof SessionAdapterEvents]
@@ -242,12 +263,28 @@ interface HandleState {
   /** PRDCT-4507: the tab's credential for Clave's tools was issued at this
    *  spawn, and is let go of when the process ends. */
   claveTools?: boolean
+  /** Tab HTTP MCP endpoint handed to `session/new` & `session/load` when
+   *  `claveTools === 'acp-http'` and `mcpCapabilities.http` is true. */
+  claveMcpEndpoint?: ClaveMcpEndpoint
   ended: boolean
   closing: boolean
 }
 
-/** The text of a list of ACP ToolContent items: content blocks' text, and a
- *  diff as its path, then the old text and the new. */
+/** Shared structured tool-output shape consumed by chat-view `tools.ts` when
+ *  a tool returns images alongside text. */
+export type ToolOutputPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mimeType: string; data?: string; uri?: string; alt?: string }
+
+const SAFE_IMAGE_MIME = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml)$/i
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg)$/i
+const isSafeImageMime = (mime: string): boolean => SAFE_IMAGE_MIME.test(mime.trim())
+const isImageUriOrName = (uri: string, mimeType: string, name: string): boolean =>
+  isSafeImageMime(mimeType) || IMAGE_EXT.test(uri.split(/[?#]/, 1)[0]) || IMAGE_EXT.test(name)
+const escapeMarkdownAlt = (value: string): string =>
+  value.replace(/[[\]\r\n]/g, (ch) => (ch === '\r' || ch === '\n' ? ' ' : `\\${ch}`))
+const markdownLinkTarget = (uri: string): string => (/[\s()]/.test(uri) ? `<${uri}>` : uri)
+
 /** A tool call's input that says something: a non-empty object, or a value
  *  that is not one (an array, a string). `{}` and nothing say nothing. */
 function hasInput(input: unknown): boolean {
@@ -256,20 +293,140 @@ function hasInput(input: unknown): boolean {
   return true
 }
 
-function toolOutput(content: unknown): string {
-  return array(content)
-    .map((item) => {
-      const entry = object(item)
-      if (entry.type === 'content') return blockText(entry.content)
-      if (entry.type === 'diff') {
-        const old = typeof entry.oldText === 'string' ? entry.oldText : ''
-        return [text(entry.path), old, text(entry.newText)].join('\n')
+/** Convert an ACP content block into Markdown for assistant messages (live and
+ *  replayed): preserves text, inline/URI images, resource links, and embedded
+ *  image or HTML resources. */
+export function blockToMarkdown(block: unknown): string {
+  const b = object(block)
+  if (b.type === 'text') return text(b.text)
+  if (b.type === 'image') {
+    const uri = text(b.uri)
+    const data = text(b.data)
+    const mimeType = text(b.mimeType) || 'image/png'
+    const alt = escapeMarkdownAlt(text(b.alt) || text(b.name) || 'image')
+    if (uri) return `![${alt}](${markdownLinkTarget(uri)})`
+    if (data && isSafeImageMime(mimeType)) return `![${alt}](data:${mimeType};base64,${data})`
+    return ''
+  }
+  if (b.type === 'resource_link') {
+    const uri = text(b.uri)
+    const name = text(b.name)
+    const mimeType = text(b.mimeType)
+    if (uri) {
+      if (isImageUriOrName(uri, mimeType, name))
+        return `![${escapeMarkdownAlt(name || 'image')}](${markdownLinkTarget(uri)})`
+      return `[${escapeMarkdownAlt(name || uri)}](${markdownLinkTarget(uri)})`
+    }
+    return name
+  }
+  if (b.type === 'resource') {
+    const res = object(b.resource)
+    const mimeType = text(res.mimeType)
+    const uri = text(res.uri)
+    const blob = text(res.blob)
+    const resText = text(res.text)
+    if (blob && isSafeImageMime(mimeType)) {
+      const alt = escapeMarkdownAlt(text(res.name) || uri || 'image')
+      return `![${alt}](data:${mimeType};base64,${blob})`
+    }
+    if (resText && /^text\/html\b/i.test(mimeType)) return `\n\`\`\`html\n${resText}\n\`\`\`\n`
+    if (resText) return resText
+    if (uri) {
+      if (isImageUriOrName(uri, mimeType, '')) return `![image](${markdownLinkTarget(uri)})`
+      return uri
+    }
+    return ''
+  }
+  return ''
+}
+
+function userReplayBlockText(block: unknown): string {
+  const b = object(block)
+  if (b.type === 'image') return '[Image]'
+  return blockText(block)
+}
+
+/** Extract tool output from ACP `ToolContent[]` (falling back to `rawOutput`):
+ *  returns structured `ToolOutputPart[]` when images are present, or a plain
+ *  string when text-only for backward compatibility. */
+export function toolOutput(content: unknown, rawOutput?: unknown): unknown {
+  const parts: ToolOutputPart[] = []
+  let hasImage = false
+  for (const item of array(content)) {
+    const entry = object(item)
+    if (entry.type === 'content') {
+      const b = object(entry.content)
+      if (b.type === 'image') {
+        const mimeType = text(b.mimeType) || 'image/png'
+        const data = text(b.data) || undefined
+        const uri = text(b.uri) || undefined
+        const alt = text(b.alt) || text(b.name) || undefined
+        if ((data && isSafeImageMime(mimeType)) || uri) {
+          hasImage = true
+          parts.push({
+            type: 'image',
+            mimeType,
+            ...(data ? { data } : {}),
+            ...(uri ? { uri } : {}),
+            ...(alt ? { alt } : {})
+          })
+        }
+        continue
       }
-      if (entry.type === 'terminal') return `terminal ${text(entry.terminalId)}`
+      if (b.type === 'resource') {
+        const res = object(b.resource)
+        const mimeType = text(res.mimeType)
+        const blob = text(res.blob)
+        const uri = text(res.uri)
+        if (blob && isSafeImageMime(mimeType)) {
+          hasImage = true
+          parts.push({
+            type: 'image',
+            mimeType,
+            data: blob,
+            ...(uri ? { alt: uri } : {})
+          })
+          continue
+        }
+      }
+      if (b.type === 'resource_link') {
+        const uri = text(b.uri)
+        const name = text(b.name)
+        const mimeType = text(b.mimeType)
+        if (uri && isImageUriOrName(uri, mimeType, name)) {
+          hasImage = true
+          parts.push({
+            type: 'image',
+            mimeType: mimeType || 'image/png',
+            uri,
+            ...(name ? { alt: name } : {})
+          })
+          continue
+        }
+      }
+      const value = blockText(b)
+      if (value) parts.push({ type: 'text', text: value })
+    } else if (entry.type === 'diff') {
+      const old = typeof entry.oldText === 'string' ? entry.oldText : ''
+      const value = [text(entry.path), old, text(entry.newText)].join('\n')
+      if (value) parts.push({ type: 'text', text: value })
+    } else if (entry.type === 'terminal') {
+      parts.push({ type: 'text', text: `terminal ${text(entry.terminalId)}` })
+    }
+  }
+  if (hasImage) return parts
+  if (parts.length > 0)
+    return parts.map((part) => (part.type === 'text' ? part.text : '')).join('\n')
+  if (rawOutput !== undefined && rawOutput !== null) {
+    if (typeof rawOutput === 'string') return rawOutput
+    if (typeof rawOutput === 'object') {
+      if (Array.isArray(rawOutput) ? rawOutput.length > 0 : Object.keys(rawOutput).length > 0)
+        return rawOutput
       return ''
-    })
-    .filter((part) => part !== '')
-    .join('\n')
+    }
+    return String(rawOutput)
+  }
+  return ''
 }
 function blockText(block: unknown): string {
   const b = object(block)
@@ -413,19 +570,30 @@ export class AcpAdapter implements SessionAdapter {
   readonly provider: string
   readonly label: string
   readonly transports = ['events'] as const
-  readonly images = false
+  readonly images: boolean
   private handles = new Map<string, HandleState>()
   private launches = new Map<string, AcpLaunch>()
 
-  private readonly claveTools: 'opencode' | undefined
+  private readonly claveTools: 'opencode' | 'acp-http' | undefined
   private readonly sessionOptions: boolean
 
   constructor(spec: AcpAgentSpec) {
     this.id = spec.id
     this.provider = spec.provider
     this.label = spec.label
+    this.images = spec.images === true
     this.claveTools = spec.claveTools
     this.sessionOptions = spec.sessionOptions === true
+  }
+
+  /** Dynamic capabilities negotiated during `initialize` (falls back to static `images`). */
+  capabilities(handle: SessionHandle): { images: boolean } {
+    const state = this.require(handle)
+    const promptCaps = object(
+      state.agentCapabilities.promptCapabilities ?? state.agentCapabilities.prompt_capabilities
+    )
+    if (typeof promptCaps.image === 'boolean') return { images: promptCaps.image }
+    return { images: this.images }
   }
 
   /** The spawn's command and environment, handed by the manager before the
@@ -501,12 +669,17 @@ export class AcpAdapter implements SessionAdapter {
       throw error
     }
     this.handles.set(spec.id, state)
-    state.connection = new AcpConnection(child, {
-      notification: (frame) => this.notification(state, frame),
-      request: (frame) => this.request(state, frame),
-      error: (error) => this.notice(state, error.message),
-      exit: (code, stderrTail) => this.exited(state, code, stderrTail)
-    })
+    state.connection = new AcpConnection(
+      child,
+      {
+        notification: (frame) => this.notification(state, frame),
+        request: (frame) => this.request(state, frame),
+        error: (error) => this.notice(state, error.message),
+        exit: (code, stderrTail) => this.exited(state, code, stderrTail)
+      },
+      undefined,
+      state.claveMcpEndpoint ? [state.claveMcpEndpoint.token] : []
+    )
     state.started = this.handshake(state)
     await state.started
     return { id: spec.id }
@@ -539,10 +712,18 @@ export class AcpAdapter implements SessionAdapter {
     if (state.ended || state.closing) throw new Error(`${this.label} session has ended`)
     switch (value.type) {
       case 'user_message': {
-        const prompt: unknown[] = [{ type: 'text', text: value.text }]
+        const prepared = providerPrompt(value)
+        const prompt: unknown[] = [{ type: 'text', text: prepared.text }]
+        for (const image of prepared.images)
+          prompt.push({ type: 'image', data: image.data, mimeType: image.mimeType })
+        const hasPreparedImages = prepared.images.length > 0
         for (const file of value.attachments ?? [])
-          if (isFileAttachment(file))
-            prompt.push({ type: 'resource_link', uri: `file://${file.path}`, name: file.name })
+          if (isFileAttachment(file) && !(hasPreparedImages && file.delivery === 'image'))
+            prompt.push({
+              type: 'resource_link',
+              uri: pathToFileURL(file.path).href,
+              name: file.name
+            })
         const message: Outgoing = {
           id: `waiting-${++state.written}`,
           event: userMessageEvent(value),
@@ -571,7 +752,7 @@ export class AcpAdapter implements SessionAdapter {
         this.withdraw(state, value.id)
         return
       case 'permission_response':
-        this.answerPermission(state, value.id, value.optionId)
+        this.answerPermission(state, value.id, value.optionId, value.answers)
         return
       case 'interrupt':
         // A stop starts nothing by itself: what waited goes back to the
@@ -736,7 +917,11 @@ export class AcpAdapter implements SessionAdapter {
           opened = object(
             await connection.request(
               'session/load',
-              { sessionId: resume, cwd: state.spec.cwd, mcpServers: [] },
+              {
+                sessionId: resume,
+                cwd: state.spec.cwd,
+                mcpServers: this.sessionMcpServers(state)
+              },
               { onResult: (result) => this.takeOptions(state, result) }
             )
           )
@@ -760,7 +945,7 @@ export class AcpAdapter implements SessionAdapter {
           opened = object(
             await connection.request(
               'session/new',
-              { cwd: state.spec.cwd, mcpServers: [] },
+              { cwd: state.spec.cwd, mcpServers: this.sessionMcpServers(state) },
               { onResult: (result) => this.takeOptions(state, result) }
             )
           )
@@ -1169,19 +1354,89 @@ export class AcpAdapter implements SessionAdapter {
   private cancel(state: HandleState): void {
     if (!state.turnRunning || !state.connection || !state.sessionId || state.connection.closed)
       return
-    // The protocol asks the client to settle its open permission requests
-    // as cancelled once it cancels the turn.
+    // The protocol asks the client to settle its open permission and
+    // elicitation requests as cancelled once it cancels the turn.
     for (const [id, pending] of state.permissions) {
-      state.connection.respond(pending.rpcId, { outcome: { outcome: 'cancelled' } })
+      if (pending.kind === 'elicitation')
+        state.connection.respond(pending.rpcId, { action: 'cancel' })
+      else state.connection.respond(pending.rpcId, { outcome: { outcome: 'cancelled' } })
       this.emit(state, { type: 'permission_withdrawn', id })
     }
     state.permissions.clear()
     state.connection.notify('session/cancel', { sessionId: state.sessionId })
   }
 
-  private answerPermission(state: HandleState, id: string, answer: string): void {
+  private answerPermission(
+    state: HandleState,
+    id: string,
+    answer: string,
+    answers?: Record<string, string | string[]>
+  ): void {
     const pending = state.permissions.get(id)
     if (!pending || !state.connection) return
+    if (pending.kind === 'elicitation') {
+      if (pending.elicitation.kind === 'confirm') {
+        const result =
+          answer === 'accept' ||
+          answer === 'allow' ||
+          answer === 'allow-once' ||
+          answer === 'allow_once'
+            ? { action: 'accept' }
+            : answer === 'decline' ||
+                answer === 'deny' ||
+                answer === 'reject' ||
+                answer === 'reject_once'
+              ? { action: 'decline' }
+              : answer === 'cancel'
+                ? { action: 'cancel' }
+                : null
+        if (!result) return
+        state.permissions.delete(id)
+        state.connection.respond(pending.rpcId, result)
+      } else if (answer === 'answer') {
+        const fields = pending.elicitation.fields
+        const knownKeys = new Set(fields.map((field) => field.key))
+        const entries = answers ? Object.entries(answers) : []
+        if (
+          !entries.length ||
+          entries.some(
+            ([key, value]) =>
+              !knownKeys.has(key) ||
+              (typeof value === 'string'
+                ? !value.trim()
+                : !value.some((entry) => entry.trim().length > 0))
+          )
+        )
+          throw new Error(`An answer is required for ${this.label} questions`)
+        const content = serializeAcpElicitationAnswers(fields, answers!)
+        const missingRequired = fields.some(
+          (field) =>
+            field.required &&
+            !(field.selectKey && Object.hasOwn(content, field.selectKey)) &&
+            !(field.writeInKey && Object.hasOwn(content, field.writeInKey))
+        )
+        if (missingRequired || !Object.keys(content).length)
+          throw new Error(`An answer is required for each required ${this.label} question`)
+        state.permissions.delete(id)
+        state.connection.respond(pending.rpcId, { action: 'accept', content })
+      } else if (
+        answer === 'deny' ||
+        answer === 'decline' ||
+        answer === 'reject' ||
+        answer === 'reject_once' ||
+        answer === 'cancel'
+      ) {
+        state.permissions.delete(id)
+        state.connection.respond(pending.rpcId, {
+          action: answer === 'cancel' ? 'cancel' : 'decline'
+        })
+      } else {
+        return
+      }
+      if (!state.permissions.size && state.turnRunning)
+        this.emit(state, { type: 'state_change', state: 'working' })
+      return
+    }
     const byKind = (kind: string): string | undefined =>
       pending.options.find((option) => option.kind === kind)?.optionId
     const optionId = pending.options.some((option) => option.optionId === answer)
@@ -1203,7 +1458,15 @@ export class AcpAdapter implements SessionAdapter {
   private request(state: HandleState, frame: RpcRequest): void {
     const connection = state.connection
     if (!connection || connection.closed) return
-    if (frame.method !== 'session/request_permission' || state.ended) {
+    if (state.ended) {
+      connection.reject(frame.id, JSON_RPC_METHOD_NOT_FOUND, `Method not found: ${frame.method}`)
+      return
+    }
+    if (frame.method === 'elicitation/create') {
+      this.handleElicitation(state, frame)
+      return
+    }
+    if (frame.method !== 'session/request_permission') {
       connection.reject(frame.id, JSON_RPC_METHOD_NOT_FOUND, `Method not found: ${frame.method}`)
       return
     }
@@ -1226,7 +1489,7 @@ export class AcpAdapter implements SessionAdapter {
       return
     }
     const id = JSON.stringify(frame.id)
-    state.permissions.set(id, { rpcId: frame.id, options })
+    state.permissions.set(id, { kind: 'permission', rpcId: frame.id, options })
     this.closeText(state)
     const title = text(toolCall.title)
     const kind = text(toolCall.kind)
@@ -1244,6 +1507,54 @@ export class AcpAdapter implements SessionAdapter {
     this.emit(state, { type: 'state_change', state: 'blocked' })
   }
 
+  private handleElicitation(state: HandleState, frame: RpcRequest): void {
+    const connection = state.connection!
+    const parsed = parseAcpElicitation(frame.params)
+    if (!parsed || (state.sessionId && parsed.sessionId && parsed.sessionId !== state.sessionId)) {
+      connection.reject(
+        frame.id,
+        JSON_RPC_METHOD_NOT_FOUND,
+        `Unsupported elicitation request: ${frame.method}`
+      )
+      return
+    }
+    // Questions and interactive elicitations always go to the reader, even
+    // when tool permissions are auto-approved.
+    const id = JSON.stringify(frame.id)
+    state.permissions.set(id, { kind: 'elicitation', rpcId: frame.id, elicitation: parsed })
+    this.closeText(state)
+    if (parsed.kind === 'questions') {
+      this.emit(state, {
+        type: 'permission_request',
+        id,
+        description:
+          parsed.questions.length === 1
+            ? parsed.questions[0].question
+            : `${this.label} asks ${parsed.questions.length} questions`,
+        toolName: 'elicitation/create',
+        input: frame.params,
+        questions: parsed.questions,
+        options: [
+          { id: 'answer', label: 'Submit' },
+          { id: 'deny', label: 'Skip' }
+        ]
+      })
+    } else {
+      this.emit(state, {
+        type: 'permission_request',
+        id,
+        description: parsed.message,
+        toolName: 'elicitation/create',
+        input: frame.params,
+        options: [
+          { id: 'accept', label: 'Accept' },
+          { id: 'decline', label: 'Decline' }
+        ]
+      })
+    }
+    this.emit(state, { type: 'state_change', state: 'blocked' })
+  }
+
   private notification(state: HandleState, frame: RpcNotification): void {
     if (frame.method !== 'session/update' || state.ended) return
     const p = object(frame.params)
@@ -1258,7 +1569,7 @@ export class AcpAdapter implements SessionAdapter {
     }
     switch (kind) {
       case 'agent_message_chunk': {
-        const delta = blockText(update.content)
+        const delta = blockToMarkdown(update.content)
         if (!delta) return
         state.textOpen = true
         this.emit(state, { type: 'assistant_text', delta, final: false })
@@ -1374,7 +1685,7 @@ export class AcpAdapter implements SessionAdapter {
     this.emit(state, {
       type: 'tool_result',
       id,
-      output: toolOutput(update.content),
+      output: toolOutput(update.content, update.rawOutput),
       ...(status === 'failed' ? { error: true } : {})
     })
   }
@@ -1386,13 +1697,15 @@ export class AcpAdapter implements SessionAdapter {
     const history = state.history
     const last = history[history.length - 1]?.event
     if (kind === 'user_message_chunk') {
-      const chunk = blockText(update.content)
+      const chunk = userReplayBlockText(update.content)
+      if (!chunk) return
       this.closeLoadedText(state)
       // The agent kept what was SENT: on the first-message road, the style
       // and then the message. The views show what the person wrote
       // (PRDCT-5166); OpenCode's chat, never sent a style, is left as it is.
-      const sent =
-        last?.type === 'user_message' ? (state.replayedUserText ?? last.text) + chunk : chunk
+      const prev = last?.type === 'user_message' ? (state.replayedUserText ?? last.text) : ''
+      const sep = prev && chunk === '[Image]' && !prev.endsWith('\n') ? '\n' : ''
+      const sent = last?.type === 'user_message' ? prev + sep + chunk : chunk
       state.replayedUserText = sent
       const shown = this.styleByFirstMessage() ? messageWithoutStyle(sent) : sent
       if (last?.type === 'user_message')
@@ -1401,7 +1714,8 @@ export class AcpAdapter implements SessionAdapter {
       return
     }
     if (kind === 'agent_message_chunk') {
-      const chunk = blockText(update.content)
+      const chunk = blockToMarkdown(update.content)
+      if (!chunk) return
       if (state.textOpen && last?.type === 'assistant_text')
         history[history.length - 1].event = { ...last, delta: last.delta + chunk }
       else history.push({ event: { type: 'assistant_text', delta: chunk, final: false } })
@@ -1439,7 +1753,7 @@ export class AcpAdapter implements SessionAdapter {
           event: {
             type: 'tool_result',
             id,
-            output: toolOutput(update.content),
+            output: toolOutput(update.content, update.rawOutput),
             ...(status === 'failed' ? { error: true } : {})
           }
         })
@@ -1494,15 +1808,18 @@ export class AcpAdapter implements SessionAdapter {
   }
 
   /** PRDCT-4507: the launch with Clave's own tools: the tab's MCP config file
-   *  from the one issuer, its address as `mcp.servers.clave` in OpenCode's
-   *  inline configuration (`opencode acp` reads it, checked on 2.3.0) and
-   *  its token under a variable of its own, carried past a login profile
-   *  with the connection's. No file: the launch as it was. */
+   *  from the one issuer. OpenCode receives it via inline configuration; an
+   *  ACP HTTP agent (`acp-http`, Antigravity) receives it in `mcpServers` of
+   *  `session/new` and `session/load` when `mcpCapabilities.http` is true. */
   private withClaveTools(state: HandleState, launch: AcpLaunch): AcpLaunch {
-    if (this.claveTools !== 'opencode') return launch
+    if (!this.claveTools) return launch
     const endpoint = readClaveMcpEndpoint(lazyTerminalPorts.mcpConfig.write(state.spec.id))
     state.claveTools = true
     if (!endpoint) return launch
+    if (this.claveTools === 'acp-http') {
+      state.claveMcpEndpoint = endpoint
+      return launch
+    }
     const base: Record<string, string> = {}
     if (launch.env[OPENCODE_CONFIG_ENV]) base[OPENCODE_CONFIG_ENV] = launch.env[OPENCODE_CONFIG_ENV]
     const added = withOpencodeClaveTools(base, endpoint) ?? {}
@@ -1515,7 +1832,24 @@ export class AcpAdapter implements SessionAdapter {
     }
   }
 
+  private sessionMcpServers(state: HandleState): unknown[] {
+    if (this.claveTools !== 'acp-http' || !state.claveMcpEndpoint) return []
+    const mcpCaps = object(
+      state.agentCapabilities.mcpCapabilities ?? state.agentCapabilities.mcp_capabilities
+    )
+    if (mcpCaps.http !== true) return []
+    return [
+      {
+        type: 'http',
+        name: 'clave',
+        url: state.claveMcpEndpoint.url,
+        headers: [{ name: 'Authorization', value: `Bearer ${state.claveMcpEndpoint.token}` }]
+      }
+    ]
+  }
+
   private letGoOfClaveTools(state: HandleState): void {
+    state.claveMcpEndpoint = undefined
     if (!state.claveTools) return
     state.claveTools = false
     lazyTerminalPorts.mcpConfig.remove(state.spec.id)
@@ -1559,5 +1893,9 @@ export class AcpAdapter implements SessionAdapter {
 
 const initializeParams = {
   protocolVersion: 1,
-  clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }
+  clientCapabilities: {
+    fs: { readTextFile: false, writeTextFile: false },
+    terminal: false,
+    elicitation: { form: {} }
+  }
 }

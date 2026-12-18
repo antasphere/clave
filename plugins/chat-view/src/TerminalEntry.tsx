@@ -3,10 +3,9 @@
    transcript would: the same markdown, the same tool runs, the same copy
    under a turn. Moved out of TerminalView.tsx on 6 November 2026; nothing
    here changed in the move. */
-import { memo, useMemo, useState, type ReactNode } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import { memo, useState, type ReactNode } from 'react'
 import { CheckIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline'
-import { createEntryMarkdownPlugins } from './markdown-append'
+import { ChatMarkdown } from './ChatMarkdown'
 import type { Entry } from './reducer'
 import { SenderChip } from './Delivery'
 import { parseDelivery } from '../../../src/shared/exchange-provenance'
@@ -15,10 +14,8 @@ import { TerminalTools } from './TerminalTools'
 import { InlineQuestion, PermissionRow } from './PromptDock'
 import { ModeLine } from './PermissionReading'
 import { isQuestion } from './approvals'
-import { ChatCode } from './code'
 import { Attachments } from './Attachments'
 import { EntryStatusCard } from './StatusCard'
-import { openLink, wantsExternal } from '../../../src/renderer/src/lib/open-link'
 
 /** When a turn happened, the way a reader wants it: relative while fresh,
  *  clock time today, the date once it is older. */
@@ -72,33 +69,6 @@ export const EntryRow = memo(function EntryRow({
   onError: (error: unknown) => void
 }): React.JSX.Element | null {
   const streaming = entry.kind === 'assistant' && !entry.final
-  const remarkPlugins = useMemo(() => createEntryMarkdownPlugins(streaming), [streaming])
-  // Stable component types retain existing links/tables while text grows.
-  const markdownComponents = useMemo<Components>(
-    () => ({
-      code: ChatCode,
-      table: ({ children }) => (
-        <div className="chat-table-scroll">
-          <table>{children}</table>
-        </div>
-      ),
-      a: ({ href, children }) =>
-        href && /^(https?:|mailto:)/i.test(href) ? (
-          <a
-            href={href}
-            onClick={(event) => {
-              event.preventDefault()
-              void openLink(href, { external: wantsExternal(event) }).catch(onError)
-            }}
-          >
-            {children}
-          </a>
-        ) : (
-          <span>{children}</span>
-        )
-    }),
-    [onError]
-  )
   if (entry.kind === 'user') {
     // A message another tab sent: its sender in a chip, its words without
     // the bracketed header, in the delivery's own tint.
@@ -132,9 +102,9 @@ export const EntryRow = memo(function EntryRow({
       <div className="chat-turn-wrap" data-side="start">
         {entry.text.trim() !== '' && (
           <article className="chat-turn chat-prose" data-role="assistant">
-            <ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
+            <ChatMarkdown streaming={streaming} onError={onError}>
               {entry.text}
-            </ReactMarkdown>
+            </ChatMarkdown>
           </article>
         )}
         {entry.card && <EntryStatusCard entry={entry} card={entry.card} />}
