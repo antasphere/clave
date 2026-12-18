@@ -5,6 +5,7 @@ import { GIT_HELPER_MARKER } from '../../shared/helper-prompt'
 import { PERMISSION_EXPLAINER_MARKER } from '../../shared/permission-explainer'
 import { SPOKEN_MARKER } from '../../shared/spoken-rendering'
 import { PAGE_TITLE_MARKER } from '../../shared/page-title'
+import { ARTEFACT_NAME_MARKER } from '../../shared/artefact-name'
 import { LAUNCH_KEYS } from '../../shared/runtime-choices'
 
 /**
@@ -193,7 +194,8 @@ export function isTitleHelperConversation(lastPrompt: string | null): boolean {
   // The exchange and work digests' one-shots too (src/main/exchange-digest.ts),
   // the git panel's commit message and push summary (src/main/helpers/git.ts),
   // the permission explainer (src/main/helpers/explainer.ts), and Folio's
-  // spoken renderings and page titles (src/main/helpers/folio.ts).
+  // spoken renderings and page titles (src/main/helpers/folio.ts), and the
+  // names of the pages shown beside a session (src/main/helpers/artefact.ts).
   return (
     prompt.startsWith(TITLE_HELPER_MARKER) ||
     prompt.startsWith(DIGEST_HELPER_MARKER) ||
@@ -201,7 +203,8 @@ export function isTitleHelperConversation(lastPrompt: string | null): boolean {
     prompt.startsWith(GIT_HELPER_MARKER) ||
     prompt.startsWith(PERMISSION_EXPLAINER_MARKER) ||
     prompt.startsWith(SPOKEN_MARKER) ||
-    prompt.startsWith(PAGE_TITLE_MARKER)
+    prompt.startsWith(PAGE_TITLE_MARKER) ||
+    prompt.startsWith(ARTEFACT_NAME_MARKER)
   )
 }
 

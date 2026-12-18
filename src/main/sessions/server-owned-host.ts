@@ -64,12 +64,13 @@ export function stoppedSession(record: SessionRecord): Session {
 }
 
 /** Whether the daemon's shared sidebar draws a session, by its link: never a
- *  routine's run (ADR 0004: the scheduler starts, watches and stops it) nor a
+ *  routine's run (ADR 0004: the scheduler starts, watches and stops it), nor a
  *  toolbar button's terminal (PRDCT-5370: the button owns it, in the window
- *  that clicked it, as it owns one on a Mac). Every other session is a row,
- *  a group terminal under its group. */
+ *  that clicked it, as it owns one on a Mac), nor the terminal serving a tab's
+ *  page (PRDCT-6699: it is its owner's, reached from the page, never a row).
+ *  Every other session is a row, a group terminal under its group. */
 export function drawnOnSidebar(link: SessionRecord['link']): boolean {
-  return link?.kind !== 'routine' && link?.kind !== 'toolbar'
+  return link?.kind !== 'routine' && link?.kind !== 'toolbar' && link?.kind !== 'session-view'
 }
 
 /** How often a turn's end may re-read a tab's record for the History, at
@@ -218,6 +219,25 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
   } catch {
     // A host that keeps no records has none to drop.
   }
+  // The terminals serving each tab's page (PRDCT-6699), by their owner: an
+  // owner's stop stops them, whoever closed it, as a window's close does, so
+  // no page server outlives its tab. A serving terminal a layout still holds
+  // (placed as a row before it was refused one) leaves it at the boot.
+  const servingOf = new Map<string, Set<string>>()
+  const noteServing = (id: string, link: SessionRecord['link']): void => {
+    if (link?.kind !== 'session-view') return
+    const set = servingOf.get(link.ownerId) ?? new Set<string>()
+    set.add(id)
+    servingOf.set(link.ownerId, set)
+  }
+  try {
+    const held = new Set(sidebar.get(SERVER_LAYOUT_KEY).displayOrder)
+    for (const r of base.listAdoptableRecords())
+      if (r.link?.kind === 'session-view' && held.has(r.id))
+        sidebar.removeSession(SERVER_LAYOUT_KEY, r.id)
+  } catch {
+    // A host that keeps no records, or no layout yet, has none to drop.
+  }
   const recordOf = (id: string): SessionRecord | undefined => records().find((r) => r.id === id)
   const get = (id: string): Session | undefined =>
     base.get(id) ?? (recordOf(id) ? stoppedSession(recordOf(id)!) : undefined)
@@ -264,6 +284,7 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
           result.id,
           input.options?.link?.kind === 'group-terminal' ? input.options.link.groupId : null
         )
+      noteServing(result.id, input.options?.link)
       if (input.options?.link?.kind === 'toolbar') {
         toolbarIds.add(result.id)
         // A toolbar terminal whose shell exits is over: the server ends it
@@ -297,9 +318,13 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
         dropStopped(id)
         toolbarIds.delete(id)
         sidebar.removeSession(SERVER_LAYOUT_KEY, id)
+        for (const set of servingOf.values()) set.delete(id)
       } finally {
         closing.delete(id)
       }
+      const serving = [...(servingOf.get(id) ?? [])]
+      servingOf.delete(id)
+      for (const servingId of serving) await host.stop(servingId).catch(() => {})
     },
     discardRecord: (key) => {
       const record = records().find((r) => (r.tmuxName ?? r.id) === key)
@@ -485,6 +510,7 @@ export function serverOwnedSessionHost(options: ServerOwnedHostOptions): {
             result.id,
             record.link?.kind === 'group-terminal' ? record.link.groupId : null
           )
+        noteServing(result.id, record.link)
         bind(id)
         dropStopped(id)
         if (base.get(id)?.transport === 'events') options.ready(id)
