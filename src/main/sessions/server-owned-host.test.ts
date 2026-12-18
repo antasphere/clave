@@ -335,6 +335,45 @@ describe('server-owned stopped recovery', () => {
     resumed.close()
   })
 
+  it('draws a page’s serving terminal on no sidebar, and stops it with its tab (PRDCT-6699)', async () => {
+    const f = fixture()
+    const link = { kind: 'session-view', ownerId: record.id } as const
+    const result = await f.host.start({ cwd: '/repo', windowKey: 'mac-a', options: { link } })
+    expect(f.sidebar.get('mac-a').displayOrder).not.toContain(result.id)
+    await f.host.stop(record.id)
+    expect(f.stop).toHaveBeenCalledWith(record.id)
+    expect(f.stop).toHaveBeenCalledWith(result.id)
+    f.close()
+  })
+
+  it('stops nothing else with a tab that serves no page', async () => {
+    const f = fixture()
+    const link = { kind: 'session-view', ownerId: 'another-tab' } as const
+    const result = await f.host.start({ cwd: '/repo', windowKey: 'mac-a', options: { link } })
+    await f.host.stop(record.id)
+    expect(f.stop).not.toHaveBeenCalledWith(result.id)
+    f.close()
+  })
+
+  it('takes out of the layout at its boot a page’s serving terminal it once drew as a row (PRDCT-6699)', () => {
+    const dataDir = directory()
+    standaloneSidebar(dataDir).placeSession('mac-a', record.id, null)
+    expect(standaloneSidebar(dataDir).get('mac-a').displayOrder).toContain(record.id)
+    const f = fixture(dataDir, {
+      stopped: { ...record, link: { kind: 'session-view', ownerId: 'owner-tab' } }
+    })
+    expect(f.sidebar.get('mac-a').displayOrder).not.toContain(record.id)
+    f.close()
+  })
+
+  it('keeps at its boot every other row of the layout', () => {
+    const dataDir = directory()
+    standaloneSidebar(dataDir).placeSession('mac-a', record.id, null)
+    const f = fixture(dataDir)
+    expect(f.sidebar.get('mac-a').displayOrder).toContain(record.id)
+    f.close()
+  })
+
   it('lists a toolbar button’s live terminal by its record, for the button to find (PRDCT-5370)', async () => {
     const f = fixture()
     const link = { kind: 'toolbar', key: 'pin-1:0' } as const
@@ -440,10 +479,10 @@ describe('server-owned stopped recovery', () => {
     f.close()
   })
 
-  it('draws every session but a routine’s run and a toolbar terminal (PRDCT-5370)', () => {
+  it('draws every session but a routine’s run, a toolbar terminal and a page’s server (PRDCT-5370, PRDCT-6699)', () => {
     expect(drawnOnSidebar(undefined)).toBe(true)
     expect(drawnOnSidebar({ kind: 'group-terminal', groupId: 'g', terminalId: 't' })).toBe(true)
-    expect(drawnOnSidebar({ kind: 'session-view', ownerId: 'o' })).toBe(true)
+    expect(drawnOnSidebar({ kind: 'session-view', ownerId: 'o' })).toBe(false)
     expect(drawnOnSidebar({ kind: 'toolbar', key: 'pin-1:0' })).toBe(false)
     expect(drawnOnSidebar({ kind: 'routine', routineKey: 'r', runId: 'run' })).toBe(false)
   })

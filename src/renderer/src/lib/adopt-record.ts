@@ -588,6 +588,17 @@ export async function adoptServerStartedSessions(
     const store = useSessionStore.getState()
     if (store.sessions.some((s) => s.id === record.id)) continue
     const session = sessionOfRecord(record, record.workspaceId ?? activeWorkspaceId ?? undefined)
+    // The terminal serving a tab's page is that tab's, never a row
+    // (PRDCT-6699): a layout that still names it hangs it back off its owner.
+    const link = record.link
+    if (link?.kind === 'session-view') {
+      store.addHiddenSession(session)
+      // The window's word alone: the record already holds the page.
+      const owner = store.sessions.find((o) => o.id === link.ownerId)
+      if (owner?.view && !owner.view.serverSessionId)
+        store.applyServedPage(link.ownerId, { ...owner.view, serverSessionId: record.id })
+      continue
+    }
     store.adoptSessionInPlace(session, { focus: first })
     taken.push(record.id)
     first = false
