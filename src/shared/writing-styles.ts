@@ -163,7 +163,10 @@ export const STYLE_SUPPORT: Readonly<
   codex: { terminal: 'instructions', chat: 'instructions' },
   pi: { terminal: 'instructions', chat: 'instructions' },
   opencode: { terminal: 'instructions', chat: 'instructions' },
-  antigravity: { terminal: 'none', chat: 'first-message' }
+  antigravity: { terminal: 'none', chat: 'first-message' },
+  // Mistral Vibe (3.2.7): `--system-prompt-file` replaces its instructions
+  // in a headless run only, so a terminal tab takes none.
+  vibe: { terminal: 'none', chat: 'first-message' }
 }
 
 /** How a first message that carries a style opens: it says how many

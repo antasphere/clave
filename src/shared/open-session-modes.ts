@@ -16,6 +16,7 @@ export type OpenSessionMode =
   | 'codex'
   | 'pi'
   | 'opencode'
+  | 'vibe'
   | 'terminal'
 
 export interface SpawnModes {
@@ -24,8 +25,10 @@ export interface SpawnModes {
   codexMode: boolean
   piMode: boolean
   opencodeMode: boolean
+  vibeMode: boolean
   /** Start the agent without approval prompts. The spawn turns it into
-   *  claude's --dangerously-skip-permissions and codex's --yolo. */
+   *  claude's --dangerously-skip-permissions, codex's --yolo and vibe's
+   *  auto-approve policy. */
   dangerousMode: boolean
   model: string | undefined
   /** The launch-profile family the mode runs on; null for a plain terminal. */
@@ -33,7 +36,8 @@ export interface SpawnModes {
 }
 
 /** The agents whose CLI takes a skip-approvals flag, the ones the spawn path
- *  knows (`buildAgentArgv`): claude, codex and opencode (`--auto`).
+ *  knows (`buildAgentArgv`): claude, codex, opencode (`--auto`) and vibe
+ *  (its auto-approve policy).
  *  Antigravity has none, and pi's CLI takes no equivalent, so the flag is dropped for them here rather
  *  than carried to a spawn that would ignore it. Until PRDCT-2528 the flag was
  *  kept for claude alone, so an agent asking for a Codex lane in YOLO mode got
@@ -42,7 +46,8 @@ export interface SpawnModes {
 export const DANGEROUS_MODE_FAMILIES: ReadonlySet<LauncherFamily> = new Set([
   'claude',
   'codex',
-  'opencode'
+  'opencode',
+  'vibe'
 ])
 
 /** Which CLI a `clave_open_session` call starts and which flags it takes,
@@ -58,6 +63,7 @@ export function resolveSpawnModes(payload: {
   const codexMode = mode === 'codex'
   const piMode = mode === 'pi'
   const opencodeMode = mode === 'opencode'
+  const vibeMode = mode === 'vibe'
   const family: LauncherFamily | null =
     mode === 'gemini' ? 'antigravity' : mode === 'terminal' ? null : mode
   const dangerousMode =
@@ -65,9 +71,11 @@ export function resolveSpawnModes(payload: {
   // model maps to claude --model / codex -m / pi --model, and to OpenCode's
   // configuration (`OPENCODE_CONFIG_CONTENT`, `providerInjection`), which its
   // TUI and its chat read in its `provider/model` form (PRDCT-4496), and to
-  // agy --model (its chat's `model` option); terminals have none.
+  // agy --model (its chat's `model` option), and to vibe --model; terminals
+  // have none.
   const model =
-    (claudeMode || codexMode || piMode || opencodeMode || antigravityMode) && payload.model
+    (claudeMode || codexMode || piMode || opencodeMode || antigravityMode || vibeMode) &&
+    payload.model
       ? payload.model
       : undefined
   return {
@@ -76,6 +84,7 @@ export function resolveSpawnModes(payload: {
     codexMode,
     piMode,
     opencodeMode,
+    vibeMode,
     dangerousMode,
     model,
     family
