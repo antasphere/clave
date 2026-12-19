@@ -126,9 +126,15 @@ vi.mock('./sessions/adapters/echo-adapter', () => ({
     provider = 'echo'
   }
 }))
+// The model and the level last picked in a chat composer, per chat adapter
+// (`chatModels`, `chatEfforts`): none unless a test sets one.
+const remembered = vi.hoisted(() => ({
+  models: {} as Record<string, string>,
+  efforts: {} as Record<string, string>
+}))
 vi.mock('./sessions/chat-model-default', () => ({
-  rememberedChatModel: () => undefined,
-  rememberedChatEffort: () => undefined
+  rememberedChatModel: (adapterId: string) => remembered.models[adapterId],
+  rememberedChatEffort: (adapterId: string) => remembered.efforts[adapterId]
 }))
 vi.mock('./preferences-manager', () => ({
   preferencesManager: { get: (key: string) => mocks.preferences[key], set: () => {} }
@@ -188,6 +194,8 @@ beforeEach(() => {
   mocks.vibeCommand = ['vibe']
   mocks.vibeArgs = []
   mocks.preferences = {}
+  remembered.models = {}
+  remembered.efforts = {}
   setting.vibe.mockImplementation(ownVibeRung)
   vibeCli.written.mockReturnValue(false)
   mocks.vibe.chosenMode.mockReturnValue(undefined)
@@ -614,5 +622,33 @@ describe('a Vibe chat brought back', () => {
     expect(plan.resumed).toBe(true)
     expect(plan.options).toMatchObject({ resumeSessionId: SESSION, permissionMode: 'ask' })
     expect(plan.options.vibeSessionId).toBeUndefined()
+  })
+})
+
+describe('the model and the level a Vibe chat starts on', () => {
+  it('a fresh chat that names no model starts on the model and the level last picked in a Vibe chat', async () => {
+    remembered.models = { 'vibe-chat': 'stand-in-small', 'antigravity-chat': 'gemini' }
+    remembered.efforts = { 'vibe-chat': 'high', 'antigravity-chat': 'low' }
+    await openVibeChat()
+    expect(spawnOptions()).toMatchObject({ model: 'stand-in-small', effort: 'high' })
+    expect(spawnOptions().resume).toBeUndefined()
+  })
+  it('a model the launch names wins over the one last picked', async () => {
+    remembered.models = { 'vibe-chat': 'stand-in-small' }
+    await openVibeChat({ model: 'stand-in-large' })
+    expect(spawnOptions().model).toBe('stand-in-large')
+  })
+  it('a chat restored from its record hands the adapter its session, and no model last picked', async () => {
+    remembered.models = { 'vibe-chat': 'stand-in-small' }
+    await openVibeChat({ resumeSessionId: SESSION })
+    expect(spawnOptions().resume).toBe(SESSION)
+    expect(spawnOptions().model).toBeUndefined()
+  })
+  it("starts on nothing of Antigravity's picks", async () => {
+    remembered.models = { 'antigravity-chat': 'gemini' }
+    remembered.efforts = { 'antigravity-chat': 'low' }
+    await openVibeChat()
+    expect(spawnOptions().model).toBeUndefined()
+    expect(spawnOptions().effort).toBeUndefined()
   })
 })

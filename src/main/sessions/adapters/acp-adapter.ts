@@ -1734,7 +1734,10 @@ export class AcpAdapter implements SessionAdapter {
     if (!state.loading && state.sessionId && text(p.sessionId) !== state.sessionId) return
     const update = object(p.update)
     const kind = text(update.sessionUpdate)
-    if (state.loading) {
+    // How full the context is belongs to the session, not to its past: an
+    // agent says it while a load replays (`vibe-acp`), and it is said to the
+    // chat then as at any other time, never folded into the conversation.
+    if (state.loading && kind !== 'usage_update') {
       this.replay(state, kind, update)
       return
     }
