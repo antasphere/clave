@@ -6,11 +6,14 @@ import {
   AcpAdapter,
   acpModelOptions,
   blockToMarkdown,
+  permissionCall,
   retryNotice,
   toolOutput,
   type AcpAgentSpec,
   type AcpSpawnOptions
 } from './acp-adapter'
+import { ANTIGRAVITY_LADDER } from '../../../shared/antigravity-mode'
+import { VIBE_LADDER, VIBE_SIGN_IN_HINT, vibeTrustNotice } from '../../../shared/vibe'
 import type { SessionAdapter, SessionHandle } from '../adapter'
 import { SessionManager } from '../session-manager'
 import type { SessionEvent } from '../../../shared/session-model'
@@ -1078,7 +1081,8 @@ describe("Antigravity's session options: its ladder, its models and their levels
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   const agy = (
     options: AcpSpawnOptions = {},
@@ -1248,7 +1252,8 @@ describe("Antigravity's mode, fail closed", () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   const agy = (options: AcpSpawnOptions, env: Record<string, string> = {}): Promise<Session> =>
     open(options, { agent, env: { ACP_STAND_IN_AGY: '1', ...env } })
@@ -1295,6 +1300,43 @@ describe("Antigravity's mode, fail closed", () => {
       ).toBe(true)
     }
   })
+  it("never takes the agent's own move to a looser mode as the pick", async () => {
+    const s = await agy({ mode: 'plan', pickedMode: 'plan' })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'plan then auto' })
+    await expect.poll(() => done(s.events)).toBe(true)
+    expect(modes(s.events).at(-1)).toBe('auto')
+    expect(s.adapter.chosenMode(s.handle.id)).toBe('plan')
+  })
+
+  describe('an agy that offers no mode option at all', () => {
+    const errors = (events: SessionEvent[]): string[] =>
+      events.flatMap((e) => (e.type === 'error' ? [e.message] : []))
+    const bare = { ACP_STAND_IN_NO_MODE_OPTION: '1' }
+
+    it('says nothing of a mode that asks no more than its Ask, and sends the message', async () => {
+      const s = await open(
+        { mode: 'accept-edits' },
+        { agent, env: { ACP_STAND_IN_AGY: '1', ...bare }, initialPrompt: 'go' }
+      )
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(errors(s.events)).toEqual([])
+      expect(frames(s.state).some((f) => f.method === 'session/prompt')).toBe(true)
+      expect(s.exits).toEqual([])
+    })
+
+    it('says it has no plan, then ends before any prompt', async () => {
+      const s = await open(
+        { mode: 'plan' },
+        { agent, env: { ACP_STAND_IN_AGY: '1', ...bare }, initialPrompt: 'go' }
+      )
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual([
+        'Antigravity has no mode plan; the session starts in its own',
+        'Antigravity could not start in plan, so nothing was sent: the chat will not run in a mode that asks less'
+      ])
+      expect(frames(s.state).some((f) => f.method === 'session/prompt')).toBe(false)
+    })
+  })
 })
 
 describe("Antigravity's switches, one after another", () => {
@@ -1302,7 +1344,8 @@ describe("Antigravity's switches, one after another", () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   const agy = (options: AcpSpawnOptions, env: Record<string, string> = {}): Promise<Session> =>
     open(options, { agent, env: { ACP_STAND_IN_AGY: '1', ...env } })
@@ -1374,7 +1417,8 @@ describe('what the write-back records, at the moment it writes', () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   /** pty-manager reads `chosenMode` as each `permission_mode` reaches it. */
   async function recording(
@@ -1420,7 +1464,8 @@ describe('a writing style on the first message (PRDCT-5166)', () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   const agy = (options: AcpSpawnOptions, extra: { state?: string } = {}): Promise<Session> =>
     open(options, { ...extra, agent, styleText: STYLE, env: { ACP_STAND_IN_AGY: '1' } })
@@ -1524,7 +1569,8 @@ describe('ACP elicitation (ask_question & form confirmations)', () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
 
   it('advertises clientCapabilities.elicitation.form in initialize', async () => {
@@ -1926,7 +1972,8 @@ describe('ACP images, media blocks, tool output, and HTTP MCP tools', () => {
         provider: 'antigravity',
         label: 'Antigravity',
         claveTools: 'acp-http',
-        sessionOptions: true
+        sessionOptions: true,
+        ladder: ANTIGRAVITY_LADDER
       }
       const first = await open({}, { state, agent, env: { ACP_STAND_IN_AGY: '1' } })
       const sessionNew = frames(state).find((f) => f.method === 'session/new')
@@ -1959,5 +2006,570 @@ describe('ACP images, media blocks, tool output, and HTTP MCP tools', () => {
     } finally {
       resetTerminalPorts()
     }
+  })
+})
+
+describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
+  const agent: AcpAgentSpec = {
+    id: 'vibe-chat',
+    provider: 'vibe',
+    label: 'Vibe',
+    sessionOptions: true,
+    ladder: VIBE_LADDER,
+    openNotice: vibeTrustNotice,
+    signInHint: VIBE_SIGN_IN_HINT
+  }
+  /** Every state a Vibe session of this suite wrote its frames to. */
+  const opened: string[] = []
+  const vibe = (
+    options: AcpSpawnOptions = {},
+    extra: {
+      state?: string
+      env?: Record<string, string>
+      initialPrompt?: string
+      styleText?: string
+      agent?: AcpAgentSpec
+    } = {}
+  ): Promise<Session> => {
+    const state = extra.state ?? tmp()
+    if (!opened.includes(state)) opened.push(state)
+    return open(options, {
+      agent,
+      ...extra,
+      state,
+      env: { ACP_STAND_IN_VIBE: '1', ...extra.env }
+    })
+  }
+  // Vibe answers success to a session/set_mode it does not know and changes
+  // nothing: the mode goes through its `mode` option, never that method.
+  afterEach(() => {
+    for (const state of opened.splice(0))
+      expect(frames(state).filter((f) => f.method === 'session/set_mode')).toEqual([])
+  })
+  const modes = (events: SessionEvent[]): string[] =>
+    events.flatMap((e) => (e.type === 'permission_mode' ? [e.mode] : []))
+  const errors = (events: SessionEvent[]): string[] =>
+    events.flatMap((e) => (e.type === 'error' ? [e.message] : []))
+  const sets = (state: string): string[] =>
+    frames(state)
+      .filter((f) => f.method === 'session/set_config_option' && f.params?.configId === 'mode')
+      .map((f) => `mode=${f.params?.value}`)
+  const methods = (state: string): (string | undefined)[] => frames(state).map((f) => f.method)
+  const sent = (state: string): boolean => frames(state).some((f) => f.method === 'session/prompt')
+  const conversationOf = (s: Session): string =>
+    (s.events.find((e) => e.type === 'session_meta') as { providerSessionId: string })
+      .providerSessionId
+  const turn = async (s: Session, text: string): Promise<void> => {
+    const from = s.events.length
+    s.adapter.write(s.handle, { type: 'user_message', text })
+    await expect.poll(() => done(s.events, from), { timeout: 4000 }).toBe(true)
+  }
+  const said = (events: SessionEvent[], text: string): boolean =>
+    events.some((e) => e.type === 'assistant_text' && e.delta === text)
+
+  describe('the mode it starts on', () => {
+    it('sets a named mode through its mode option before any prompt, and says the ladder by its names', async () => {
+      const s = await vibe({ mode: 'ask', pickedMode: 'ask' })
+      expect(sets(s.state)).toEqual(['mode=ask'])
+      expect(s.events.filter((e) => e.type === 'permission_mode')).toEqual([
+        {
+          type: 'permission_mode',
+          mode: 'ask',
+          modes: [
+            { id: 'ask', label: 'Ask' },
+            { id: 'accept-edits', label: 'Accept Edits' },
+            { id: 'smart-approve', label: 'Smart Approve' },
+            { id: 'auto-approve', label: 'Auto Approve' }
+          ]
+        }
+      ])
+      expect(s.adapter.chosenMode(s.handle.id)).toBe('ask')
+      await turn(s, 'hello')
+      const order = methods(s.state)
+      expect(order.indexOf('session/set_config_option')).toBeLessThan(
+        order.indexOf('session/prompt')
+      )
+      expect(errors(s.events)).toEqual([])
+    })
+
+    it("sets nothing when nothing was named: Vibe's own default runs, and nothing is picked", async () => {
+      const s = await vibe({}, { env: { ACP_STAND_IN_VIBE_DEFAULT: 'auto-approve' } })
+      expect(sets(s.state)).toEqual([])
+      expect(modes(s.events)).toEqual(['auto-approve'])
+      expect(s.adapter.chosenMode(s.handle.id)).toBeUndefined()
+    })
+
+    it('sets nothing when the session already runs on the mode named', async () => {
+      const s = await vibe({ mode: 'accept-edits' })
+      expect(sets(s.state)).toEqual([])
+      expect(modes(s.events)).toEqual(['accept-edits'])
+    })
+
+    it('ends before any prompt when the mode named cannot be set and the session asks less', async () => {
+      const s = await vibe(
+        { mode: 'ask', pickedMode: 'ask' },
+        {
+          env: { ACP_STAND_IN_REFUSE_MODE: 'ask', ACP_STAND_IN_VIBE_DEFAULT: 'auto-approve' },
+          initialPrompt: 'do it'
+        }
+      )
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toContain(
+        'Vibe could not start in ask, so nothing was sent: the chat will not run in a mode that asks less'
+      )
+      expect(sent(s.state)).toBe(false)
+    })
+
+    it('goes on when the mode named cannot be set but the session asks more', async () => {
+      const s = await vibe(
+        { mode: 'auto-approve' },
+        {
+          env: { ACP_STAND_IN_REFUSE_MODE: 'auto-approve', ACP_STAND_IN_VIBE_DEFAULT: 'ask' },
+          initialPrompt: 'go'
+        }
+      )
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(sent(s.state)).toBe(true)
+      expect(s.exits).toEqual([])
+      expect(modes(s.events)).toEqual(['ask'])
+    })
+
+    it('says a mode Vibe does not offer once, and the chat goes on in its own', async () => {
+      const s = await vibe({ mode: 'auto-approve' }, { env: { ACP_STAND_IN_VIBE_NO_AUTO: '1' } })
+      expect(errors(s.events)).toEqual([
+        'Vibe has no mode auto-approve; the session starts in its own'
+      ])
+      await turn(s, 'hello')
+      expect(sent(s.state)).toBe(true)
+      expect(modes(s.events)).toEqual(['accept-edits'])
+    })
+  })
+
+  describe('a Vibe that offers no mode option at all, counted as its loosest', () => {
+    const bare = { ACP_STAND_IN_NO_MODE_OPTION: '1' }
+
+    it('says it has no ask, then ends before any prompt', async () => {
+      const s = await vibe({ mode: 'ask' }, { env: bare, initialPrompt: 'go' })
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual([
+        'Vibe has no mode ask; the session starts in its own',
+        'Vibe could not start in ask, so nothing was sent: the chat will not run in a mode that asks less'
+      ])
+      expect(sent(s.state)).toBe(false)
+    })
+
+    it('says nothing of auto-approve, and sends the message', async () => {
+      const s = await vibe({ mode: 'auto-approve' }, { env: bare, initialPrompt: 'go' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(errors(s.events)).toEqual([])
+      expect(sent(s.state)).toBe(true)
+      expect(s.exits).toEqual([])
+    })
+
+    it('says nothing when nothing was named, and sends the message', async () => {
+      const s = await vibe({}, { env: bare, initialPrompt: 'go' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(errors(s.events)).toEqual([])
+      expect(sent(s.state)).toBe(true)
+    })
+  })
+
+  describe('a conversation loaded back', () => {
+    it('is loaded on the mode Vibe kept, with its history, and needs no set', async () => {
+      const state = tmp()
+      const first = await vibe({ mode: 'ask' }, { state })
+      await turn(first, 'hello')
+      await first.adapter.kill(first.handle)
+      const again = await vibe({ resume: conversationOf(first), mode: 'ask' }, { state })
+      expect(methods(state)).toContain('session/load')
+      expect(sets(state)).toEqual(['mode=ask'])
+      expect(modes(again.events)).toEqual(['ask'])
+      expect(
+        again.adapter
+          .history(again.handle)
+          .flatMap((item) => (item.event.type === 'user_message' ? [item.event.text] : []))
+      ).toEqual(['hello'])
+    })
+
+    it('left on auto-approve: says it when nothing is named, and sets the mode named before any prompt', async () => {
+      const state = tmp()
+      const first = await vibe({ mode: 'auto-approve' }, { state })
+      const id = conversationOf(first)
+      await first.adapter.kill(first.handle)
+      expect(sets(state)).toEqual(['mode=auto-approve'])
+
+      const unnamed = await vibe({ resume: id }, { state })
+      expect(sets(state)).toEqual(['mode=auto-approve'])
+      expect(modes(unnamed.events)).toEqual(['auto-approve'])
+      expect(unnamed.adapter.chosenMode(unnamed.handle.id)).toBeUndefined()
+      await unnamed.adapter.kill(unnamed.handle)
+
+      const named = await vibe({ resume: id, mode: 'ask' }, { state })
+      expect(sets(state)).toEqual(['mode=auto-approve', 'mode=ask'])
+      expect(modes(named.events)).toEqual(['ask'])
+      await turn(named, 'hello')
+      const order = methods(state)
+      expect(order.lastIndexOf('session/set_config_option')).toBeLessThan(
+        order.indexOf('session/prompt')
+      )
+    })
+  })
+
+  describe("the chat's own control", () => {
+    it('switches through the mode option, says it and keeps it as the pick', async () => {
+      const s = await vibe({ mode: 'ask', pickedMode: 'ask' })
+      s.adapter.write(s.handle, { type: 'set_permission_mode', mode: 'accept-edits' })
+      await expect.poll(() => modes(s.events).at(-1)).toBe('accept-edits')
+      expect(sets(s.state)).toEqual(['mode=ask', 'mode=accept-edits'])
+      expect(s.adapter.chosenMode(s.handle.id)).toBe('accept-edits')
+    })
+
+    it('holds the message written behind a stricter switch Vibe refused', async () => {
+      const s = await vibe({ mode: 'auto-approve' }, { env: { ACP_STAND_IN_REFUSE_MODE: 'ask' } })
+      s.adapter.write(s.handle, { type: 'set_permission_mode', mode: 'ask' })
+      s.adapter.write(s.handle, { type: 'user_message', text: 'hello' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(sent(s.state)).toBe(false)
+      expect(errors(s.events)).toContain(
+        'Vibe could not take the stricter mode picked before this message, so it was not sent'
+      )
+    })
+
+    it('sends the message written behind a looser switch Vibe refused', async () => {
+      const s = await vibe({ mode: 'ask' }, { env: { ACP_STAND_IN_REFUSE_MODE: 'auto-approve' } })
+      s.adapter.write(s.handle, { type: 'set_permission_mode', mode: 'auto-approve' })
+      s.adapter.write(s.handle, { type: 'user_message', text: 'hello' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(sent(s.state)).toBe(true)
+      expect(modes(s.events).at(-1)).toBe('ask')
+    })
+
+    it('says a mode the options do not have, and the one the session stays on', async () => {
+      const s = await vibe({ mode: 'ask' }, { env: { ACP_STAND_IN_VIBE_NO_AUTO: '1' } })
+      s.adapter.write(s.handle, { type: 'set_permission_mode', mode: 'auto-approve' })
+      await expect.poll(() => modes(s.events)).toEqual(['ask', 'ask'])
+      expect(errors(s.events)).toEqual(['Vibe has no mode auto-approve; the session stays on ask'])
+    })
+  })
+
+  describe("Vibe's own step", () => {
+    it('is the pick while a stricter one lasts, and gives the pick back when it leaves', async () => {
+      const s = await vibe({ mode: 'accept-edits', pickedMode: 'accept-edits' })
+      await turn(s, 'own mode ask')
+      expect(modes(s.events).at(-1)).toBe('ask')
+      expect(s.adapter.chosenMode(s.handle.id)).toBe('ask')
+      await turn(s, 'own mode accept-edits')
+      expect(modes(s.events).at(-1)).toBe('accept-edits')
+      expect(s.adapter.chosenMode(s.handle.id)).toBe('accept-edits')
+    })
+
+    it('never becomes the pick when it asks less', async () => {
+      const s = await vibe({ mode: 'ask', pickedMode: 'ask' })
+      await turn(s, 'own mode auto-approve')
+      expect(modes(s.events).at(-1)).toBe('auto-approve')
+      expect(s.adapter.chosenMode(s.handle.id)).toBe('ask')
+    })
+  })
+
+  describe('an approval named by its call id alone', () => {
+    const request = async (s: Session): Promise<{ id: string }> => {
+      s.adapter.write(s.handle, { type: 'user_message', text: 'ask permission' })
+      await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+      return s.events.find((e) => e.type === 'permission_request') as { id: string }
+    }
+
+    it('draws its card from the call shown before it, and allow_once goes on with the turn', async () => {
+      const s = await vibe({ mode: 'ask' })
+      const asked = await request(s)
+      expect(s.events.filter((e) => e.type === 'permission_request')).toEqual([
+        {
+          type: 'permission_request',
+          id: expect.any(String),
+          description: 'Write notes.md',
+          options: [
+            { id: 'allow_once', label: 'Allow once' },
+            {
+              id: 'allow_always',
+              label: 'Allow for remainder of this session (edits inside this workspace)'
+            },
+            { id: 'reject_once', label: 'Deny' }
+          ],
+          toolName: 'edit',
+          input: { path: 'notes.md' }
+        }
+      ])
+      s.adapter.write(s.handle, {
+        type: 'permission_response',
+        id: asked.id,
+        optionId: 'allow_once'
+      })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(said(s.events, 'permission: allow_once')).toBe(true)
+    })
+
+    it('answers deny with reject_once', async () => {
+      const s = await vibe({ mode: 'ask' })
+      const asked = await request(s)
+      s.adapter.write(s.handle, { type: 'permission_response', id: asked.id, optionId: 'deny' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(said(s.events, 'permission: reject_once')).toBe(true)
+    })
+
+    it('keeps the kind of a call whose input came in an update naming none', async () => {
+      const s = await vibe({ mode: 'ask' })
+      s.adapter.write(s.handle, { type: 'user_message', text: 'ask late input' })
+      await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+      expect(s.events.find((e) => e.type === 'permission_request')).toMatchObject({
+        description: 'Write notes.md',
+        toolName: 'edit',
+        input: { path: 'notes.md', content: 'hi' }
+      })
+    })
+
+    it('never comes on auto-approve', async () => {
+      const s = await vibe({ mode: 'auto-approve' })
+      await turn(s, 'ask permission')
+      expect(s.events.some((e) => e.type === 'permission_request')).toBe(false)
+      expect(said(s.events, 'permission: auto')).toBe(true)
+    })
+  })
+
+  describe('a folder Vibe does not trust', () => {
+    const trustOf = (state: string): unknown => ({
+      workspace_trust: {
+        status: 'untrusted',
+        details: {
+          cwd: state,
+          repoRoot: null,
+          detectedFiles: ['AGENTS.md'],
+          repoDetectedFiles: [],
+          repoExplicitlyUntrusted: false,
+          settingsPath: join(state, 'trusted_folders.toml'),
+          availableDecisions: ['trust_cwd', 'decline']
+        }
+      }
+    })
+    const untrusted = { ACP_STAND_IN_VIBE_TRUST: 'untrusted' }
+
+    it('is said once, before the first prompt, on a new session and on a load', async () => {
+      const state = tmp()
+      const notice = vibeTrustNotice(trustOf(state))
+      expect(notice).toEqual(expect.stringContaining('AGENTS.md'))
+      const first = await vibe({}, { state, env: untrusted })
+      await turn(first, 'hello')
+      expect(errors(first.events)).toEqual([notice])
+      const at = (s: Session, type: string): number => s.events.findIndex((e) => e.type === type)
+      expect(at(first, 'error')).toBeLessThan(at(first, 'user_message'))
+      await first.adapter.kill(first.handle)
+      const again = await vibe({ resume: conversationOf(first) }, { state, env: untrusted })
+      expect(methods(state)).toContain('session/load')
+      expect(errors(again.events)).toEqual([notice])
+      expect(frames(state).filter((f) => f.method?.includes('trust'))).toEqual([])
+    })
+
+    it('is not said of a trusted folder, nor of an untrusted one that names no file', async () => {
+      const envs: Record<string, string>[] = [{}, { ACP_STAND_IN_VIBE_TRUST: 'bare' }]
+      for (const env of envs) {
+        const s = await vibe({}, { env })
+        await turn(s, 'hello')
+        expect(errors(s.events)).toEqual([])
+        expect(frames(s.state).filter((f) => f.method?.includes('trust'))).toEqual([])
+      }
+    })
+  })
+
+  describe('signed out', () => {
+    it("says Vibe's words and the way to sign in, one full stop between, and ends with code 1", async () => {
+      const s = await vibe({}, { env: { ACP_STAND_IN_REFUSE: 'auth' } })
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual([
+        'Vibe could not start a session: Sign in to Mistral to continue. Run vibe --setup in a terminal to sign in, then open the chat again.'
+      ])
+    })
+
+    it('says the hint of a sign-in refusal even when Vibe lists no sign-in method', async () => {
+      const s = await vibe(
+        {},
+        { env: { ACP_STAND_IN_REFUSE: 'auth', ACP_STAND_IN_NO_AUTH_METHODS: '1' } }
+      )
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual([
+        'Vibe could not start a session: Sign in to Mistral to continue. Run vibe --setup in a terminal to sign in, then open the chat again.'
+      ])
+    })
+
+    it('says a refusal that is no sign-in alone, with no hint', async () => {
+      const s = await vibe({}, { env: { ACP_STAND_IN_REFUSE: 'config' } })
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual(['Vibe could not start a session: Configuration error'])
+    })
+
+    it("says the agent's own method beside any refusal where the agent gives no hint, and the error alone when it lists none", async () => {
+      const config = await open({}, { env: { ACP_STAND_IN_REFUSE: 'config' } })
+      await expect.poll(() => config.exits).toEqual([1])
+      expect(errors(config.events)).toEqual([
+        'OpenCode could not start a session: Configuration error. Run `stand-in login` in the terminal'
+      ])
+      const none = await open(
+        {},
+        { env: { ACP_STAND_IN_REFUSE: 'auth', ACP_STAND_IN_NO_AUTH_METHODS: '1' } }
+      )
+      await expect.poll(() => none.exits).toEqual([1])
+      expect(errors(none.events)).toEqual(['OpenCode could not start a session: Not signed in'])
+    })
+
+    it("says the agent's own sign-in method where the agent gives no hint", async () => {
+      const opencode = await open({}, { env: { ACP_STAND_IN_REFUSE: 'auth' } })
+      await expect.poll(() => opencode.exits).toEqual([1])
+      expect(errors(opencode.events)).toEqual([
+        'OpenCode could not start a session: Not signed in. Run `stand-in login` in the terminal'
+      ])
+      // The error's own full stop dropped before the method's sentence.
+      const unhinted = await vibe(
+        {},
+        {
+          agent: { id: 'opencode-chat', provider: 'opencode', label: 'OpenCode' },
+          env: { ACP_STAND_IN_REFUSE: 'auth' }
+        }
+      )
+      await expect.poll(() => unhinted.exits).toEqual([1])
+      expect(errors(unhinted.events)).toEqual([
+        'OpenCode could not start a session: Sign in to Mistral to continue. Sign into Mistral Vibe through your Mistral AI Studio account.'
+      ])
+    })
+  })
+
+  it("hands Clave's own tools as an HTTP server in session/new and session/load", async () => {
+    const mcpDir = tmp()
+    const write = vi.fn((id: string) => {
+      const file = join(mcpDir, `${id}.json`)
+      writeFileSync(
+        file,
+        JSON.stringify({
+          mcpServers: {
+            clave: {
+              type: 'http',
+              url: 'http://127.0.0.1:41999/mcp',
+              headers: { Authorization: 'Bearer secret-tab-token' }
+            }
+          }
+        }),
+        { mode: 0o600 }
+      )
+      return file
+    })
+    installTerminalPorts({ mcpConfig: { write, remove: vi.fn() }, resourcesDir: mcpDir })
+    try {
+      const state = tmp()
+      const tools: AcpAgentSpec = { ...agent, claveTools: 'acp-http' }
+      const clave = [
+        {
+          type: 'http',
+          name: 'clave',
+          url: 'http://127.0.0.1:41999/mcp',
+          headers: [{ name: 'Authorization', value: 'Bearer secret-tab-token' }]
+        }
+      ]
+      const first = await vibe({}, { state, agent: tools })
+      expect(frames(state).find((f) => f.method === 'session/new')?.params?.mcpServers).toEqual(
+        clave
+      )
+      await first.adapter.kill(first.handle)
+      await vibe({ resume: conversationOf(first) }, { state, agent: tools })
+      expect(frames(state).find((f) => f.method === 'session/load')?.params?.mcpServers).toEqual(
+        clave
+      )
+    } finally {
+      resetTerminalPorts()
+    }
+  })
+
+  describe('a writing style', () => {
+    const STYLE = 'Answer first.\nNo filler.'
+    const prompts = (state: string): string[] =>
+      frames(state)
+        .filter((f) => f.method === 'session/prompt')
+        .map((f) => {
+          const blocks = f.params?.prompt as { type: string; text?: string }[]
+          return blocks.find((block) => block.type === 'text')?.text ?? ''
+        })
+
+    it('goes with the first prompt of a new conversation, never with one loaded back, and is never shown', async () => {
+      const state = tmp()
+      const first = await vibe({}, { state, styleText: STYLE })
+      await turn(first, 'hello')
+      await turn(first, 'again')
+      expect(prompts(state)).toEqual([styleAsFirstMessage(STYLE, 'hello'), 'again'])
+      await first.adapter.kill(first.handle)
+      const again = await vibe({ resume: conversationOf(first) }, { state, styleText: STYLE })
+      expect(
+        again.adapter
+          .history(again.handle)
+          .flatMap((item) => (item.event.type === 'user_message' ? [item.event.text] : []))
+      ).toEqual(['hello', 'again'])
+      await turn(again, 'back')
+      expect(prompts(state)).toEqual([styleAsFirstMessage(STYLE, 'hello'), 'again', 'back'])
+    })
+  })
+
+  it("lists the models, the current one with its thinking levels, and sets a level through 'thinking'", async () => {
+    const s = await vibe({})
+    expect(await s.adapter.models(s.handle)).toEqual([
+      {
+        id: 'stand-in-large',
+        label: 'Stand-in Large',
+        efforts: [
+          { id: 'medium', label: 'Medium' },
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' }
+        ]
+      },
+      { id: 'stand-in-small', label: 'Stand-in Small' }
+    ])
+    s.adapter.write(s.handle, { type: 'set_effort', effort: 'high' })
+    await expect
+      .poll(() => s.events.flatMap((e) => (e.type === 'effort' ? [e.effort] : [])))
+      .toEqual(['medium', 'high'])
+    expect(
+      frames(s.state)
+        .filter((f) => f.method === 'session/set_config_option')
+        .map((f) => [f.params?.configId, f.params?.value])
+    ).toEqual([['thinking', 'high']])
+  })
+})
+
+describe('permissionCall: the call an approval card reads', () => {
+  const shown = { name: 'Write notes.md', json: '{"path":"notes.md"}', kind: 'edit' }
+
+  it("takes the request's own title, kind and input over the call shown", () => {
+    expect(
+      permissionCall(
+        { toolCallId: 'c1', title: 'Run tests', kind: 'execute', rawInput: { command: 'npm t' } },
+        shown
+      )
+    ).toEqual({ title: 'Run tests', kind: 'execute', input: { command: 'npm t' } })
+  })
+
+  it('fills what the request leaves out from the call shown before it', () => {
+    expect(permissionCall({ toolCallId: 'c1' }, shown)).toEqual({
+      title: 'Write notes.md',
+      kind: 'edit',
+      input: { path: 'notes.md' }
+    })
+    expect(permissionCall({ toolCallId: 'c1', title: 'Edit it' }, shown)).toEqual({
+      title: 'Edit it',
+      kind: 'edit',
+      input: { path: 'notes.md' }
+    })
+  })
+
+  it('gives no input for a call shown with none', () => {
+    expect(
+      permissionCall({ toolCallId: 'c1' }, { name: 'Read', json: '{}', kind: 'read' })
+    ).toEqual({ title: 'Read', kind: 'read' })
+  })
+
+  it('reads an empty title and kind when nothing was shown and the request says nothing', () => {
+    expect(permissionCall({ toolCallId: 'c1' }, undefined)).toEqual({ title: '', kind: '' })
   })
 })

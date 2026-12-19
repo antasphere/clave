@@ -154,7 +154,10 @@ export type StyleSupport = 'instructions' | 'first-message' | 'none'
  *    (read in its source, 0.53.0 and later; not run here);
  *  - Antigravity: no flag, setting or protocol parameter at launch (read in
  *    its documentation; not run here). A chat sends the style with its first
- *    message; a terminal tab, typed into by the person, cannot.
+ *    message; a terminal tab, typed into by the person, cannot;
+ *  - Mistral Vibe: the same as Antigravity. `--system-prompt-file` replaces
+ *    its instructions in a headless run only, and `vibe-acp` takes none at
+ *    `session/new` (read in its source, 3.2.7; not run here).
  */
 export const STYLE_SUPPORT: Readonly<
   Record<LauncherFamily, { terminal: StyleSupport; chat: StyleSupport }>
@@ -164,9 +167,7 @@ export const STYLE_SUPPORT: Readonly<
   pi: { terminal: 'instructions', chat: 'instructions' },
   opencode: { terminal: 'instructions', chat: 'instructions' },
   antigravity: { terminal: 'none', chat: 'first-message' },
-  // Mistral Vibe (3.2.7): `--system-prompt-file` replaces its instructions
-  // in a headless run only, so a terminal tab takes none; it has no chat.
-  vibe: { terminal: 'none', chat: 'none' }
+  vibe: { terminal: 'none', chat: 'first-message' }
 }
 
 /** How a first message that carries a style opens: it says how many

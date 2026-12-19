@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ANTIGRAVITY_LADDER,
   antigravityModeArgv,
   antigravityProfileFlags,
   resolveAntigravityMode,
@@ -17,6 +18,22 @@ describe('stricterMode', () => {
     expect(stricterMode('auto', 'yolo')).toBe('default')
     expect(stricterMode(undefined, 'auto')).toBe('auto')
     expect(stricterMode()).toBeUndefined()
+  })
+
+  it('answers Ask for a word it does not know said alone, and Plan over it', () => {
+    expect(stricterMode('bypassPermissions')).toBe('default')
+    expect(stricterMode(null, 'yolo', undefined)).toBe('default')
+    expect(stricterMode('yolo', 'plan')).toBe('plan')
+  })
+})
+
+describe('ANTIGRAVITY_LADDER', () => {
+  it('is the four rungs, the strictest first, with Ask for an unknown word and for no option', () => {
+    expect(ANTIGRAVITY_LADDER).toEqual({
+      rungs: ['plan', 'default', 'accept-edits', 'auto'],
+      ask: 'default',
+      unsaid: 'default'
+    })
   })
 })
 

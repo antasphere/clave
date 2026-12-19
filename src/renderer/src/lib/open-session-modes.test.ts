@@ -95,7 +95,7 @@ describe('clave_open_session chat view', () => {
   // Lane D (PRDCT-4427): the refusal names the families from the table itself.
   it('names every family with a chat view in its refusal', () => {
     expect(() => resolveProfileRef({ mode: 'terminal', chat: true })).toThrow(
-      'chat: true needs mode "claude", "codex", "antigravity", "opencode", "pi"; "terminal" has no chat view'
+      'chat: true needs mode "claude", "codex", "antigravity", "opencode", "pi", "vibe"; "terminal" has no chat view'
     )
   })
   it("opens Antigravity's chat, under its retired gemini name too", () => {
@@ -352,5 +352,26 @@ describe('Pi has a chat view (lane D, PRDCT-4427)', () => {
     }
     expect(chatDefaultFor(p, 'pi', null)).toBe('chat:pi:mine')
     expect(chatDefaultFor({ ...p, globalDefaults: {} }, 'pi', null)).toBe('pi-chat')
+  })
+})
+
+// Mistral Vibe opens in the chat view, over the Agent Client Protocol (`vibe-acp`).
+describe('Mistral Vibe has a chat view', () => {
+  it('opens a Vibe chat with chat: true, on its built-in chat or the chat default', () => {
+    expect(resolveProfileRef({ mode: 'vibe', chat: true })).toBe('vibe-chat')
+    expect(resolveProfileRef({ mode: 'vibe', chat: true }, 'chat:vibe:own')).toBe('chat:vibe:own')
+  })
+  it('refuses chat: true beside a Vibe terminal profile', () => {
+    expect(() => resolveProfileRef({ mode: 'vibe', chat: true, profile: 'builtin-vibe' })).toThrow(
+      'chat: true opens a chat profile ("vibe-chat", or a "chat:vibe:…" one); drop profile "builtin-vibe" or chat'
+    )
+  })
+  it('follows the interaction mode when chat is not said', () => {
+    expect(chatOfInteractionMode({ mode: 'vibe' }, 'chat')).toBe(true)
+    expect(chatOfInteractionMode({ mode: 'vibe' }, 'terminal')).toBe(false)
+  })
+  it("counts the chat form of a saved Vibe profile as Vibe's chat, never another family's", () => {
+    expect(isChatProfileRef('vibe', 'chat:vibe:own')).toBe(true)
+    expect(isChatProfileRef('vibe', 'chat:antigravity:own')).toBe(false)
   })
 })

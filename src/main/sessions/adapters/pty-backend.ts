@@ -1,4 +1,5 @@
 import type { UserMessageInput } from '../../../shared/session-model'
+import { isRecordedMode } from '../../../shared/runtime-choices'
 import { migrateSessionAdapterRecord } from '../../session-records-index'
 import { execFile, execFileSync } from 'child_process'
 import { randomUUID } from 'crypto'
@@ -2397,6 +2398,17 @@ export class PtyBackend {
     return true
   }
 
+  /** The session a Vibe chat tab resumes, from its `session_meta`: the id a
+   *  Vibe terminal resumes too. Mirrors setSessionAntigravitySessionId. */
+  setSessionVibeSessionId(id: string, sessionId: string): void {
+    if (!isValidClaudeSessionId(sessionId)) return
+    const key = this.recordKeyForSession(id)
+    if (!key) return
+    const meta = readSessionRecord(key)
+    if (!meta || meta.vibeSessionId === sessionId) return
+    writeSessionRecord({ ...meta, vibeSessionId: sessionId })
+  }
+
   /** What the chat is running on now, as the provider last acknowledged it
    *  (PRDCT-4191): the model of a `session_meta`, the mode of a
    *  `permission_mode`, the effort of an `effort` event. Mirrors
@@ -2418,10 +2430,7 @@ export class PtyBackend {
     // `provider/model`, and a Resume relaunches on it (PRDCT-4427).
     if (patch.model !== undefined && isValidModelName(patch.model)) next.model = patch.model
     if (patch.permissionMode === null) delete next.permissionMode
-    else if (
-      patch.permissionMode !== undefined &&
-      /^(?:[a-zA-Z]{1,32}|accept-edits)$/.test(patch.permissionMode)
-    )
+    else if (patch.permissionMode !== undefined && isRecordedMode(patch.permissionMode))
       next.permissionMode = patch.permissionMode
     if (patch.effort === null) delete next.effort
     else if (patch.effort !== undefined && /^[a-z][a-z0-9_-]{0,31}$/.test(patch.effort))

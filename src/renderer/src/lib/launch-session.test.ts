@@ -862,7 +862,7 @@ describe("setupSpawnFlags and Antigravity's setting", () => {
 
 // Mistral Vibe takes the generic road Codex takes: the person's rung as the
 // mode, none with a skip-approvals launch, none to a server, none beside a
-// profile that names its own policy; no account, no chat.
+// profile that names its own policy; no account. Its chat runs on `vibe-acp`.
 describe('a Mistral Vibe launch', () => {
   afterEach(() => {
     useLaunchSettingsStore.setState({ harnesses: {} })
@@ -899,10 +899,72 @@ describe('a Mistral Vibe launch', () => {
     expect(setupSpawnFlags(vibe, 'careful')).toEqual({})
   })
 
-  it('opens no chat: it has no chat adapter yet', () => {
-    vi.stubGlobal('window', { electronAPI: { platform: 'darwin' } })
+  // A Vibe chat runs on `vibe-acp`: in a chat mode the launch names the
+  // family's chat profile and carries the rung as the terminal does.
+  const launchVibeChat = async (setup: AgentSetup, workspaceId?: string): Promise<unknown> => {
+    vi.stubGlobal('window', { electronAPI: { platform: 'darwin', spawnSession: f.spawn } })
+    f.spawn.mockResolvedValue({ id: 'new', cwd: '/private/triage', folderName: 'triage' })
+    f.modes = { claudeMode: false, vibeMode: true }
+    await launchSession({
+      cwd: { kind: 'path', path: '/private/triage' },
+      setup,
+      ...(workspaceId ? { workspaceId } : {}),
+      remember: false,
+      throwOnError: true
+    })
+    return f.spawn.mock.calls[0][1]
+  }
+
+  it('opens the built-in Vibe chat in a chat mode', async () => {
     useLaunchSettingsStore.setState({ interactionMode: 'chat' })
-    expect(transportProfileFor(vibe, () => 'vibe-chat')).toBeUndefined()
+    const options = await launchVibeChat(vibe)
+    expect(options).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      launchProfileId: 'vibe-chat'
+    })
+  })
+
+  it("opens the chat form of the workspace's saved Vibe default", async () => {
+    useLaunchSettingsStore.setState({ interactionMode: 'chat' })
+    useLaunchProfileStore.setState({
+      preferences: {
+        ...DEFAULT_LAUNCH_PROFILE_PREFERENCES,
+        customProfiles: [
+          { id: 'own', name: 'Own', family: 'vibe', command: ['vibe'], additionalArgs: [] },
+          {
+            id: 'chat:vibe:own',
+            name: 'Own (chat)',
+            family: 'vibe',
+            command: ['vibe'],
+            additionalArgs: [],
+            sourceProfileId: 'own'
+          }
+        ],
+        workspaceOverrides: { 'vibe-workspace': { vibe: 'own' } }
+      }
+    })
+    const options = await launchVibeChat(vibe, 'vibe-workspace')
+    expect(options).toMatchObject({ launchProfileId: 'chat:vibe:own' })
+  })
+
+  it('sends the person’s rung to the chat as its mode', async () => {
+    useLaunchSettingsStore.setState({
+      interactionMode: 'chat',
+      harnesses: { vibe: { permissionDefault: 'ask' } }
+    })
+    const options = await launchVibeChat(vibe)
+    expect(options).toMatchObject({ launchProfileId: 'vibe-chat', permissionMode: 'ask' })
+  })
+
+  it('keeps skip approvals for the chat, with no rung beside it', async () => {
+    useLaunchSettingsStore.setState({
+      interactionMode: 'chat',
+      harnesses: { vibe: { permissionDefault: 'ask' } }
+    })
+    const options = await launchVibeChat({ ...vibe, dangerousMode: true })
+    expect(options).toMatchObject({ launchProfileId: 'vibe-chat', dangerousMode: true })
+    expect(options).not.toHaveProperty('permissionMode')
   })
 
   it('spawns a Vibe tab on no account', async () => {

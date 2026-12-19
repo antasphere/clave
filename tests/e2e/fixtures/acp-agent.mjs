@@ -40,6 +40,36 @@
 // into plan and out of it. `ACP_STAND_IN_OPTIONS_FIRST=1` sends a mode's
 // `config_option_update` before that mode's answer: agy's is a late snapshot
 // and crosses the answer of a switch queued behind another.
+// `ACP_STAND_IN_VIBE=1` is `vibe-acp` 3.2.7 as measured on 19 December 2026:
+// UUID session ids, the options `mode` (ask, accept-edits, smart-approve,
+// auto-approve), `model` (each with its `_meta.thinking_levels`) and
+// `thinking` in that order, `modes` and `_meta.workspace_trust` beside them in
+// the answers of session/new and session/load, a `usage_update` ahead of the
+// answer of session/new and at a load, a session/load that KEEPS the mode,
+// model and level it was left on, and a `config_option_update` after every
+// option set (never a `current_mode_update`). A new session starts on
+// `ACP_STAND_IN_VIBE_DEFAULT` (default `accept-edits`), as Vibe starts on its
+// config's `default_approval_policy`; `ACP_STAND_IN_VIBE_NO_AUTO=1` withholds
+// `auto-approve`. `ACP_STAND_IN_VIBE_TRUST=untrusted` answers a folder Vibe
+// does not trust (its `details` camelCase, as on the wire), naming its
+// `AGENTS.md`; `=bare` an untrusted folder with
+// `details: null`. `ACP_STAND_IN_REFUSE=auth` refuses session/new as a
+// signed-out Vibe does. session/set_mode answers an empty result and changes
+// nothing. A prompt containing `ask permission` shows the `tool_call` first,
+// then asks by its `toolCallId` alone (on auto-approve it asks nothing and says
+// `permission: auto`); one containing `own mode <mode>` moves the session to
+// that mode on the agent's own. `ACP_STAND_IN_REFUSE_MODE`,
+// `ACP_STAND_IN_SET_DELAY` and `ACP_STAND_IN_OPTIONS_FIRST` work as above. A
+// prompt containing `ask late input` shows an `edit` call with no input, sends
+// its input in a `tool_call_update` that names no kind, then asks by its id
+// alone.
+// `ACP_STAND_IN_NO_MODE_OPTION=1`, under `ACP_STAND_IN_AGY` or
+// `ACP_STAND_IN_VIBE`, is an agent that offers no mode option at all: no
+// `mode` in `configOptions`, no `modes` in the answers, and a set of `mode`
+// refused as an option it does not have.
+// `ACP_STAND_IN_REFUSE=config` refuses every session/new with -31002
+// `Configuration error`, a refusal that is no sign-in's;
+// `ACP_STAND_IN_NO_AUTH_METHODS=1` answers `initialize` with `authMethods: []`.
 import {
   appendFileSync,
   existsSync,
@@ -49,7 +79,7 @@ import {
   statSync,
   writeFileSync
 } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
   callClaveTool,
@@ -220,7 +250,7 @@ function opencodeClaveTools(params) {
   if (claveToolsCalled || !process.env.CLAVE_TOOLS_STAND_IN_LOG) return
   claveToolsCalled = true
   void callClaveTools(server, {
-    harness: AGY ? 'antigravity' : 'opencode',
+    harness: AGY ? 'antigravity' : VIBE ? 'vibe' : 'opencode',
     form: 'acp',
     source: inline ? 'inline' : handed ? 'protocol' : null,
     codemode: inline?.codemode ?? null,
@@ -234,13 +264,20 @@ function opencodeClaveTools(params) {
 
 const metaFile = (id) => path.join(sessionsDir, `${id}.json`)
 const turnsFile = (id) => path.join(sessionsDir, `${id}.jsonl`)
-const known = (id) =>
-  typeof id === 'string' && /^ses_[0-9a-f]+$/.test(id) && existsSync(metaFile(id))
+const AGY = process.env.ACP_STAND_IN_AGY === '1'
+const VIBE = process.env.ACP_STAND_IN_VIBE === '1'
+/** A session id as this agent writes it: OpenCode's `ses_…`, Vibe's UUID. */
+const SESSION_ID = VIBE
+  ? /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  : /^ses_[0-9a-f]+$/
+const known = (id) => typeof id === 'string' && SESSION_ID.test(id) && existsSync(metaFile(id))
 const readMeta = (id) => JSON.parse(readFileSync(metaFile(id), 'utf8'))
 const writeMeta = (id, meta) => writeFileSync(metaFile(id), JSON.stringify(meta))
 const record = (id, turn) => appendFileSync(turnsFile(id), `${JSON.stringify(turn)}\n`)
-const AGY = process.env.ACP_STAND_IN_AGY === '1'
 const MODES = AGY || process.env.ACP_STAND_IN_MODES === '1'
+/** An agent with no mode option at all (ACP_STAND_IN_NO_MODE_OPTION). */
+const NO_MODE_OPTION = process.env.ACP_STAND_IN_NO_MODE_OPTION === '1'
+const NO_AUTH_METHODS = process.env.ACP_STAND_IN_NO_AUTH_METHODS === '1'
 const MODE_VALUES = ['default', 'accept-edits', 'auto', 'plan'].filter(
   (value) =>
     (value !== 'auto' || process.env.ACP_STAND_IN_NO_AUTO !== '1') &&
@@ -272,7 +309,7 @@ const configOptions = (model, mode = 'default', level = LEVELS[model]?.[0]) => [
         }
       ]
     : []),
-  ...(MODES
+  ...(MODES && !NO_MODE_OPTION
     ? [
         {
           id: 'mode',
@@ -285,6 +322,99 @@ const configOptions = (model, mode = 'default', level = LEVELS[model]?.[0]) => [
       ]
     : [])
 ]
+
+// `vibe-acp` 3.2.7 (ACP_STAND_IN_VIBE): its policies the strictest first, as
+// its `mode` option lists them, and models that each carry their thinking
+// levels, the first the one a model starts on.
+const VIBE_MODES = [
+  { value: 'ask', name: 'Ask', description: 'Ask before every tool that changes anything.' },
+  { value: 'accept-edits', name: 'Accept Edits', description: 'Edit files without asking.' },
+  { value: 'smart-approve', name: 'Smart Approve', description: 'Ask only for risky tools.' },
+  { value: 'auto-approve', name: 'Auto Approve', description: 'Never ask.' }
+].filter((mode) => mode.value !== 'auto-approve' || process.env.ACP_STAND_IN_VIBE_NO_AUTO !== '1')
+const VIBE_MODE_VALUES = VIBE_MODES.map((mode) => mode.value)
+const VIBE_DEFAULT = process.env.ACP_STAND_IN_VIBE_DEFAULT || 'accept-edits'
+const VIBE_MODELS = [
+  { value: 'stand-in-large', name: 'Stand-in Large', levels: ['medium', 'low', 'high'] },
+  { value: 'stand-in-small', name: 'Stand-in Small', levels: ['low', 'high'] }
+]
+const vibeModel = (model) => VIBE_MODELS.find((m) => m.value === model)
+const vibeLevelName = (level) => level.charAt(0).toUpperCase() + level.slice(1)
+const vibeConfigOptions = (model, mode, level) => [
+  ...(NO_MODE_OPTION
+    ? []
+    : [
+        {
+          id: 'mode',
+          name: 'Session Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: mode,
+          options: VIBE_MODES
+        }
+      ]),
+  {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    currentValue: model,
+    options: VIBE_MODELS.map((m) => ({
+      value: m.value,
+      name: m.name,
+      _meta: { thinking_levels: m.levels }
+    }))
+  },
+  {
+    id: 'thinking',
+    name: 'Thinking',
+    category: 'thought_level',
+    type: 'select',
+    currentValue: level,
+    options: (vibeModel(model)?.levels ?? []).map((value) => ({
+      value,
+      name: vibeLevelName(value)
+    }))
+  }
+]
+const vibeModes = (mode) => ({
+  currentModeId: mode,
+  availableModes: VIBE_MODES.map(({ value, name, description }) => ({
+    id: value,
+    name,
+    description
+  }))
+})
+/** The folder's trust, as `_meta.workspace_trust` says it. */
+const vibeTrust = (cwd) => {
+  const trust = process.env.ACP_STAND_IN_VIBE_TRUST
+  if (trust === 'bare') return { status: 'untrusted', details: null }
+  if (trust !== 'untrusted') return { status: 'trusted', details: null }
+  return {
+    status: 'untrusted',
+    // camelCase on the wire, the files named relative to the folder.
+    details: {
+      cwd,
+      repoRoot: null,
+      detectedFiles: ['AGENTS.md'],
+      repoDetectedFiles: [],
+      repoExplicitlyUntrusted: false,
+      settingsPath: path.join(stateDir, 'trusted_folders.toml'),
+      availableDecisions: ['trust_cwd', 'decline']
+    }
+  }
+}
+/** What session/new and session/load answer beside the session id. */
+const vibeOpened = (meta) => ({
+  ...(NO_MODE_OPTION ? {} : { modes: vibeModes(meta.mode) }),
+  configOptions: vibeConfigOptions(meta.model, meta.mode, meta.level),
+  _meta: { workspace_trust: vibeTrust(meta.cwd) }
+})
+const vibeUsage = (sessionId) =>
+  update(sessionId, { sessionUpdate: 'usage_update', used: 0, size: 400000 })
+/** A refused set, in Vibe's words: the value as Python writes it. */
+const vibeUnsupported = (configId, value) =>
+  `Unsupported config option ${configId}=${typeof value === 'string' ? `'${value}'` : JSON.stringify(value)}`
 
 /** The running prompt of each session: its cancel, and the permission it waits on. */
 const running = new Map()
@@ -343,6 +473,17 @@ async function prompt(id, params) {
     writeMeta(sessionId, { ...readMeta(sessionId), mode: 'plan' })
     update(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'plan' })
   }
+  // `own mode <mode>`: Vibe moving its session on its own, said the one way
+  // it says a mode, a `config_option_update`.
+  const own = VIBE ? /own mode (\S+)/.exec(text)?.[1] : undefined
+  if (own && VIBE_MODE_VALUES.includes(own)) {
+    const meta = { ...readMeta(sessionId), mode: own }
+    writeMeta(sessionId, meta)
+    update(sessionId, {
+      sessionUpdate: 'config_option_update',
+      configOptions: vibeConfigOptions(meta.model, meta.mode, meta.level)
+    })
+  }
   if (text.includes('slow')) {
     await sleep(20_000, turn)
     if (turn.cancelled) return finish('cancelled')
@@ -381,7 +522,75 @@ async function prompt(id, params) {
       content: { type: 'text', text: chunk }
     })
   }
-  if (text.includes('ask permission')) {
+  if (VIBE && text.includes('ask late input')) {
+    // A call shown with no input whose input comes in an update naming no
+    // kind, then asked about by its id alone.
+    const toolCallId = `call_${randomBytes(4).toString('hex')}`
+    update(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId,
+      title: 'Write notes.md',
+      kind: 'edit',
+      status: 'pending',
+      rawInput: {}
+    })
+    update(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId,
+      status: 'pending',
+      rawInput: { path: 'notes.md', content: 'hi' }
+    })
+    const result = await askClient('session/request_permission', {
+      sessionId,
+      toolCall: { toolCallId },
+      options: [
+        { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }
+      ]
+    })
+    const outcome = result?.outcome
+    say(`permission: ${outcome?.outcome === 'selected' ? String(outcome.optionId) : 'cancelled'}`)
+    if (turn.cancelled) return finish('cancelled')
+  }
+  if (VIBE && text.includes('ask permission')) {
+    // vibe-acp 3.2.7: the call shown first, then a request naming it by its
+    // id alone; on auto-approve nothing is asked.
+    if (readMeta(sessionId).mode === 'auto-approve') say('permission: auto')
+    else {
+      const toolCallId = `call_${randomBytes(4).toString('hex')}`
+      update(sessionId, {
+        sessionUpdate: 'tool_call',
+        toolCallId,
+        title: 'Write notes.md',
+        kind: 'edit',
+        status: 'pending',
+        rawInput: { path: 'notes.md' },
+        _meta: { tool_name: 'write_file', effect_kind: 'edit' }
+      })
+      const result = await askClient('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId },
+        options: [
+          { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          {
+            optionId: 'allow_always',
+            name: 'Allow for remainder of this session (edits inside this workspace)',
+            kind: 'allow_always'
+          },
+          { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }
+        ]
+      })
+      const outcome = result?.outcome
+      const chosen = outcome?.outcome === 'selected' ? String(outcome.optionId) : 'cancelled'
+      update(sessionId, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId,
+        status: chosen.startsWith('allow') ? 'completed' : 'failed'
+      })
+      say(`permission: ${chosen}`)
+    }
+    if (turn.cancelled) return finish('cancelled')
+  } else if (text.includes('ask permission')) {
     const toolCallId = `call_${randomBytes(4).toString('hex')}`
     const result = await askClient('session/request_permission', {
       sessionId,
@@ -792,6 +1001,11 @@ function load(id, params) {
     }
   }
   const meta = readMeta(sessionId)
+  // Vibe keeps what the session was left on: its mode, model and level.
+  if (VIBE) {
+    vibeUsage(sessionId)
+    return answer(id, vibeOpened(meta))
+  }
   if (AGY) writeMeta(sessionId, { ...meta, mode: 'default' })
   const mode = AGY ? 'default' : meta.mode
   answer(id, { configOptions: configOptions(meta.model, mode, meta.level) })
@@ -816,6 +1030,38 @@ function list(id, params) {
   if (process.env.ACP_STAND_IN_LIST_CURSOR === 'always')
     return answer(id, { sessions, nextCursor: 'more' })
   answer(id, { sessions })
+}
+
+/** session/set_config_option under ACP_STAND_IN_VIBE: `mode` to a policy it
+ *  offers, `model`, `thinking` to a level of the current model; answered with
+ *  the options, then the same in a `config_option_update`. Anything else is
+ *  refused in Vibe's words. */
+function setVibeOption(id, sessionId, meta, params) {
+  const { configId, value } = params
+  let next
+  if (configId === 'mode' && !NO_MODE_OPTION && VIBE_MODE_VALUES.includes(value)) {
+    if (process.env.ACP_STAND_IN_REFUSE_MODE === value)
+      return refuseFrame(id, -32602, 'Mode refused')
+    next = (now) => ({ ...now, mode: value })
+  } else if (configId === 'model' && vibeModel(value))
+    // A model starts on its own first level.
+    next = (now) => ({ ...now, model: value, level: vibeModel(value).levels[0] })
+  else if (configId === 'thinking' && vibeModel(meta.model)?.levels.includes(value))
+    next = (now) => ({ ...now, level: value })
+  else return refuseFrame(id, -32602, vibeUnsupported(configId, value))
+  const set = () => {
+    const now = next(readMeta(sessionId))
+    writeMeta(sessionId, now)
+    const options = vibeConfigOptions(now.model, now.mode, now.level)
+    const changed = { sessionUpdate: 'config_option_update', configOptions: options }
+    const first = configId === 'mode' && process.env.ACP_STAND_IN_OPTIONS_FIRST === '1'
+    if (first) update(sessionId, changed)
+    answer(id, { configOptions: options })
+    if (!first) update(sessionId, changed)
+  }
+  const late =
+    configId === 'mode' ? JSON.parse(process.env.ACP_STAND_IN_SET_DELAY ?? '{}')[value] : 0
+  return late ? void setTimeout(set, late) : set()
 }
 
 function handle(frame) {
@@ -844,6 +1090,27 @@ function handle(frame) {
     case 'initialize': {
       const formCap = params?.clientCapabilities?.elicitation?.form
       clientSupportsElicitationForm = formCap !== undefined && formCap !== null && formCap !== false
+      if (VIBE)
+        return answer(id, {
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: { image: true, audio: false, embeddedContext: true },
+            mcpCapabilities: { http: true, sse: false },
+            sessionCapabilities: { list: {}, delete: {}, fork: {}, resume: {}, close: {} },
+            auth: { logout: {} }
+          },
+          authMethods: NO_AUTH_METHODS
+            ? []
+            : [
+                {
+                  id: 'browser-auth',
+                  name: 'Sign in through Mistral AI Studio',
+                  description: 'Sign into Mistral Vibe through your Mistral AI Studio account.'
+                }
+              ],
+          agentInfo: { name: '@mistralai/mistral-vibe', title: 'Mistral Vibe', version: '3.2.7' }
+        })
       const supportsImages = AGY || process.env.ACP_STAND_IN_IMAGES === '1'
       return answer(id, {
         protocolVersion: 1,
@@ -855,19 +1122,43 @@ function handle(frame) {
             ? { mcpCapabilities: { http: true } }
             : {})
         },
-        authMethods: [
-          {
-            id: 'stand-in-login',
-            name: 'Sign in',
-            description: 'Run `stand-in login` in the terminal'
-          }
-        ],
+        authMethods: NO_AUTH_METHODS
+          ? []
+          : [
+              {
+                id: 'stand-in-login',
+                name: 'Sign in',
+                description: 'Run `stand-in login` in the terminal'
+              }
+            ],
         agentInfo: { name: 'Stand-in', version: '0.0.0' }
       })
     }
     case 'session/new': {
-      if (refuse === 'auth') return refuseFrame(id, -32000, 'Not signed in')
+      if (refuse === 'auth')
+        return refuseFrame(id, -32000, VIBE ? 'Sign in to Mistral to continue.' : 'Not signed in')
+      if (refuse === 'config') return refuseFrame(id, -31002, 'Configuration error')
       opencodeClaveTools(params)
+      if (VIBE) {
+        const sessionId = randomUUID()
+        const meta = {
+          cwd: typeof params?.cwd === 'string' ? params.cwd : '',
+          model: VIBE_MODELS[0].value,
+          mode: VIBE_DEFAULT,
+          level: VIBE_MODELS[0].levels[0],
+          updatedAt: new Date().toISOString()
+        }
+        writeMeta(sessionId, meta)
+        writeFileSync(turnsFile(sessionId), '')
+        // Measured: the usage comes ahead of the answer that names the session.
+        vibeUsage(sessionId)
+        answer(id, { sessionId, ...vibeOpened(meta) })
+        update(sessionId, {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: COMMANDS
+        })
+        return
+      }
       const sessionId = `ses_${randomBytes(8).toString('hex')}`
       const model = configModel ?? MODELS[0]?.value
       writeMeta(sessionId, {
@@ -886,11 +1177,21 @@ function handle(frame) {
     case 'session/prompt':
       void prompt(id, params)
       return
+    case 'session/set_mode':
+      // Vibe answers success to a mode it does not know, and changes nothing.
+      if (VIBE) return answer(id, {})
+      return refuseFrame(id, -32601, `Method not found: ${method}`)
     case 'session/set_config_option': {
       const sessionId = params?.sessionId
       if (!known(sessionId)) return refuseFrame(id, -32602, 'Unknown session')
       const meta = readMeta(sessionId)
-      if (MODES && params.configId === 'mode' && MODE_VALUES.includes(params.value)) {
+      if (VIBE) return setVibeOption(id, sessionId, meta, params)
+      if (
+        MODES &&
+        !NO_MODE_OPTION &&
+        params.configId === 'mode' &&
+        MODE_VALUES.includes(params.value)
+      ) {
         if (process.env.ACP_STAND_IN_REFUSE_MODE === params.value)
           return refuseFrame(id, -32602, 'Mode refused')
         if (process.env.ACP_STAND_IN_MODE_RACE === params.value) {

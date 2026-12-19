@@ -621,6 +621,18 @@ describe('Advanced: the saved launch profiles', () => {
     expect(launched().setup).toMatchObject({ kind: 'claude', launchProfileId: 'work' })
     expect(g.pinned).toEqual([['ws', 'claude', 'work']])
   })
+  it('beside a saved Vibe profile, lists it and never the Vibe chats: the mode opens those', () => {
+    g.customProfiles = [
+      { id: 'own', name: 'Own Vibe', family: 'vibe' },
+      { id: 'chat:vibe:own', name: 'Own Vibe (chat)', family: 'vibe' },
+      { id: 'vibe-chat', name: 'Mistral Vibe (chat)', family: 'vibe' }
+    ]
+    const html = render()
+    expect(html).toContain('data-harness-advanced="vibe"')
+    expect(html).toContain('data-launch-profile-entry="own"')
+    expect(html).not.toContain('data-launch-profile-entry="chat:vibe:own"')
+    expect(html).not.toContain('data-launch-profile-entry="vibe-chat"')
+  })
 })
 
 describe('the agent button says what a click does', () => {

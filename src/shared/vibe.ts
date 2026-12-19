@@ -9,6 +9,7 @@
  * as Ask), and a pick never runs looser than the profile it runs on. Only
  * where nothing was said does Vibe's own default apply.
  */
+import type { ModeLadder } from './mode-ladder'
 
 /** The policies, the strictest first: Vibe's own order (`vibe --help`). */
 export const VIBE_MODES = ['ask', 'accept-edits', 'smart-approve', 'auto-approve'] as const
@@ -107,6 +108,99 @@ export function vibeModeArgv(
   if (!named) return [...tokens]
   return [...rest, '--approval-policy', stricterVibeMode(named, policy) ?? named]
 }
+
+/** The ladder as the chat adapter takes it (`shared/mode-ladder.ts`): a word
+ *  it does not know reads as Ask. A session that offers no mode option runs
+ *  on a policy nobody can read, which may be auto-approve: counted as that,
+ *  so a chat that was to ask never runs on it. */
+export const VIBE_LADDER: ModeLadder = {
+  rungs: VIBE_MODES,
+  ask: 'ask',
+  unsaid: VIBE_BYPASS_MODE
+}
+
+/**
+ * The policy a chat starts on, by the terminal's rule (`vibeModeArgv`), as a
+ * value of the `mode` option `vibe-acp` offers:
+ *
+ *  - `dangerous` runs on auto-approve, whatever the profile says;
+ *  - a mode that was named runs, or the profile's own when that one asks more;
+ *  - nothing named: the profile's own policy (a word that is none asks), and
+ *    with no flag of its own, undefined. Vibe then decides: its config's
+ *    default for a new session, the mode it kept for one loaded back.
+ */
+export function vibeChatMode(
+  tokens: readonly string[],
+  input: { dangerous?: boolean; mode?: string | null }
+): VibeMode | undefined {
+  if (input.dangerous === true) return VIBE_BYPASS_MODE
+  const { policy } = vibeProfileFlags(tokens)
+  const named = vibeMode(input.mode)
+  if (named) return stricterVibeMode(named, policy) ?? named
+  return vibeMode(policy)
+}
+
+/** The policy a chat's record keeps as picked: the one it starts on when
+ *  somebody named it (a mode, or the dangerous flag), and none when it came
+ *  from the profile alone or from Vibe itself. A record that pinned a default
+ *  would outlive a change of the profile or of Vibe's own config. */
+export function vibeChatPick(
+  start: VibeMode | undefined,
+  input: { dangerous?: boolean; mode?: string | null }
+): VibeMode | undefined {
+  return input.dangerous === true || vibeMode(input.mode) !== undefined ? start : undefined
+}
+
+/** The program that speaks the Agent Client Protocol, beside the CLI a
+ *  profile names: `vibe-acp`, in the folder of a `vibe` given by its path.
+ *  Any other program (a wrapper of the person's own) says nothing of where
+ *  the protocol binary is: the one on the PATH. */
+export function vibeAcpProgram(program: string | undefined): string {
+  if (!program) return 'vibe-acp'
+  const slash = program.lastIndexOf('/')
+  return slash >= 0 && program.slice(slash + 1) === 'vibe'
+    ? `${program.slice(0, slash + 1)}vibe-acp`
+    : 'vibe-acp'
+}
+
+/**
+ * What a chat says of a folder Vibe does not trust, from the
+ * `_meta.workspace_trust` of the answer that opened the session
+ * (`session/new`, `session/load`; vibe-acp 3.2.7). Vibe then leaves the
+ * folder's own files unread (its instructions, its `.vibe` configuration),
+ * and says which in `details`; a folder with none of them has nothing to
+ * trust and gets no sentence. Clave writes nothing to Vibe's trust store: the
+ * sentence says where the person decides. Vibe's terminal asks once and
+ * never again about a folder that was declined, so the file that keeps the
+ * choice is named too (`details.settingsPath`). Null when there is nothing
+ * to say.
+ */
+export function vibeTrustNotice(meta: unknown): string | null {
+  if (!meta || typeof meta !== 'object') return null
+  const trust = (meta as Record<string, unknown>).workspace_trust
+  if (!trust || typeof trust !== 'object') return null
+  const { status, details } = trust as Record<string, unknown>
+  if (status !== 'untrusted' || !details || typeof details !== 'object') return null
+  const said = details as Record<string, unknown>
+  const names = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+  // The details as vibe-acp writes them on the wire (camelCase).
+  const files = [...new Set([...names(said.detectedFiles), ...names(said.repoDetectedFiles)])]
+  if (!files.length) return null
+  const shown = files.slice(0, 3).map((file) => file.slice(file.lastIndexOf('/') + 1))
+  const more = files.length - shown.length
+  const kept =
+    typeof said.settingsPath === 'string' && said.settingsPath
+      ? ` A folder declined earlier is not asked about again: that choice is kept in ${said.settingsPath}.`
+      : ''
+  return `Vibe does not trust this folder, so it runs without the folder's own files (${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}). To trust it, run vibe in this folder in a terminal and accept its question, then open the chat again.${kept}`
+}
+
+/** What a chat says when Vibe refuses to open a session for lack of a
+ *  sign-in: Clave starts no sign-in over the protocol, so the way is the
+ *  CLI's own (`vibe --setup`, `vibe --help`). */
+export const VIBE_SIGN_IN_HINT =
+  'Run vibe --setup in a terminal to sign in, then open the chat again.'
 
 /** Where the CLI keeps a session it has written, under its home (`VIBE_HOME`,
  *  else `~/.vibe`): a folder named by the session's id. A session that never

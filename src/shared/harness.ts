@@ -60,6 +60,7 @@ export interface Harness {
     | 'antigravity-chat'
     | 'opencode-chat'
     | 'pi-chat'
+    | 'vibe-chat'
     | null
   /** Whether the CLI takes a model on its command line (`--model`, `-m`). */
   takesModel: boolean
@@ -262,7 +263,9 @@ export const HARNESSES: readonly Harness[] = [
     command: 'vibe',
     connectionPools: [],
     vendorOnly: true,
-    chatAdapterId: null,
+    // Vibe's chat runs through `vibe-acp`, the Agent Client Protocol binary
+    // its CLI ships beside it, the road Antigravity's chat takes.
+    chatAdapterId: 'vibe-chat',
     takesModel: true,
     // Vibe's approval policies, by the CLI's own names (`--approval-policy`),
     // the strictest first (`shared/vibe.ts`).

@@ -1,4 +1,7 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const prefs = vi.hoisted(() => ({
   chatView: null as unknown,
@@ -10,7 +13,13 @@ vi.mock('../preferences-manager', () => ({
     set: vi.fn((key: keyof typeof prefs, value: unknown) => (prefs[key] = value))
   }
 }))
-import { initialChatView, migrateChatView, rememberChatView } from './chat-view-default'
+import {
+  initialChatView,
+  interactionModeSetting,
+  migrateChatView,
+  rememberChatView
+} from './chat-view-default'
+import { readAntigravitySettingFrom } from '../antigravity-setting'
 
 beforeEach(() => {
   prefs.chatView = null
@@ -69,4 +78,52 @@ it('keeps a mode already chosen, and drops an old pick of the wrong shape', () =
   migrateChatView()
   expect(prefs.interactionMode).toBe('chat')
   expect(prefs.chatView).toBeNull()
+})
+
+// A server the app started reads the person's mode from the app's own file:
+// its own preferences hold no copy (the real reader, on a temp folder).
+describe("the interaction mode on a server told the app's folder", () => {
+  let dir: string
+  const appSays = (mode: string): void => {
+    writeFileSync(join(dir, 'preferences.json'), JSON.stringify({ interactionMode: mode }))
+    readAntigravitySettingFrom(dir)
+  }
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'chat-view-app-'))
+  })
+  afterEach(() => {
+    readAntigravitySettingFrom(undefined)
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("is the app's enclave over this process's own chat, or its nothing", () => {
+    appSays('enclave')
+    expect(interactionModeSetting()).toBe('enclave')
+    expect(initialChatView(undefined)).toBe('clave.chat-view/terminal')
+    prefs.interactionMode = undefined
+    expect(interactionModeSetting()).toBe('enclave')
+    expect(initialChatView(undefined)).toBe('clave.chat-view/terminal')
+  })
+  it("opens a chat in the lab view when the app's file says folio", () => {
+    appSays('folio')
+    expect(initialChatView(undefined)).toBe('clave.chat-view/lab')
+  })
+  it("is the terminal when the app's file says so, a chat spawn then opening in Chat", () => {
+    appSays('terminal')
+    prefs.interactionMode = 'folio'
+    expect(interactionModeSetting()).toBe('terminal')
+    expect(initialChatView(undefined)).toBe('clave.chat-view/chat')
+  })
+  it("falls to this process's own when the app's file holds a word that is no mode", () => {
+    appSays('grid')
+    prefs.interactionMode = 'folio'
+    expect(interactionModeSetting()).toBe('folio')
+    expect(initialChatView(undefined)).toBe('clave.chat-view/lab')
+  })
+  it("reads this process's own with no folder told, as before", () => {
+    writeFileSync(join(dir, 'preferences.json'), JSON.stringify({ interactionMode: 'enclave' }))
+    readAntigravitySettingFrom(undefined)
+    prefs.interactionMode = 'folio'
+    expect(interactionModeSetting()).toBe('folio')
+  })
 })

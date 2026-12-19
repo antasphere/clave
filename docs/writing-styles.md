@@ -77,7 +77,7 @@ machine's styles.
 | OpenCode     | an instruction file named in `OPENCODE_CONFIG_CONTENT`, the TUI run `--standalone`    | the same variable on `opencode acp`                    | real model, 2.4.1                 |
 | Codex        | `-c developer_instructions=…`                                                         | `developerInstructions` on `thread/start` and `resume` | read in its source, 0.53.0 onward |
 | Antigravity  | nothing: the CLI takes no instructions at launch                                      | sent with the conversation's first message             | read in its documentation         |
-| Mistral Vibe | nothing: `--system-prompt-file` replaces its instructions, and in a headless run only |                                                        | `vibe --help`, 3.2.7              |
+| Mistral Vibe | nothing: `--system-prompt-file` replaces its instructions, and in a headless run only | sent with the conversation's first message             | `vibe --help`, 3.2.7              |
 
 `STYLE_SUPPORT` (`src/shared/writing-styles.ts`) is the table the spawn, the
 record and the Settings page read; a tab's record never names a style its

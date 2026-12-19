@@ -50,7 +50,7 @@ import { ledgerLineForReport } from './connection-watch'
 import { lineageOf } from './sessions/lineage'
 import { limitLiftedBy, limitReportOf } from './sessions/limit-report'
 import { sanitizeLimitReport, type LimitReport } from '../shared/limit-report'
-import { runtimeChoices } from '../shared/runtime-choices'
+import { recordedChatMode, runtimeChoices } from '../shared/runtime-choices'
 import { appliedStyleFile, decideLaunchStyle } from './writing-styles/launch'
 import { withOpencodeInstructions } from './clave-tools-launch'
 
@@ -84,8 +84,14 @@ function restartRuntime(
  *  Read off the preferences as `getLaunchSettings` reads them, without its
  *  Electron half: the session host runs in the standalone server too. */
 function permissionDefaultFor(family: LauncherFamily): string | undefined {
-  const rung = sanitizeHarnessSettings(preferencesManager.get('harnessSettings'))[family]
-    ?.permissionDefault
+  // Vibe's is read where the app wrote it (`personVibeRung`): a server the
+  // app starts keeps preferences of its own, which hold no copy, and a Vibe
+  // tab with nothing said runs on Vibe's own default, which may never ask.
+  const rung =
+    family === 'vibe'
+      ? personVibeRung()
+      : sanitizeHarnessSettings(preferencesManager.get('harnessSettings'))[family]
+          ?.permissionDefault
   return rung && HARNESS_BY_ID[family].permissionRungs.some((entry) => entry.id === rung)
     ? rung
     : undefined
@@ -113,12 +119,22 @@ import {
   readProfileSettings,
   settingsFileThatAsks
 } from './antigravity-cli'
-import { personAntigravityRung } from './antigravity-setting'
+import { personAntigravityRung, personVibeRung } from './antigravity-setting'
 import {
+  ANTIGRAVITY_LADDER,
   antigravityProfileFlags,
   isAntigravityMode,
   resolveAntigravityMode
 } from '../shared/antigravity-mode'
+import {
+  VIBE_LADDER,
+  VIBE_SIGN_IN_HINT,
+  vibeAcpProgram,
+  vibeChatMode,
+  vibeChatPick,
+  vibeTrustNotice,
+  type VibeMode
+} from '../shared/vibe'
 import { EchoAdapter } from './sessions/adapters/echo-adapter'
 import { installE2eHooks } from './sessions/e2e-hooks'
 import { noteSize } from './sessions/terminal-screen'
@@ -170,9 +186,33 @@ const antigravityChatAdapter = new AcpAdapter({
   provider: 'antigravity',
   label: 'Antigravity',
   claveTools: 'acp-http',
-  sessionOptions: true
+  sessionOptions: true,
+  ladder: ANTIGRAVITY_LADDER
 })
 sessionManager.registerAdapter(antigravityChatAdapter)
+// Mistral Vibe in the chat view, over the Agent Client Protocol binary its
+// CLI ships beside it (`vibe-acp`). Its approval policies are the session's
+// `mode` option, set from the launch's when one was named; with none, Vibe
+// decides (its config's default, or the mode a session loaded back kept).
+// Clave's own tools reach it as an HTTP MCP server of the session.
+const vibeChatAdapter = new AcpAdapter({
+  id: 'vibe-chat',
+  provider: 'vibe',
+  label: 'Vibe',
+  claveTools: 'acp-http',
+  sessionOptions: true,
+  ladder: VIBE_LADDER,
+  openNotice: vibeTrustNotice,
+  signInHint: VIBE_SIGN_IN_HINT
+})
+sessionManager.registerAdapter(vibeChatAdapter)
+/** The chats whose record keeps the mode that was picked, never the one a
+ *  default gave (`AcpAdapter.chosenMode`): the agents with a ladder of their
+ *  own over the protocol. */
+const LADDER_CHATS: Readonly<Record<string, AcpAdapter>> = {
+  'antigravity-chat': antigravityChatAdapter,
+  'vibe-chat': vibeChatAdapter
+}
 // Lane D (PRDCT-4427): Pi in the chat view, over Pi's own rpc mode
 // (`pi --mode rpc`).
 // PRDCT-4507: Clave's own tools, through Clave's Pi extension.
@@ -209,12 +249,14 @@ type ChatRecordAdapter =
   | 'antigravity-chat'
   | 'opencode-chat'
   | 'pi-chat'
+  | 'vibe-chat'
 const CHAT_RECORD_ADAPTERS = new Set<string>([
   'claude-chat',
   'codex-chat',
   'antigravity-chat',
   'opencode-chat',
-  'pi-chat'
+  'pi-chat',
+  'vibe-chat'
 ])
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -286,6 +328,9 @@ class PtyManager {
   /** An Antigravity chat's conversation, from the ACP agent's own meta: the
    *  id `session/load` and `agy --conversation` resume. */
   private antigravitySessions = new Map<string, string>()
+  /** A Vibe chat's session, from the ACP agent's own meta: the id
+   *  `session/load` and `vibe --resume` resume. */
+  private vibeSessions = new Map<string, string>()
   /** The provider a Pi or OpenCode chat on a connection names its models
    *  under, so the model it reports reaches the record bare (PRDCT-4427). */
   private chatModelProviders = new Map<string, string>()
@@ -777,6 +822,33 @@ class PtyManager {
         ...(options?.writingStyleText ? { styleText: options.writingStyleText } : {})
       })
     }
+    // `vibe-acp` alone, the protocol binary beside the profile's `vibe`: a
+    // saved profile's `additionalArgs` are the TUI's words. Its policy is the
+    // terminal's rule on the same profile (`vibeChatMode`), and reaches the
+    // session over the protocol (below).
+    let vibeChatStart: VibeMode | undefined
+    let vibeChatPicked: VibeMode | undefined
+    if (isEvents && adapter.id === 'vibe-chat') {
+      const vibeProfile =
+        carried ?? launchProfileManager.resolve('vibe', options?.workspaceId, profileId)
+      const said = {
+        dangerous: options?.dangerousMode === true,
+        mode: options?.permissionMode
+      }
+      vibeChatStart = vibeChatMode(
+        [...vibeProfile.command.slice(1), ...vibeProfile.additionalArgs],
+        said
+      )
+      vibeChatPicked = vibeChatPick(vibeChatStart, said)
+      vibeChatAdapter.configure(session.id, {
+        command: [vibeAcpProgram(vibeProfile.command[0])],
+        env: buildSpawnEnv(getLoginShellEnv(), {}),
+        initialPrompt: options?.initialPrompt,
+        // The writing style, sent with the conversation's first message:
+        // `vibe-acp` takes no instructions at launch (PRDCT-5166).
+        ...(options?.writingStyleText ? { styleText: options.writingStyleText } : {})
+      })
+    }
     // Lane D (PRDCT-4427): Pi's chat runs Pi's own command line, built as the
     // terminal's is (`buildAgentArgv`), in rpc mode. The session id is
     // Clave's: resumed (`--session`) when Pi wrote its file, else started
@@ -844,10 +916,12 @@ class PtyManager {
             // the protocol; a launch that skips them answers allow itself.
             autoApprove:
               adapter.id === 'opencode-chat' && options?.dangerousMode === true ? true : undefined,
-            // Antigravity's rung (PRDCT-4424), the value of its `mode` option.
-            mode: antigravityMode,
+            // Antigravity's rung (PRDCT-4424) or Vibe's policy, the value of
+            // the agent's `mode` option.
+            mode: antigravityMode ?? vibeChatStart,
             defaultMode: antigravityStartMode,
-            pickedMode: adapter.id === 'antigravity-chat' ? options?.permissionMode : undefined,
+            pickedMode:
+              adapter.id === 'antigravity-chat' ? options?.permissionMode : vibeChatPicked,
             permissionMode: options?.dangerousMode
               ? adapter.provider === 'codex'
                 ? 'never'
@@ -900,7 +974,19 @@ class PtyManager {
     if (isEvents) session.startedAt = Date.now()
     this.spawns.set(session.id, { cwd, options })
     if (isEvents && CHAT_RECORD_ADAPTERS.has(adapter.id))
-      this.writeChatRecord(adapter.id as ChatRecordAdapter, session, profileId, options, resume)
+      this.writeChatRecord(
+        adapter.id as ChatRecordAdapter,
+        session,
+        profileId,
+        // A Vibe chat's record names the policy that was picked from its
+        // first write, in Vibe's own word, as every later write-back does:
+        // never the launch's word as given (Claude's `plan`, a mode its
+        // profile asks more than), and none when nothing was picked.
+        adapter.id === 'vibe-chat'
+          ? { ...options, permissionMode: vibeChatPicked as PtySpawnOptions['permissionMode'] }
+          : options,
+        resume
+      )
     // A fresh conversation is named by its first message (the terminal path
     // reads it off the transcript; a chat tab's crosses `sessions:write`). A
     // resumed one keeps the name it was saved under. The title runs the agent
@@ -937,6 +1023,7 @@ class PtyManager {
     const opencode = adapterId === 'opencode-chat'
     const antigravity = adapterId === 'antigravity-chat'
     const pi = adapterId === 'pi-chat'
+    const vibe = adapterId === 'vibe-chat'
     // A restored tab rewrites the record it was restored from: the name lives
     // only there, so it must be carried over or the tab survives one restart
     // with its name and comes back as its folder at the next.
@@ -958,6 +1045,9 @@ class PtyManager {
       codexThreadId: codex ? resume : undefined,
       opencodeSessionId: opencode ? resume : undefined,
       antigravitySessionId: antigravity ? resume : undefined,
+      // A Vibe chat's session, the one a terminal resumes too; a fresh chat
+      // gets it from its first `session_meta` (attachListeners).
+      vibeSessionId: vibe ? resume : undefined,
       // Lane D (PRDCT-4427): a Pi chat's session, Clave's own id from the
       // start, and the provider and thinking it was launched on.
       piSessionId: pi ? session.piSessionId : undefined,
@@ -977,6 +1067,7 @@ class PtyManager {
       codexMode: codex,
       piMode: pi,
       opencodeMode: opencode,
+      vibeMode: vibe,
       claudeAgentsMode: false,
       // Whether bypass is available to the chat: launched skipping the
       // permissions, or resumed in another mode with bypass kept reachable.
@@ -1068,6 +1159,11 @@ class PtyManager {
           this.antigravitySessions.set(id, stream.event.providerSessionId)
           ptyBackend.setSessionAntigravitySessionId(id, stream.event.providerSessionId)
         }
+        // The Vibe session the ACP agent opened.
+        if (sessionManager.get(id)?.adapterId === 'vibe-chat' && stream.event.providerSessionId) {
+          this.vibeSessions.set(id, stream.event.providerSessionId)
+          ptyBackend.setSessionVibeSessionId(id, stream.event.providerSessionId)
+        }
         // Lane D (PRDCT-4427): the OpenCode session the ACP agent opened.
         if (
           sessionManager.get(id)?.adapterId === 'opencode-chat' &&
@@ -1090,17 +1186,16 @@ class PtyManager {
       // (PRDCT-4191): kept on the record, so the tab comes back in them.
       if (stream.kind === 'event' && this.eventSessions.has(id)) {
         if (stream.event.type === 'permission_mode') {
-          // An Antigravity chat's record holds what was picked, never the
-          // mode its default gave: pinned, that Auto would outlive a change
-          // of the setting or of the CLI's own.
-          const mode =
-            sessionManager.get(id)?.adapterId === 'antigravity-chat'
-              ? antigravityChatAdapter.chosenMode(id)
-              : stream.event.mode
-          if (mode) ptyBackend.setSessionRuntime(id, { permissionMode: mode })
-          // Nothing picked: a step of the agent's own it has left is taken back.
-          else if (sessionManager.get(id)?.adapterId === 'antigravity-chat')
-            ptyBackend.setSessionRuntime(id, { permissionMode: null })
+          // An Antigravity or a Vibe chat's record holds what was picked,
+          // never the mode a default gave: pinned, that default (agy's Auto,
+          // a Vibe config's auto-approve) would outlive a change of the
+          // setting or of the CLI's own.
+          const ladderChat = LADDER_CHATS[sessionManager.get(id)?.adapterId ?? '']
+          const mode = recordedChatMode(
+            stream.event.mode,
+            ladderChat ? { picked: ladderChat.chosenMode(id) } : undefined
+          )
+          if (mode !== undefined) ptyBackend.setSessionRuntime(id, { permissionMode: mode })
         } else if (stream.event.type === 'effort')
           ptyBackend.setSessionRuntime(id, { effort: stream.event.effort })
       }
@@ -1200,6 +1295,7 @@ class PtyManager {
       this.codexThreads.delete(id)
       this.opencodeSessions.delete(id)
       this.antigravitySessions.delete(id)
+      this.vibeSessions.delete(id)
       this.chatModelProviders.delete(id)
       this.rejected.delete(id)
       this.openReports.delete(id)
@@ -1322,6 +1418,9 @@ class PtyManager {
     if (opencodeSession) return opencodeSession
     const antigravitySession = this.antigravitySessions.get(id)
     if (antigravitySession) return antigravitySession
+    // A Vibe chat's session, as the ACP agent named it.
+    const vibeSession = this.vibeSessions.get(id)
+    if (vibeSession) return vibeSession
     const spawn = this.spawns.get(id)
     // An Antigravity terminal's conversation: the one it resumed, else the
     // one its record kept (a chat moved to the terminal carries it there).

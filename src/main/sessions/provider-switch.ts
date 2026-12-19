@@ -50,6 +50,8 @@ const BUILT_IN_PROFILES: Record<string, string> = {
   'opencode-chat': 'opencode-chat',
   // Lane D (PRDCT-4427): Pi's chat over its own rpc mode.
   'pi-chat': 'pi-chat',
+  // Mistral Vibe's chat over the Agent Client Protocol (`vibe-acp`).
+  'vibe-chat': 'vibe-chat',
   echo: 'dev-echo-adapter'
 }
 /** The launch profile a restart onto `adapterId` names. */
@@ -121,6 +123,7 @@ export function providerOf(adapterId: string): string {
   // Lane D (PRDCT-4427): `pi-chat` is the next piece's, named here already.
   if (adapterId === 'opencode-chat') return 'opencode'
   if (adapterId === 'pi-chat') return 'pi'
+  if (adapterId === 'vibe-chat') return 'vibe'
   return adapterId
 }
 
@@ -142,24 +145,29 @@ export function providerSwitchOptions(
   const opencode = target.adapterId === 'opencode-chat'
   const pi = target.adapterId === 'pi-chat'
   const antigravity = target.adapterId === 'antigravity-chat'
+  const vibe = target.adapterId === 'vibe-chat'
   // A target with no account of either kind keeps neither's.
-  const unpooled = opencode || pi || antigravity
+  const unpooled = opencode || pi || antigravity || vibe
   return {
     ...previous,
-    claudeMode: !codex && !opencode && !pi && !antigravity,
+    claudeMode: !codex && !opencode && !pi && !antigravity && !vibe,
     codexMode: codex,
     claudeAgentsMode: false,
     antigravityMode: antigravity,
     piMode: pi,
     opencodeMode: opencode,
-    vibeMode: false,
+    vibeMode: vibe,
     launchProfileId: launchProfileFor(target.adapterId),
     launchProfile: undefined,
     model: target.model,
     effort: undefined,
     // An Antigravity tab coming back to its own chat keeps the mode it was
-    // given: dropped, it would come back in Auto.
-    permissionMode: antigravity && previous.antigravityMode ? previous.permissionMode : undefined,
+    // given: dropped, it would come back in Auto. A Vibe tab the same way:
+    // dropped, it would come back on Vibe's own default, which may never ask.
+    permissionMode:
+      (antigravity && previous.antigravityMode) || (vibe && previous.vibeMode)
+        ? previous.permissionMode
+        : undefined,
     allowDangerous: undefined,
     resumeSessionId: target.resume,
     claudeSessionId: undefined,
@@ -327,7 +335,8 @@ export function transportTarget(
   if (!conversationId) return target
   if (family === 'opencode' || family === 'antigravity' || hasConversation(conversationId))
     return { ...target, resume: conversationId }
-  if (family === 'claude' || family === 'pi') return { ...target, sessionId: conversationId }
+  if (family === 'claude' || family === 'pi' || family === 'vibe')
+    return { ...target, sessionId: conversationId }
   return target
 }
 
@@ -384,6 +393,7 @@ export function transportSwitchOptions(
       resumeSessionId: target.resume,
       claudeSessionId: family === 'claude' ? startUnder : undefined,
       piSessionId: family === 'pi' ? startUnder : undefined,
+      vibeSessionId: family === 'vibe' ? startUnder : undefined,
       viewId: undefined,
       initialPrompt: undefined,
       initialInput: undefined,
@@ -403,6 +413,7 @@ export function transportSwitchOptions(
       resumeSessionId: target.resume,
       claudeSessionId: undefined,
       piSessionId: undefined,
+      vibeSessionId: undefined,
       viewId: target.viewId,
       model: target.model ?? previous.model,
       initialPrompt: undefined,
@@ -410,7 +421,10 @@ export function transportSwitchOptions(
       autoExecute: undefined,
       initialInput: undefined,
       effort: family === 'antigravity' ? previous.effort : undefined,
-      permissionMode: family === 'antigravity' ? previous.permissionMode : undefined
+      // An Antigravity or a Vibe terminal's mode goes with it into its chat:
+      // dropped, the chat would start on the agent's own default.
+      permissionMode:
+        family === 'antigravity' || family === 'vibe' ? previous.permissionMode : undefined
     }
   }
   throw new Error(`"${target.adapterId}" is not a transport of the ${family} harness.`)
