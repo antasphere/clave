@@ -98,6 +98,7 @@ it('draws the monthly window with its label and percentage, dated by its reset',
   expect(html).toContain('Resets ')
   // One window, no session block.
   expect(html).not.toContain('data-usage-chart="session"')
+  expect(column(html)).toBe(true)
 })
 
 it('offers Vibe in the provider switch, by the Mistral mark', () => {
@@ -120,18 +121,47 @@ it('says the sign-in error, and its Retry reads Vibe again, forced', () => {
   expect(read.loads).toContainEqual({ force: true })
 })
 
+/** A read that answered a message and no window. */
+const said = (message: string): Record<string, unknown> => ({
+  status: 'ready',
+  error: null,
+  load,
+  data: { fetchedAt: Date.now(), windows: [], message }
+})
+/** Whether a usage column is drawn. */
+const column = (html: string): boolean => html.includes('Monthly ·') || /\d+%/.test(html)
+
 it('says Vibe is on an API key when it reports no window', () => {
+  read.state = said('Vibe is using an API key, billed per use. Plan limits do not apply.')
+  const html = render()
+  expect(html).toContain('Vibe is using an API key, billed per use. Plan limits do not apply.')
+  expect(html).not.toContain('data-usage-errors')
+})
+
+it("says a plan's usage could not be read this time, with its Retry and no column", () => {
   read.state = {
-    status: 'ready',
-    error: null,
+    status: 'error',
+    error: "Vibe could not read the plan's usage this time. Retry in a moment.",
     load,
-    data: {
-      fetchedAt: Date.now(),
-      windows: [],
-      message: 'Vibe is using an API key. Plan limits do not apply.'
-    }
+    data: null
   }
   const html = render()
-  expect(html).toContain('Vibe is using an API key. Plan limits do not apply.')
+  expect(html).toContain('Vibe could not read the plan&#x27;s usage this time. Retry in a moment.')
+  expect(html).toContain('data-usage-errors')
+  expect(column(html)).toBe(false)
+  read.retry!()
+  expect(read.loads).toContainEqual({ force: true })
+})
+
+it('says Vibe counts plan usage for Mistral models only, with no column and no Retry', () => {
+  read.state = said(
+    'Vibe counts plan usage for Mistral models only. Set a Mistral model as its default to see it.'
+  )
+  const html = render()
+  expect(html).toContain(
+    'Vibe counts plan usage for Mistral models only. Set a Mistral model as its default to see it.'
+  )
+  expect(column(html)).toBe(false)
   expect(html).not.toContain('data-usage-errors')
+  expect(read.retry).toBeUndefined()
 })

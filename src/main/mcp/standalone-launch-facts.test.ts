@@ -186,24 +186,27 @@ describe('standaloneLaunchFacts', () => {
       )
     })
 
-    it('waits six seconds for Vibe’s list and three for Antigravity’s, then says unavailable', async () => {
+    it('waits three seconds for Vibe’s list as for Antigravity’s, then says unavailable', async () => {
       vi.useFakeTimers()
       const both = (ms: number): StandaloneLaunchDeps =>
         deps({
           vibeModels: () => settlesIn(ms, VIBE),
           antigravityModels: () => settlesIn(ms, AGY)
         })
-      // At four seconds Vibe's list is in time and Antigravity's is not.
-      const four = standaloneLaunchFacts(both(4_000))
-      const vibeAtFour = four.models('vibe')
-      const agyAtFour = four.models('antigravity')
-      await vi.advanceTimersByTimeAsync(4_000)
-      expect(await agyAtFour).toBe('unavailable')
-      expect(await vibeAtFour).toHaveLength(3)
-      // Past six seconds Vibe's is late too.
-      const vibeAtSeven = standaloneLaunchFacts(both(7_000)).models('vibe')
-      await vi.advanceTimersByTimeAsync(6_000)
-      expect(await vibeAtSeven).toBe('unavailable')
+      // At 2.9 seconds both lists are in time.
+      const early = standaloneLaunchFacts(both(2_900))
+      const vibeEarly = early.models('vibe')
+      const agyEarly = early.models('antigravity')
+      await vi.advanceTimersByTimeAsync(2_900)
+      expect(await vibeEarly).toHaveLength(3)
+      expect(await agyEarly).toHaveLength(2)
+      // At 3.1 seconds both are late.
+      const late = standaloneLaunchFacts(both(3_100))
+      const vibeLate = late.models('vibe')
+      const agyLate = late.models('antigravity')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(await vibeLate).toBe('unavailable')
+      expect(await agyLate).toBe('unavailable')
     })
 
     it('keeps Antigravity’s row on its own list, whatever Vibe lists', async () => {

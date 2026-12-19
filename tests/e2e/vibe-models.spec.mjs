@@ -841,10 +841,13 @@ async function runMode(t, server) {
       check('a Vibe tab was handed Clave’s server', !!handed?.url && !!token)
       const client = mcpHttpClient(handed.url, token)
       await client.init()
-      // One call more when the first is refused: it answered an error once
-      // in ten runs on the separate server, under load, its words not kept.
-      // The lists it reads are read on and kept, so a second call finds
-      // them; a listing that cannot name Vibe's models fails both.
+      // One call more when the first is refused. The tool answers nothing
+      // when its reads pass its ten seconds (`Clave did not respond to
+      // "launchOptions" within 10000ms`, twice in thirteen runs on the
+      // separate server, under load, on a Mac with the real CLIs): its
+      // reads beside the model lists have no budget (PRDCT-6810). The lists
+      // are read on and kept, so a second call finds them. The first answer
+      // is printed; a listing that cannot name Vibe's models fails both.
       const first = await client.call('clave_launch_options', {})
       const rpc = toolErrored(first) ? await client.call('clave_launch_options', {}) : first
       check('clave_launch_options answered', !toolErrored(rpc), {

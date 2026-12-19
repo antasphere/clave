@@ -67,8 +67,13 @@
 // on). `_account/read { sessionId }` answers the account of a Pro chat plan
 // 12.5 % into its month; `ACP_STAND_IN_VIBE_ACCOUNT` changes it: `payg` (past
 // the allowance at 104.2 %, pay-as-you-go on), `api` (an API key, no budget),
-// `none` (the chat plan, no budget), `missing` (status `missing_key`),
-// `unavailable`, or `refuse` (the method refused with -32603). An unknown
+// `late` (the Pro chat plan, ready, no budget: a billing read that failed or
+// came late), `none` (the same answer as `late`, kept for the specs that name
+// it), `missing` (status `missing_key`), `unavailable` (as Vibe answers it
+// when its default model is not Mistral's: the Pro chat plan, `apiKey: null`,
+// no budget), `noplan` (status `unavailable`, no plan), `team` (ready, the
+// Team chat plan, no budget), `codestral` (ready, a `mistral_code` plan, no
+// budget), or `refuse` (the method refused with -32603). An unknown
 // session is refused with -32602 there and by `_session/delete`, which
 // answers `{}` and forgets the session (a later session/load of it is
 // refused). `ACP_STAND_IN_VIBE_STUB=1` writes, at session/new, the folder
@@ -457,12 +462,23 @@ const vibeAccount = () => {
         apiKey: { preview: 'sk-…', scope: 'workspace' },
         budget: null
       }
+    case 'late':
     case 'none':
       return { ...ready, budget: null }
     case 'missing':
       return { status: 'missing_key' }
     case 'unavailable':
-      return { status: 'unavailable' }
+      return { ...ready, status: 'unavailable', budget: null }
+    case 'noplan':
+      return { ...ready, status: 'unavailable', plan: null, budget: null }
+    case 'team':
+      return { ...ready, plan: { kind: 'chat', name: 'TEAM', title: 'Team' }, budget: null }
+    case 'codestral':
+      return {
+        ...ready,
+        plan: { kind: 'mistral_code', name: 'CODESTRAL', title: null },
+        budget: null
+      }
     case 'refuse':
       return null
     default:

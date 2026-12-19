@@ -280,6 +280,16 @@ describe('the Vibe chat adapter is registered', () => {
     expect(spec.signInHint).toBe(VIBE_SIGN_IN_HINT)
     expect(registeredAtImport).toContain(mocks.vibe)
   })
+  it('keeps the model and the level of a session loaded back (keepsOnLoad), and Antigravity does not', () => {
+    const spec = (id: string): Record<string, unknown> =>
+      mocks.acpSpecs.find((entry) => (entry as { id?: string }).id === id) as Record<
+        string,
+        unknown
+      >
+    expect(spec('vibe-chat').keepsOnLoad).toBe(true)
+    // `agy acp` opens a loaded session on its defaults: its model and level are set again.
+    expect(spec('antigravity-chat').keepsOnLoad).toBeUndefined()
+  })
 })
 
 describe('a Vibe chat spawn', () => {

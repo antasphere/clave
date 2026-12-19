@@ -175,6 +175,64 @@ describe('readVibeFacts, against the stand-in', () => {
     expect(s.frames().map((f) => f.method)).toContain('_session/delete')
   })
 
+  it.each([
+    ['ready (default)', {}, { windows: [{ key: 'vibe-monthly', usedPercentage: 12.5 }] }],
+    ['payg', { ACP_STAND_IN_VIBE_ACCOUNT: 'payg' }, { windows: [{ usedPercentage: 100 }] }],
+    [
+      'api',
+      { ACP_STAND_IN_VIBE_ACCOUNT: 'api' },
+      {
+        windows: [],
+        message: 'Vibe is using an API key, billed per use. Plan limits do not apply.'
+      }
+    ],
+    [
+      'unavailable',
+      { ACP_STAND_IN_VIBE_ACCOUNT: 'unavailable' },
+      {
+        windows: [],
+        message:
+          'Vibe counts plan usage for Mistral models only. Set a Mistral model as its default to see it.'
+      }
+    ],
+    [
+      'noplan',
+      { ACP_STAND_IN_VIBE_ACCOUNT: 'noplan' },
+      {
+        windows: [],
+        message: 'Vibe has no plan usage to show: it needs a Vibe plan and a Mistral model.'
+      }
+    ],
+    [
+      'team',
+      { ACP_STAND_IN_VIBE_ACCOUNT: 'team' },
+      { windows: [], message: "Vibe could not read the Team plan's usage. Its admin can see it." }
+    ],
+    [
+      'codestral',
+      { ACP_STAND_IN_VIBE_ACCOUNT: 'codestral' },
+      { windows: [], message: 'A Codestral key has no Vibe plan usage to show.' }
+    ],
+    [
+      'late',
+      { ACP_STAND_IN_VIBE_ACCOUNT: 'late' },
+      { error: "Vibe could not read the plan's usage this time. Retry in a moment." }
+    ],
+    [
+      'none',
+      { ACP_STAND_IN_VIBE_ACCOUNT: 'none' },
+      { error: "Vibe could not read the plan's usage this time. Retry in a moment." }
+    ],
+    [
+      'missing',
+      { ACP_STAND_IN_VIBE_ACCOUNT: 'missing' },
+      { error: 'Sign in to Vibe to see its usage: run vibe --setup in a terminal.' }
+    ]
+  ])('the stand-in’s %s account reads as Vibe’s rule says', async (_name, switches, expected) => {
+    const facts = await read(standIn(switches as Record<string, string>))
+    expect(normalizeVibeLimits(facts.account)).toMatchObject(expected)
+  })
+
   it("removes the folder Vibe leaves for the session it opened, and nobody else's", async () => {
     const s = standIn({ ACP_STAND_IN_VIBE_STUB: '1' })
     const other = join(s.home, 'logs', 'session', 'plugins', 'data', ID)
@@ -400,6 +458,57 @@ describe('listVibeModels and readVibeLimits', () => {
     )
   })
 
+  describe('a read that gave an error is not shared on', () => {
+    const answering = (account: unknown) => async (): Promise<VibeFacts> => ({
+      models: [],
+      account
+    })
+
+    it('forgets the shared read when the answer is an error, so the Retry reads again', async () => {
+      const forget = vi.fn()
+      expect(
+        await readVibeLimits(answering({ status: 'ready', plan: { kind: 'chat' } }), forget)
+      ).toEqual({ error: "Vibe could not read the plan's usage this time. Retry in a moment." })
+      expect(forget).toHaveBeenCalledTimes(1)
+    })
+
+    it('forgets it when Vibe refused the account read', async () => {
+      const forget = vi.fn()
+      expect(await readVibeLimits(answering(undefined), forget)).toEqual({
+        error: 'Could not read Vibe usage. Check your connection, then retry.'
+      })
+      expect(forget).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps it when the answer is a window', async () => {
+      const forget = vi.fn()
+      await readVibeLimits(
+        answering({ status: 'ready', plan: { title: 'Pro' }, budget: { usagePercentage: 40 } }),
+        forget
+      )
+      expect(forget).not.toHaveBeenCalled()
+    })
+
+    it('keeps it when the answer is a message', async () => {
+      const forget = vi.fn()
+      expect(
+        await readVibeLimits(answering({ status: 'ready', plan: { kind: 'api' } }), forget)
+      ).toMatchObject({ windows: [] })
+      expect(forget).not.toHaveBeenCalled()
+    })
+
+    it('forgets by default the read vibeFacts shares', async () => {
+      resetVibeFacts()
+      const first = vi.fn(async () => ({ models: [], account: { status: 'ready', plan: {} } }))
+      await vibeFacts(first)
+      await readVibeLimits(() => vibeFacts(first))
+      const second = vi.fn(async () => ({ models: [], account: {} }))
+      await vibeFacts(second)
+      expect(second).toHaveBeenCalledTimes(1)
+      resetVibeFacts()
+    })
+  })
+
   it('draws the account it read', async () => {
     const limits = await readVibeLimits(async () => ({
       models: [],
@@ -425,18 +534,6 @@ describe('normalizeVibeLimits', () => {
   const window = (value: unknown): Record<string, unknown> =>
     (normalizeVibeLimits(value, NOW) as unknown as { windows: Record<string, unknown>[] })
       .windows[0]
-
-  it('asks for the sign-in when Vibe has no key, or a refused one', () => {
-    expect(normalizeVibeLimits({ status: 'missing_key' }, NOW)).toEqual(SIGN_IN)
-    expect(normalizeVibeLimits({ status: 'unauthorized' }, NOW)).toEqual(SIGN_IN)
-  })
-
-  it('says the connection for any other status that is not ready', () => {
-    for (const status of ['unavailable', 'something_new', undefined])
-      expect(normalizeVibeLimits({ status, budget: { usagePercentage: 10 } }, NOW)).toEqual(
-        UNREACHED
-      )
-  })
 
   it('says the connection for a value that is not an object', () => {
     for (const value of [null, undefined, 'ready', 42, [ready()]])
@@ -494,37 +591,121 @@ describe('normalizeVibeLimits', () => {
     expect(window(ready({ budget: { usagePercentage: 1, resetAt: 'soon' } })).resetsAt).toBeNull()
   })
 
-  it('says an API key has no plan limits, by its plan kind or by a key named', () => {
-    const message = 'Vibe is using an API key. Plan limits do not apply.'
-    expect(
-      normalizeVibeLimits(
-        ready({
-          plan: { kind: 'api', name: 'API', title: null },
-          apiKey: { preview: 'sk-…', scope: 'workspace' },
-          budget: null
-        }),
-        NOW
-      )
-    ).toEqual({ windows: [], fetchedAt: NOW, message })
-    expect(
-      normalizeVibeLimits(ready({ plan: { kind: 'api', name: 'API' }, budget: null }), NOW)
-    ).toMatchObject({ windows: [], message })
-    expect(
-      normalizeVibeLimits(
-        ready({ apiKey: { preview: 'sk-…', scope: 'workspace' }, budget: null }),
-        NOW
-      )
-    ).toMatchObject({ windows: [], message })
-  })
-
-  it('says a plan with no budget reports no allowance', () => {
-    expect(normalizeVibeLimits(ready({ budget: null }), NOW)).toEqual({
+  // With no budget, Vibe's own rule for its `/usage` (`acp/commands/controller.py`
+  // of vibe 3.2.7), in its order.
+  describe("what is said with no window, in the order of Vibe's rule", () => {
+    const message = (text: string): Record<string, unknown> => ({
       windows: [],
       fetchedAt: NOW,
-      message: 'Vibe reports no allowance for this plan.'
+      message: text
     })
-    expect(
-      normalizeVibeLimits(ready({ budget: { usagePercentage: '12', paygEnabled: false } }), NOW)
-    ).toMatchObject({ windows: [], message: 'Vibe reports no allowance for this plan.' })
+    const NO_PLAN = 'Vibe has no plan usage to show: it needs a Vibe plan and a Mistral model.'
+    const API = 'Vibe is using an API key, billed per use. Plan limits do not apply.'
+    const CODESTRAL = 'A Codestral key has no Vibe plan usage to show.'
+    const NOT_MISTRAL =
+      'Vibe counts plan usage for Mistral models only. Set a Mistral model as its default to see it.'
+    const TEAM = "Vibe could not read the Team plan's usage. Its admin can see it."
+    const UNREAD = { error: "Vibe could not read the plan's usage this time. Retry in a moment." }
+    const apiKey = { preview: 'sk-…', scope: 'workspace' }
+
+    it('1. a status that is none of Vibe’s four says the connection, a budget or not', () => {
+      for (const status of ['something_new', 'READY', '', undefined, 3])
+        expect(
+          normalizeVibeLimits(ready({ status, budget: { usagePercentage: 10 } }), NOW)
+        ).toEqual(UNREACHED)
+    })
+
+    it('2. a numeric budget is the window, whatever the status', () => {
+      for (const status of ['ready', 'unavailable', 'missing_key', 'unauthorized'])
+        expect(window(ready({ status, budget: { usagePercentage: 30 } }))).toMatchObject({
+          key: 'vibe-monthly',
+          usedPercentage: 30
+        })
+    })
+
+    it('3. no key, or one refused, asks for the sign-in, before anything of the plan', () => {
+      expect(normalizeVibeLimits({ status: 'missing_key' }, NOW)).toEqual(SIGN_IN)
+      expect(normalizeVibeLimits({ status: 'unauthorized' }, NOW)).toEqual(SIGN_IN)
+      expect(
+        normalizeVibeLimits(
+          ready({ status: 'unauthorized', plan: { kind: 'api', name: 'API' }, budget: null }),
+          NOW
+        )
+      ).toEqual(SIGN_IN)
+    })
+
+    it('4. no plan says there is nothing to show, and why', () => {
+      for (const plan of [null, undefined, 'chat', 3])
+        for (const status of ['ready', 'unavailable'])
+          expect(normalizeVibeLimits(ready({ status, plan, budget: null }), NOW)).toEqual(
+            message(NO_PLAN)
+          )
+      expect(normalizeVibeLimits({ status: 'unavailable' }, NOW)).toEqual(message(NO_PLAN))
+    })
+
+    it('5. an API plan is billed per use, by the plan’s kind alone', () => {
+      for (const status of ['ready', 'unavailable'])
+        expect(
+          normalizeVibeLimits(
+            ready({
+              status,
+              plan: { kind: 'api', name: 'API', title: null },
+              apiKey,
+              budget: null
+            }),
+            NOW
+          )
+        ).toEqual(message(API))
+      // A key named under a chat plan is not an API plan.
+      expect(normalizeVibeLimits(ready({ apiKey, budget: null }), NOW)).toEqual(UNREAD)
+    })
+
+    it('6. a Codestral key has no plan usage', () => {
+      for (const status of ['ready', 'unavailable'])
+        expect(
+          normalizeVibeLimits(
+            ready({
+              status,
+              plan: { kind: 'mistral_code', name: 'CODESTRAL', title: null },
+              budget: null
+            }),
+            NOW
+          )
+        ).toEqual(message(CODESTRAL))
+    })
+
+    it('7. unavailable with a plan: the model Vibe starts on is not Mistral’s', () => {
+      // The real answer: the plan and the key, no budget.
+      expect(normalizeVibeLimits(ready({ status: 'unavailable', budget: null }), NOW)).toEqual(
+        message(NOT_MISTRAL)
+      )
+      expect(
+        normalizeVibeLimits(
+          ready({
+            status: 'unavailable',
+            plan: { kind: 'chat', name: 'TEAM', title: 'Team' },
+            budget: null
+          }),
+          NOW
+        )
+      ).toEqual(message(NOT_MISTRAL))
+    })
+
+    it('8. a Team plan’s usage is its admin’s, by its name or its title, any case', () => {
+      for (const plan of [
+        { kind: 'chat', name: 'TEAM', title: 'Team' },
+        { kind: 'chat', name: 'other', title: ' team ' },
+        { kind: 'chat', name: ' Team', title: null }
+      ])
+        expect(normalizeVibeLimits(ready({ plan, budget: null }), NOW)).toEqual(message(TEAM))
+    })
+
+    it('9. any other ready plan with no budget is an error with a retry, never a fact', () => {
+      expect(normalizeVibeLimits(ready({ budget: null }), NOW)).toEqual(UNREAD)
+      expect(
+        normalizeVibeLimits(ready({ budget: { usagePercentage: '12', paygEnabled: false } }), NOW)
+      ).toEqual(UNREAD)
+      expect(normalizeVibeLimits(ready({ plan: {}, budget: null }), NOW)).toEqual(UNREAD)
+    })
   })
 })
