@@ -199,7 +199,13 @@ describe('which harnesses are listed', () => {
   it('lists every harness but the one a check found absent, in table order', () => {
     const options = launchOptions(input())
     expect(options.notInstalled).toEqual(['Antigravity'])
-    expect(options.harnesses.map((h) => h.id)).toEqual(['claude', 'codex', 'pi', 'opencode'])
+    expect(options.harnesses.map((h) => h.id)).toEqual([
+      'claude',
+      'codex',
+      'pi',
+      'opencode',
+      'vibe'
+    ])
     expect(options.machine).toEqual({ id: 'local', name: 'This Mac' })
     expect(options.interactionMode).toBe('chat')
   })

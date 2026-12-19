@@ -17,6 +17,7 @@ import type {
   PiThinkingLevel
 } from '../../../../shared/agent-launch'
 import { ClaudeLogo, AntigravityLogo, CodexLogo, PiLogo, OpenCodeLogo } from '../icons/cli-logos'
+import { MistralLogo } from '../icons/provider-logos'
 import {
   SettingsCallout,
   SettingsCard,
@@ -35,7 +36,8 @@ const FAMILIES: {
   { id: 'antigravity', label: 'Antigravity', Logo: AntigravityLogo },
   { id: 'codex', label: 'Codex', Logo: CodexLogo },
   { id: 'pi', label: 'Pi', Logo: PiLogo },
-  { id: 'opencode', label: 'OpenCode', Logo: OpenCodeLogo }
+  { id: 'opencode', label: 'OpenCode', Logo: OpenCodeLogo },
+  { id: 'vibe', label: 'Mistral Vibe', Logo: MistralLogo }
 ]
 const THINKING: PiThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 /** The select's value for "the Pi default": a select's value is a string, and

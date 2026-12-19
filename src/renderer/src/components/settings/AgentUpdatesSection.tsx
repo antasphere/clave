@@ -3,6 +3,7 @@ import { useAgentUpdatesStore } from '../../store/agent-updates-store'
 import type { AgentUpdateId, AgentUpdateStatus } from '../../../../shared/agent-updates'
 import { agentStatusLine, installLabel, timeOf } from '../../lib/agent-update-status'
 import { ClaudeLogo, AntigravityLogo, CodexLogo, PiLogo, OpenCodeLogo } from '../icons/cli-logos'
+import { MistralLogo } from '../icons/provider-logos'
 import {
   SettingsCallout,
   SettingsCard,
@@ -16,7 +17,8 @@ const LOGOS: Record<AgentUpdateId, (p: { className?: string }) => React.JSX.Elem
   codex: CodexLogo,
   antigravity: AntigravityLogo,
   pi: PiLogo,
-  opencode: OpenCodeLogo
+  opencode: OpenCodeLogo,
+  vibe: MistralLogo
 }
 
 /** One agent CLI's row: logo, name and version, how it was installed, its

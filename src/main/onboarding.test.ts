@@ -88,6 +88,12 @@ describe('installCommandFor', () => {
     expect(installCommandFor('pi', brew)).toBeNull()
   })
 
+  it("installs Mistral Vibe by the table's own line, which needs no npm", () => {
+    for (const pathValue of [binDir('npm'), binDir()])
+      expect(installCommandFor('vibe', pathValue)).toBe(HARNESS_BY_ID.vibe.install)
+    expect(HARNESS_BY_ID.vibe.command).toBe('vibe')
+  })
+
   it('refuses an install with nothing to run it, in plain words', async () => {
     login.env = { PATH: binDir() }
     const result = await installAgent('pi')

@@ -305,6 +305,9 @@ describe('the transport switch: the same harness, chat to terminal and back (lan
     expect(familyOfOptions({ claudeMode: false, piMode: true })).toBe('pi')
     expect(familyOfOptions({ claudeMode: false, opencodeMode: true })).toBe('opencode')
     expect(familyOfOptions({ claudeMode: false, antigravityMode: true })).toBe('antigravity')
+    expect(familyOfOptions({ claudeMode: false, vibeMode: true })).toBe('vibe')
+    // Left on by an older caller, claudeMode never makes a Vibe spawn Claude's.
+    expect(familyOfOptions({ claudeMode: true, vibeMode: true })).toBe('vibe')
     expect(familyOfOptions({ claudeMode: false })).toBeNull()
   })
   it('is a transport switch only between the terminal and the same family’s own chat', () => {
@@ -754,5 +757,28 @@ describe('a move keeps the writing style of the tab (PRDCT-5166)', () => {
         { adapterId: 'claude-chat', resume: 'conv-1' }
       ).writingStyle
     ).toBe('quiet')
+  })
+})
+
+describe('the provider switch knows Mistral Vibe', () => {
+  it('names it, and a Vibe terminal has no chat of its own to switch to yet', () => {
+    expect(PROVIDER_LABELS.vibe).toBe('Mistral Vibe')
+    expect(isTransportSwitch('pty', 'claude-chat', 'vibe')).toBe(false)
+    expect(() =>
+      switchTransport(
+        { claudeMode: false, vibeMode: true },
+        { adapterId: 'claude-chat' },
+        { profileExists: () => false }
+      )
+    ).toThrow('A transport switch needs a harness with a chat adapter.')
+  })
+
+  it('a move to another chat leaves the Vibe flag behind', () => {
+    const moved = providerSwitchOptions(
+      { claudeMode: false, vibeMode: true, cwd: '/w' } as PtySpawnOptions,
+      { adapterId: 'claude-chat' }
+    )
+    expect(moved).toMatchObject({ claudeMode: true, vibeMode: false })
+    expect(familyOfOptions(moved)).toBe('claude')
   })
 })

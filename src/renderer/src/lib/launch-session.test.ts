@@ -859,3 +859,70 @@ describe("setupSpawnFlags and Antigravity's setting", () => {
     expect(setupSpawnFlags(setup, undefined, null)).toEqual({ permissionDefault: 'plan' })
   })
 })
+
+// Mistral Vibe takes the generic road Codex takes: the person's rung as the
+// mode, none with a skip-approvals launch, none to a server, none beside a
+// profile that names its own policy; no account, no chat.
+describe('a Mistral Vibe launch', () => {
+  afterEach(() => {
+    useLaunchSettingsStore.setState({ harnesses: {} })
+    useLaunchProfileStore.setState({ preferences: DEFAULT_LAUNCH_PROFILE_PREFERENCES })
+  })
+  const vibe = { kind: 'vibe' as const, dangerousMode: false }
+
+  it('sends the person’s rung as the mode, and never as a setting', () => {
+    useLaunchSettingsStore.setState({ harnesses: { vibe: { permissionDefault: 'smart-approve' } } })
+    expect(setupSpawnFlags({ ...vibe, model: 'devstral-2' })).toEqual({
+      model: 'devstral-2',
+      permissionMode: 'smart-approve'
+    })
+    expect(setupSpawnFlags({ ...vibe, dangerousMode: true })).toEqual({})
+    expect(setupSpawnFlags(vibe, undefined, null, true)).toEqual({})
+  })
+
+  it('sends no rung beside a profile that names its own policy', () => {
+    useLaunchSettingsStore.setState({ harnesses: { vibe: { permissionDefault: 'auto-approve' } } })
+    useLaunchProfileStore.setState({
+      preferences: {
+        ...DEFAULT_LAUNCH_PROFILE_PREFERENCES,
+        customProfiles: [
+          {
+            id: 'careful',
+            name: 'Careful',
+            family: 'vibe',
+            command: ['vibe'],
+            additionalArgs: ['--approval-policy', 'ask']
+          }
+        ]
+      }
+    })
+    expect(setupSpawnFlags(vibe, 'careful')).toEqual({})
+  })
+
+  it('opens no chat: it has no chat adapter yet', () => {
+    vi.stubGlobal('window', { electronAPI: { platform: 'darwin' } })
+    useLaunchSettingsStore.setState({ interactionMode: 'chat' })
+    expect(transportProfileFor(vibe, () => 'vibe-chat')).toBeUndefined()
+  })
+
+  it('spawns a Vibe tab on no account', async () => {
+    vi.stubGlobal('window', { electronAPI: { spawnSession: f.spawn } })
+    f.spawn.mockResolvedValue({ id: 'new', cwd: '/private/triage', folderName: 'triage' })
+    f.modes = { claudeMode: false, vibeMode: true }
+    useLaunchSettingsStore.setState({
+      interactionMode: 'terminal',
+      harnesses: { vibe: { permissionDefault: 'ask' } }
+    })
+    await launchSession({
+      cwd: { kind: 'path', path: '/private/triage' },
+      setup: vibe,
+      remember: false,
+      throwOnError: true
+    })
+    expect(f.accountCalls).toEqual([])
+    const options = f.spawn.mock.calls[0][1]
+    expect(options).toMatchObject({ vibeMode: true, claudeMode: false, permissionMode: 'ask' })
+    expect(options).not.toHaveProperty('claudeProfileId')
+    expect(options).not.toHaveProperty('permissionDefault')
+  })
+})

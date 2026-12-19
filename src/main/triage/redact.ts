@@ -49,6 +49,7 @@ export const TRUSTED_LITERALS: ReadonlySet<string> = new Set([
   'antigravity',
   'pi',
   'opencode',
+  'vibe',
   'terminal'
 ])
 

@@ -29,6 +29,7 @@ export function staleAgentRelease(
     antigravityMode?: boolean
     piMode?: boolean
     opencodeMode?: boolean
+    vibeMode?: boolean
   },
   agents: AgentUpdateStatus[],
   dismissedAt: number | undefined

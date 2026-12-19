@@ -29,6 +29,7 @@ export const ClaveSession = Schema.Struct({
   codexMode: Schema.Boolean,
   piMode: Schema.optional(Schema.Boolean),
   opencodeMode: Schema.optional(Schema.Boolean),
+  vibeMode: Schema.optional(Schema.Boolean),
   claudeAgentsMode: Schema.optional(Schema.Boolean),
   dangerousMode: Schema.Boolean,
   /** Auto-submitted to the agent on launch: elevated. */

@@ -37,7 +37,10 @@ describe('keymap defaults', () => {
     expect(config.bindings.newPiAtFolder).toEqual(['Mod+Alt+Shift+P'])
     expect(config.bindings.newOpencode).toEqual([])
     expect(config.bindings.newOpencodeAtFolder).toEqual([])
-    expect(KEYMAP_ACTIONS).toHaveLength(50)
+    // Mistral Vibe has no default key, as OpenCode.
+    expect(config.bindings.newVibe).toEqual([])
+    expect(config.bindings.newVibeAtFolder).toEqual([])
+    expect(KEYMAP_ACTIONS).toHaveLength(52)
   })
 
   it('keeps the master key off the chords a terminal owns', () => {

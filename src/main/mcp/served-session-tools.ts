@@ -464,7 +464,15 @@ async function switchAccount(ctx: Ctx, _key: string, p: Payload): Promise<unknow
 
 // ── Opening a session ──
 
-type OpenMode = 'claude' | 'antigravity' | 'gemini' | 'codex' | 'pi' | 'opencode' | 'terminal'
+type OpenMode =
+  | 'claude'
+  | 'antigravity'
+  | 'gemini'
+  | 'codex'
+  | 'pi'
+  | 'opencode'
+  | 'vibe'
+  | 'terminal'
 
 /** The profile ids of this Mac's launcher, read as their family. */
 const LAUNCHER_FAMILIES: readonly LauncherFamily[] = [
@@ -472,7 +480,8 @@ const LAUNCHER_FAMILIES: readonly LauncherFamily[] = [
   'antigravity',
   'codex',
   'pi',
-  'opencode'
+  'opencode',
+  'vibe'
 ]
 const profileFamilyOf =
   (ctx: Ctx) =>
@@ -554,6 +563,7 @@ async function openSession(ctx: Ctx, key: string, payload: Payload): Promise<unk
     codexMode,
     piMode,
     opencodeMode,
+    vibeMode,
     dangerousMode,
     model,
     family
@@ -632,6 +642,7 @@ async function openSession(ctx: Ctx, key: string, payload: Payload): Promise<unk
         codexMode,
         piMode,
         opencodeMode,
+        vibeMode,
         dangerousMode,
         ...(model !== undefined ? { model } : {}),
         ...(launchProfileId !== undefined ? { launchProfileId } : {}),
@@ -646,6 +657,7 @@ async function openSession(ctx: Ctx, key: string, payload: Payload): Promise<unk
           claudeMode,
           codexMode,
           antigravityMode,
+          vibeMode,
           dangerousMode,
           permissionMode: p.permissionMode,
           effort: p.effort,
@@ -941,11 +953,13 @@ async function launchGroup(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
   const spawned: { id: string; cwd: string }[] = []
   for (const session of pin.sessions) {
     try {
+      const vibeMode = session.vibeMode
       const pinOtherProvider = !!(
         session.antigravityMode ||
         session.codexMode ||
         session.piMode ||
         session.opencodeMode ||
+        vibeMode ||
         session.claudeAgentsMode
       )
       const atRoot = session.rootSession === true && !!pin.workspaceRoot
@@ -966,6 +980,7 @@ async function launchGroup(ctx: Ctx, key: string, p: Payload): Promise<unknown> 
           codexMode: session.codexMode,
           ...(session.piMode !== undefined ? { piMode: session.piMode } : {}),
           ...(session.opencodeMode !== undefined ? { opencodeMode: session.opencodeMode } : {}),
+          ...(vibeMode !== undefined ? { vibeMode } : {}),
           ...(session.claudeAgentsMode !== undefined
             ? { claudeAgentsMode: session.claudeAgentsMode }
             : {}),

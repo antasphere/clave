@@ -4,8 +4,9 @@ import { isValidEffort } from './effort'
 import { isValidModelName } from './model-name'
 import { isDefaultClaudeAlias } from './claude-models'
 import { antigravityModeArgv, antigravityProfileFlags } from './antigravity-mode'
+import { vibeModeArgv, vibeProfileFlags } from './vibe'
 
-export type LauncherFamily = 'claude' | 'antigravity' | 'codex' | 'pi' | 'opencode'
+export type LauncherFamily = 'claude' | 'antigravity' | 'codex' | 'pi' | 'opencode' | 'vibe'
 export type AgentKind = LauncherFamily | 'claude-agents'
 export type PiThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
@@ -72,6 +73,14 @@ export const BUILT_IN_LAUNCH_PROFILES: readonly LaunchProfile[] = [
     command: ['opencode'],
     additionalArgs: [],
     builtIn: true
+  },
+  {
+    id: 'builtin-vibe',
+    name: 'Mistral Vibe',
+    family: 'vibe',
+    command: ['vibe'],
+    additionalArgs: [],
+    builtIn: true
   }
 ]
 
@@ -82,7 +91,14 @@ export const DEFAULT_LAUNCH_PROFILE_PREFERENCES: LaunchProfilePreferences = {
   workspaceOverrides: {}
 }
 
-const FAMILY_VALUES = new Set<LauncherFamily>(['claude', 'antigravity', 'codex', 'pi', 'opencode'])
+const FAMILY_VALUES = new Set<LauncherFamily>([
+  'claude',
+  'antigravity',
+  'codex',
+  'pi',
+  'opencode',
+  'vibe'
+])
 const THINKING_VALUES = new Set<PiThinkingLevel>([
   'off',
   'minimal',
@@ -132,7 +148,11 @@ const MANAGED_ARGS: Record<LauncherFamily, Set<string>> = {
   ]),
   // OpenCode 2's TUI: the session it continues and the prompt it starts on.
   // `--auto` stays a profile's own choice, as Codex's `--yolo` does.
-  opencode: new Set(['--session', '-s', '--prompt'])
+  opencode: new Set(['--session', '-s', '--prompt']),
+  // Mistral Vibe (3.2.7): the session a tab starts or continues is Clave's to
+  // name, and a headless run (`-p`) is no tab. Its approval flags stay a
+  // profile's own choice, read by `vibeProfileFlags`.
+  vibe: new Set(['--session-id', '--resume', '-c', '--continue', '-p', '--prompt', '--prompt-file'])
 }
 
 function cleanText(value: unknown, maxLength: number): string | undefined {
@@ -326,7 +346,8 @@ export function buildAgentArgv(input: {
   effort?: string
   /** The rung of the harness's own ladder the launch starts on (PRDCT-4424):
    *  Claude's `--permission-mode`, Codex's `--sandbox`, Antigravity's
-   *  `--mode`; Pi has none. `dangerousMode` wins over it. */
+   *  `--mode`, Vibe's `--approval-policy`; Pi has none. `dangerousMode` wins
+   *  over it. */
   permissionMode?: string
   pluginDir?: string
   /** Added to the agent's system prompt (`--append-system-prompt`): Claude's
@@ -446,6 +467,27 @@ export function buildAgentArgv(input: {
     if (input.opencodeStandalone && !tokens.includes('--standalone')) argv.push('--standalone')
     if (input.initialPrompt) argv.push('--prompt', input.initialPrompt)
     return argv
+  } else if (input.kind === 'vibe') {
+    // The policy a tab runs on, by one rule (`shared/vibe.ts`): a word named
+    // is never dropped, since with no flag Vibe runs on its own default,
+    // which may be auto-approve.
+    const [program, ...own] = argv
+    argv.splice(
+      0,
+      argv.length,
+      program,
+      ...vibeModeArgv(own, { dangerous: input.dangerousMode === true, mode: input.permissionMode })
+    )
+    // `--resume <id>` continues a session Vibe wrote; a new one starts under
+    // the id Clave named (`--session-id`), so its Resume and a move into the
+    // chat find it. The model and the thinking level are a new session's
+    // only (`vibe --help`): a resumed one keeps its own.
+    if (input.resumeSessionId) argv.push('--resume', input.resumeSessionId)
+    else {
+      if (input.sessionId) argv.push('--session-id', input.sessionId)
+      if (input.model) argv.push('--model', input.model)
+      if (input.effort && isValidEffort(input.effort)) argv.push('--thinking', input.effort)
+    }
   } else {
     const pi = input.profile.pi
     const provider = input.provider ?? pi?.provider
@@ -729,6 +771,11 @@ export function profileSetsPermissions(profile: LaunchProfile): boolean {
       antigravityProfileFlags([...profile.command.slice(1), ...profile.additionalArgs]).mode !==
       undefined
     )
+  if (profile.family === 'vibe')
+    return (
+      vibeProfileFlags([...profile.command.slice(1), ...profile.additionalArgs]).policy !==
+      undefined
+    )
   return false
 }
 
@@ -768,7 +815,12 @@ export const AGENT_CAPABILITIES = {
     claveTools: 'supported',
     exchangeCapture: 'unsupported',
     blockedState: 'unsupported'
-  }
+  },
+  // A Vibe terminal reads its MCP servers from its own config, with no flag
+  // to hand it Clave's for one tab. Its exchanges are not captured: the event
+  // contract Exos owns (`exchange-capture/contract/`) names no `vibe`
+  // endpoint, as it names no Pi or OpenCode one.
+  vibe: { claveTools: 'unsupported', exchangeCapture: 'unsupported', blockedState: 'unsupported' }
 } as const
 
 /** A mode as the harness table keys it: `claude-agents` is Claude's,

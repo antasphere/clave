@@ -575,6 +575,7 @@ export const SpawnOptions = Schema.Struct({
   codexMode: Schema.optional(Schema.Boolean),
   piMode: Schema.optional(Schema.Boolean),
   opencodeMode: Schema.optional(Schema.Boolean),
+  vibeMode: Schema.optional(Schema.Boolean),
   claudeAgentsMode: Schema.optional(Schema.Boolean),
   resumeSessionId: Schema.optional(Schema.String),
   claudeSessionId: Schema.optional(Schema.String),
@@ -597,7 +598,8 @@ export const SpawnOptions = Schema.Struct({
    *  CLI's own name: Claude's `--permission-mode` values (`auto` and `dontAsk`
    *  joined so a Resume brings a chat back in the mode it was running,
    *  PRDCT-4191), Codex's sandbox names (`workspace-write`, …), Antigravity's
-   *  modes (`accept-edits`, …): the harness table (`shared/harness.ts`) owns
+   *  modes (`accept-edits`, …), Vibe's approval policies (`smart-approve`,
+   *  …): the harness table (`shared/harness.ts`) owns
    *  the ladders, and the spawn validates the rung against the harness it
    *  launches (PRDCT-4424; until 11 November 2026 the five Claude names were
    *  the whole list and every other rung was refused on the wire). */
@@ -903,6 +905,8 @@ export const SessionRecord = Schema.Struct({
   piMode: Schema.Boolean,
   /** Optional on the wire: a record from a host before OpenCode has none. */
   opencodeMode: Schema.optional(Schema.Boolean),
+  /** Optional on the wire: a record from a host before Mistral Vibe has none. */
+  vibeMode: Schema.optional(Schema.Boolean),
   claudeAgentsMode: Schema.Boolean,
   dangerousMode: Schema.Boolean,
   model: Schema.optional(Schema.String),
@@ -945,6 +949,10 @@ export const SessionRecord = Schema.Struct({
   /** The Antigravity conversation a chat tab resumes, the id
    *  `agy --conversation` takes in a terminal. */
   antigravitySessionId: Schema.optional(Schema.String),
+  /** The Vibe session a tab runs, named by Clave at its start: the id
+   *  `vibe --session-id` and `vibe --resume` take in a terminal, and the one
+   *  its chat loads. */
+  vibeSessionId: Schema.optional(Schema.String),
   live: Schema.optional(Schema.Boolean),
   running: Schema.optional(Schema.Boolean),
   // Lane C of the harness wave (PRDCT-4496): the stored connection a Pi or OpenCode tab runs on; never its value.

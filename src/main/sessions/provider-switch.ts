@@ -65,6 +65,7 @@ export const PROVIDER_LABELS: Record<string, string> = {
   // Lane D (PRDCT-4427).
   opencode: 'OpenCode',
   pi: 'Pi',
+  vibe: 'Mistral Vibe',
   echo: 'Echo'
 }
 
@@ -151,6 +152,7 @@ export function providerSwitchOptions(
     antigravityMode: antigravity,
     piMode: pi,
     opencodeMode: opencode,
+    vibeMode: false,
     launchProfileId: launchProfileFor(target.adapterId),
     launchProfile: undefined,
     model: target.model,
@@ -265,12 +267,14 @@ export function familyOfOptions(previous: {
   codexMode?: boolean
   piMode?: boolean
   opencodeMode?: boolean
+  vibeMode?: boolean
   antigravityMode?: boolean
   claudeAgentsMode?: boolean
 }): LauncherFamily | null {
   if (previous.codexMode) return 'codex'
   if (previous.piMode) return 'pi'
   if (previous.opencodeMode) return 'opencode'
+  if (previous.vibeMode) return 'vibe'
   if (previous.antigravityMode) return 'antigravity'
   if (previous.claudeAgentsMode) return 'claude'
   if (previous.claudeMode === false) return null

@@ -77,7 +77,8 @@ const RESERVED_PROFILE_IDS = new Set([
   'builtin-antigravity',
   'builtin-codex',
   'builtin-pi',
-  'builtin-opencode'
+  'builtin-opencode',
+  'builtin-vibe'
 ])
 /** Emissions kept while no consumer is bound yet; a session that floods is not a reason to grow. */
 const BUFFER_LIMIT = 1000

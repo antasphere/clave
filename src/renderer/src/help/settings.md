@@ -18,7 +18,7 @@ Choose between three themes:
 
 ## Agents
 
-Create named launch profiles for Claude, Antigravity, Codex, and Pi. Commands and additional arguments are token arrays, so wrappers work without shell parsing. Set a global default and an optional default for each workspace. Pi profiles can also select a provider, model, and thinking level.
+Create named launch profiles for Claude, Antigravity, Codex, Pi, and Mistral Vibe. Commands and additional arguments are token arrays, so wrappers work without shell parsing. Set a global default and an optional default for each workspace. Pi profiles can also select a provider, model, and thinking level.
 
 For `tokenops run -- env -u ANTHROPIC_API_KEY claude`, enter each word as one Command token, in that order. Clave appends its session, model, integration, and prompt arguments after the profile tokens.
 

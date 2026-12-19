@@ -232,6 +232,7 @@ export async function openFleetSession(
       claudeMode: modes.claudeMode,
       codexMode: modes.codexMode,
       antigravityMode: modes.antigravityMode,
+      vibeMode: modes.vibeMode,
       dangerousMode: modes.dangerousMode,
       permissionMode: payload.permissionMode,
       effort: payload.effort,

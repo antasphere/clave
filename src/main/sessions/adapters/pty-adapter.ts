@@ -38,9 +38,16 @@ export class PtyAdapter implements SessionAdapter {
       throw new Error('PTY session ids must be UUIDs')
     }
     if (
-      !['terminal', 'claude', 'claude-agents', 'codex', 'antigravity', 'pi', 'opencode'].includes(
-        spec.provider
-      )
+      ![
+        'terminal',
+        'claude',
+        'claude-agents',
+        'codex',
+        'antigravity',
+        'pi',
+        'opencode',
+        'vibe'
+      ].includes(spec.provider)
     ) {
       throw new Error(`Unsupported PTY provider: ${spec.provider}`)
     }
@@ -52,6 +59,7 @@ export class PtyAdapter implements SessionAdapter {
       antigravityMode: spec.provider === 'antigravity',
       piMode: spec.provider === 'pi',
       opencodeMode: spec.provider === 'opencode',
+      vibeMode: spec.provider === 'vibe',
       adoptSessionId: spec.id,
       windowKey: spec.windowKey
     })

@@ -14,6 +14,7 @@ import {
   profileEffort,
   profileModel,
   profileNamesModel,
+  profileSetsPermissions,
   resolveLaunchProfile,
   sanitizeCarriedLaunchProfile,
   sanitizeLaunchProfilePreferences,
@@ -1028,5 +1029,165 @@ describe("a Claude profile's effort variable, read as the CLI reads it (PRDCT-55
         additionalArgs: ['-c', 'model="gpt-5.1@tier"']
       })
     ).toBe(true)
+  })
+})
+
+describe('Mistral Vibe argv (`vibe` 3.2.7)', () => {
+  const ID = '0b7a3c1e-4d2f-4a8b-9c6d-1e2f3a4b5c6d'
+  const vibe = BUILT_IN_LAUNCH_PROFILES.find((p) => p.family === 'vibe')!
+  const withArgs = (additionalArgs: string[]): LaunchProfile => ({
+    id: 'own-vibe',
+    name: 'Own Vibe',
+    family: 'vibe',
+    command: ['vibe'],
+    additionalArgs
+  })
+
+  it('a fresh tab starts under the id Clave named, on Vibe’s own default policy', () => {
+    expect(buildAgentArgv({ kind: 'vibe', profile: vibe, sessionId: ID })).toEqual([
+      'vibe',
+      '--session-id',
+      ID
+    ])
+  })
+
+  it('a resumed tab is --resume, with no model, level or new id', () => {
+    expect(
+      buildAgentArgv({
+        kind: 'vibe',
+        profile: vibe,
+        sessionId: 'not-used',
+        resumeSessionId: ID,
+        model: 'devstral-2',
+        effort: 'high'
+      })
+    ).toEqual(['vibe', '--resume', ID])
+  })
+
+  it('dangerous runs on auto-approve', () => {
+    expect(
+      buildAgentArgv({ kind: 'vibe', profile: vibe, sessionId: ID, dangerousMode: true })
+    ).toEqual(['vibe', '--approval-policy', 'auto-approve', '--session-id', ID])
+  })
+
+  it('each named policy is --approval-policy in its own word', () => {
+    for (const mode of ['ask', 'accept-edits', 'smart-approve', 'auto-approve']) {
+      expect(buildAgentArgv({ kind: 'vibe', profile: vibe, permissionMode: mode })).toEqual([
+        'vibe',
+        '--approval-policy',
+        mode
+      ])
+    }
+    expect(buildAgentArgv({ kind: 'vibe', profile: vibe, permissionMode: 'acceptEdits' })).toEqual([
+      'vibe',
+      '--approval-policy',
+      'accept-edits'
+    ])
+  })
+
+  it('a word that is no policy asks', () => {
+    for (const word of ['default', 'plan', 'read-only', 'bypassPermissions']) {
+      expect(buildAgentArgv({ kind: 'vibe', profile: vibe, permissionMode: word })).toEqual([
+        'vibe',
+        '--approval-policy',
+        'ask'
+      ])
+    }
+  })
+
+  it('a profile with --yolo and a named ask asks, and --yolo is gone', () => {
+    const argv = buildAgentArgv({
+      kind: 'vibe',
+      profile: withArgs(['--yolo', '--trust']),
+      permissionMode: 'ask'
+    })
+    expect(argv).toEqual(['vibe', '--trust', '--approval-policy', 'ask'])
+    expect(argv).not.toContain('--yolo')
+  })
+
+  it('a profile’s own policy holds when nothing is named', () => {
+    expect(buildAgentArgv({ kind: 'vibe', profile: withArgs(['--smart-approve']) })).toEqual([
+      'vibe',
+      '--smart-approve'
+    ])
+  })
+
+  it('the model and the thinking level reach a new session', () => {
+    expect(
+      buildAgentArgv({
+        kind: 'vibe',
+        profile: vibe,
+        sessionId: ID,
+        model: 'devstral-2',
+        effort: 'high'
+      })
+    ).toEqual(['vibe', '--session-id', ID, '--model', 'devstral-2', '--thinking', 'high'])
+  })
+
+  it('the initial prompt comes after --', () => {
+    expect(
+      buildAgentArgv({ kind: 'vibe', profile: vibe, sessionId: ID, initialPrompt: '--help me' })
+    ).toEqual(['vibe', '--session-id', ID, '--', '--help me'])
+  })
+
+  it('a profile carrying a Clave-managed flag is refused', () => {
+    for (const managed of [
+      ['--session-id', ID],
+      ['--resume', ID],
+      ['-c'],
+      ['--continue'],
+      ['-p', 'x'],
+      ['--prompt', 'x'],
+      ['--prompt-file', 'f']
+    ]) {
+      expect(() => buildAgentArgv({ kind: 'vibe', profile: withArgs(managed) })).toThrow(
+        'Launch profile contains a Clave-managed flag'
+      )
+    }
+  })
+
+  it('profileSetsPermissions reads the four spellings of a policy', () => {
+    expect(profileSetsPermissions(withArgs(['--approval-policy', 'ask']))).toBe(true)
+    expect(profileSetsPermissions(withArgs(['--approval-policy=smart-approve']))).toBe(true)
+    expect(profileSetsPermissions(withArgs(['--auto-approve']))).toBe(true)
+    expect(profileSetsPermissions(withArgs(['--yolo']))).toBe(true)
+    expect(profileSetsPermissions(withArgs(['--smart-approve']))).toBe(true)
+    expect(profileSetsPermissions(withArgs(['--agent', 'accept-edits']))).toBe(true)
+    expect(profileSetsPermissions(withArgs(['--agent', 'reviewer']))).toBe(false)
+    expect(profileSetsPermissions(vibe)).toBe(false)
+  })
+
+  it('the built-in profile is sanitised as a carried one, and a managed flag drops it', () => {
+    expect(vibe).toMatchObject({ id: 'builtin-vibe', name: 'Mistral Vibe', command: ['vibe'] })
+    expect(sanitizeCarriedLaunchProfile(vibe)).toEqual({
+      id: 'builtin-vibe',
+      name: 'Mistral Vibe',
+      family: 'vibe',
+      command: ['vibe'],
+      additionalArgs: []
+    })
+    expect(sanitizeCarriedLaunchProfile(withArgs(['--resume', ID]))).toBeNull()
+    const parsed = sanitizeLaunchProfilePreferences({
+      version: 1,
+      customProfiles: [withArgs(['--trust']), { ...withArgs(['-c']), id: 'bad' }],
+      globalDefaults: { vibe: 'own-vibe' },
+      workspaceOverrides: {}
+    })
+    expect(parsed.customProfiles.map((profile) => profile.id)).toEqual(['own-vibe'])
+    expect(parsed.globalDefaults.vibe).toBe('own-vibe')
+  })
+
+  it('takes no Clave tools in a terminal, and its exchanges are not captured', () => {
+    // The event contract Exos owns names no `vibe` endpoint, as for Pi and
+    // OpenCode: a captured line with that mode would be refused there.
+    expect(AGENT_CAPABILITIES.vibe).toEqual({
+      claveTools: 'unsupported',
+      exchangeCapture: 'unsupported',
+      blockedState: 'unsupported'
+    })
+    expect(capturesExchange('vibe')).toBe(false)
+    expect(exchangeCaptureRefusal('vibe')).toBe(
+      'Mistral Vibe exchange capture is not supported yet'
+    )
   })
 })

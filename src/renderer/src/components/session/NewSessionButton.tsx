@@ -4,6 +4,7 @@ import { getActiveWorkspaceId, workspaceServer } from '../../store/workspace-sto
 import { getLastAgentSetup } from '../../store/launch-prefs'
 import { launchSession } from '../../lib/launch-session'
 import { antigravitySettingField } from '../../lib/antigravity-setting-field'
+import { launchesWithoutClaudeMode } from '../../lib/harness-flags'
 
 export function NewSessionButton(): React.JSX.Element {
   const addSession = useSessionStore((s) => s.addSession)
@@ -26,18 +27,14 @@ export function NewSessionButton(): React.JSX.Element {
       if (!folderPath) return
 
       const state = useSessionStore.getState()
-      const otherProvider =
-        state.antigravityMode ||
-        state.codexMode ||
-        state.piMode ||
-        state.opencodeMode ||
-        state.claudeAgentsMode
+      const otherProvider = launchesWithoutClaudeMode(state)
       const sessionInfo = await window.electronAPI.spawnSession(folderPath, {
         claudeMode: otherProvider ? false : state.claudeMode,
         antigravityMode: state.antigravityMode,
         codexMode: state.codexMode,
         piMode: state.piMode,
         opencodeMode: state.opencodeMode,
+        vibeMode: state.vibeMode,
         claudeAgentsMode: state.claudeAgentsMode,
         dangerousMode: state.dangerousMode,
         ...antigravitySettingField(state.antigravityMode)
@@ -55,6 +52,7 @@ export function NewSessionButton(): React.JSX.Element {
         codexMode: state.codexMode,
         piMode: state.piMode,
         opencodeMode: state.opencodeMode,
+        vibeMode: state.vibeMode,
         claudeAgentsMode: state.claudeAgentsMode,
         dangerousMode: state.dangerousMode,
         model: sessionInfo.model,

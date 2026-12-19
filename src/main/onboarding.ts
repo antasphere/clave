@@ -50,7 +50,8 @@ const COMMANDS: Record<InstallableAgentId, string> = {
   codex: HARNESS_BY_ID.codex.command,
   antigravity: HARNESS_BY_ID.antigravity.command,
   pi: HARNESS_BY_ID.pi.command,
-  opencode: HARNESS_BY_ID.opencode.command
+  opencode: HARNESS_BY_ID.opencode.command,
+  vibe: HARNESS_BY_ID.vibe.command
 }
 
 function executable(file: string): boolean {

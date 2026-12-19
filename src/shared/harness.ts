@@ -32,13 +32,15 @@ export interface PermissionRung {
 
 export interface Harness {
   id: HarnessId
-  /** The name a person reads: Claude Code, Codex, Antigravity, Pi, OpenCode. */
+  /** The name a person reads: Claude Code, Codex, Antigravity, Pi, OpenCode,
+   *  Mistral Vibe. */
   name: string
   /** The name its agent is spoken of by on a card ("Claude asks", "Allow
    *  Codex to …?"): Claude Code's agent is "Claude", the others speak under
    *  their own name (PRDCT-4507). */
   agentName: string
-  /** The binary on the PATH (`claude`, `codex`, `agy`, `pi`, `opencode`). */
+  /** The binary on the PATH (`claude`, `codex`, `agy`, `pi`, `opencode`,
+   *  `vibe`). */
   command: string
   /** The pools this harness's connections come from (`connection.ts`, ADR
    *  0002), in the order the launcher lists them; empty for a harness Clave
@@ -248,6 +250,51 @@ export const HARNESSES: readonly Harness[] = [
     docsUrl: 'https://opencode.ai/docs',
     // ── Lane B (harness wave): provider connections ──
     wireFormats: ['anthropic-messages', 'openai-chat', 'openai-responses']
+  },
+  {
+    // Mistral Vibe (`vibe` 3.2.7, 19 December 2026). Its account lives in the
+    // CLI (a Mistral sign-in or a key in its own config), so Clave holds no
+    // connection for it. The models it offers are Mistral's own list, the
+    // ones Mistral hosts for others included.
+    id: 'vibe',
+    name: 'Mistral Vibe',
+    agentName: 'Vibe',
+    command: 'vibe',
+    connectionPools: [],
+    vendorOnly: true,
+    chatAdapterId: null,
+    takesModel: true,
+    // Vibe's approval policies, by the CLI's own names (`--approval-policy`),
+    // the strictest first (`shared/vibe.ts`).
+    permissionRungs: [
+      {
+        id: 'ask',
+        label: 'Ask',
+        hint: 'Asks before every edit and every command its own allowlist does not name.'
+      },
+      {
+        id: 'accept-edits',
+        label: 'Accept edits',
+        hint: 'Edits files on its own, asks before commands.'
+      },
+      {
+        id: 'smart-approve',
+        label: 'Smart approve',
+        hint: 'Judges each step, runs the safe ones on its own and asks before the risky ones.'
+      },
+      {
+        id: 'auto-approve',
+        label: 'Auto approve',
+        hint: 'Never asks. Only for a folder you can afford to lose.'
+      }
+    ],
+    // The CLI decides: the `default_approval_policy` of its own config
+    // (accept-edits as shipped). The setting's "Default" names no rung.
+    defaultRung: null,
+    bypassRung: 'auto-approve',
+    install: 'curl -LsSf https://mistral.ai/vibe/install.sh | bash',
+    docsUrl: 'https://docs.mistral.ai/mistral-vibe/introduction',
+    wireFormats: []
   }
 ]
 

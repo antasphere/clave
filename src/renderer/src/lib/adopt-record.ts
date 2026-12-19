@@ -234,6 +234,7 @@ function sessionFromRecord(
     codexMode: s.codexMode,
     piMode: s.piMode,
     opencodeMode: s.opencodeMode,
+    vibeMode: s.vibeMode === true,
     claudeAgentsMode: s.claudeAgentsMode,
     dangerousMode: s.dangerousMode,
     model: info ? info.model : s.model,
@@ -310,10 +311,15 @@ async function spawnFromRecord(
       codexMode: s.codexMode,
       piMode: s.piMode,
       opencodeMode: s.opencodeMode,
+      vibeMode: s.vibeMode === true,
       claudeAgentsMode: s.claudeAgentsMode,
       dangerousMode: runtime.dangerousMode,
       ...(runtime.permissionMode ? { permissionMode: runtime.permissionMode } : {}),
-      ...(s.permissionDefault ? { permissionDefault: s.permissionDefault } : {}),
+      // Antigravity's setting, never a Vibe tab's: Vibe comes back on the
+      // mode its record names, through `runtimeChoices` above.
+      ...(s.permissionDefault && s.vibeMode !== true
+        ? { permissionDefault: s.permissionDefault }
+        : {}),
       ...(runtime.allowDangerous ? { allowDangerous: true } : {}),
       ...(runtime.effort ? { effort: runtime.effort } : {}),
       model: s.model,
@@ -344,7 +350,11 @@ async function spawnFromRecord(
                   // its conversation.
                   s.antigravityMode && s.antigravitySessionId
                   ? { resumeSessionId: s.antigravitySessionId }
-                  : {}),
+                  : // A Vibe tab resumes its session; main starts it fresh
+                    // under that id when the CLI never wrote it.
+                    s.vibeMode === true && s.vibeSessionId
+                    ? { resumeSessionId: s.vibeSessionId }
+                    : {}),
       launchProfileId: s.launchProfileId,
       piProvider: s.piProvider,
       piThinking: s.piThinking,
@@ -523,6 +533,7 @@ function sessionOfRecord(s: SessionRecord, workspaceId: string | undefined): Ses
     codexMode: s.codexMode,
     piMode: s.piMode,
     opencodeMode: s.opencodeMode,
+    vibeMode: s.vibeMode === true,
     claudeAgentsMode: s.claudeAgentsMode,
     dangerousMode: s.dangerousMode,
     model: s.model,

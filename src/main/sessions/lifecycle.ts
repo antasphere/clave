@@ -189,6 +189,7 @@ export async function spawnSession(
     !options?.codexMode &&
     !options?.piMode &&
     !options?.opencodeMode &&
+    !options?.vibeMode &&
     !options?.claudeAgentsMode
   const isResumed = !!options?.resumeSessionId
 

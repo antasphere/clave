@@ -1589,6 +1589,23 @@ describe('standalone MCP: a read of any tab, and a stopped terminal asked to res
     expect(read).toEqual(['stranger'])
   }, 15_000)
 
+  it('reads a Vibe terminal by its record as a Vibe tab: a message is typed into it, never refused as a terminal', async () => {
+    const { client, sessions, typed } = await messagingFixture({
+      records: [record('vibe-tab', { codexMode: false, claudeMode: false, vibeMode: true })]
+    })
+    sessions.set(
+      'vibe-tab',
+      tab('vibe-tab', { provider: 'terminal', adapterId: 'pty', transport: 'pty' })
+    )
+    const answer = await client.callTool({
+      name: 'clave_send_to_session',
+      arguments: { sessionId: 'vibe-tab', message: 'run the tests' }
+    })
+    expect(answer.isError).not.toBe(true)
+    expect(payload(answer)).toMatchObject({ delivered: true, sessionId: 'vibe-tab', mode: 'vibe' })
+    expect(typed.map(([id]) => id)).toEqual(['vibe-tab'])
+  }, 15_000)
+
   it('refuses a stopped plain terminal it opened even with resume: true, and restarts nothing', async () => {
     const { client, sessions, restarted, typed } = await messagingFixture({
       records: [
@@ -1944,7 +1961,7 @@ describe('standalone MCP: the launcher’s choices (PRDCT-4485)', () => {
     expect(options.machine).toEqual({ id: 'srv-1', name: 'build-box' })
     expect(options.interactionMode).toBe('chat')
     const harnesses = options.harnesses as Array<Record<string, unknown>>
-    expect(harnesses.map((h) => h.id)).toEqual(['claude', 'codex', 'pi', 'opencode'])
+    expect(harnesses.map((h) => h.id)).toEqual(['claude', 'codex', 'pi', 'opencode', 'vibe'])
     expect(options.notInstalled).toEqual(['Antigravity'])
     expect(options).not.toHaveProperty('warnings')
     // PRDCT-5166: this server's writing styles; no source installed, the built-in ones.
@@ -2067,7 +2084,8 @@ describe('standalone MCP: the launcher’s choices (PRDCT-4485)', () => {
       ['codex', null],
       ['antigravity', null],
       ['pi', null],
-      ['opencode', null]
+      ['opencode', null],
+      ['vibe', null]
     ])
   }, 15_000)
 
@@ -2193,6 +2211,42 @@ describe('standalone MCP: the launcher’s choices (PRDCT-4485)', () => {
     expect(started[1].options).toMatchObject({ codexMode: true, launchProfileId: 'yolo' })
     payload(await open({ mode: 'codex', profile: 'codex-chat' }))
     expect(started[2].options?.launchProfileId).toBe('chat:codex:yolo')
+  }, 15_000)
+
+  it('opens a Mistral Vibe tab, on the skip flag and the model it was given', async () => {
+    const { client, started, directory } = await sessionFixture()
+    const open = (args: Record<string, unknown>): ReturnType<typeof call> =>
+      call(client, 'clave_open_session', { cwd: directory, ...args })
+    payload(await open({ mode: 'vibe', dangerous: true, model: 'devstral-2', chat: false }))
+    expect(started[0].options).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      dangerousMode: true,
+      model: 'devstral-2'
+    })
+    // A server with no launch facts maps a named mode into Vibe's words.
+    const bare = await sessionFixture({ options: { launch: undefined } })
+    payload(
+      await call(bare.client, 'clave_open_session', {
+        cwd: bare.directory,
+        mode: 'vibe',
+        permissionMode: 'acceptEdits',
+        effort: 'high'
+      })
+    )
+    expect(bare.started[0].options).toMatchObject({
+      vibeMode: true,
+      permissionMode: 'accept-edits',
+      effort: 'high'
+    })
+    payload(
+      await call(bare.client, 'clave_open_session', {
+        cwd: bare.directory,
+        mode: 'vibe',
+        permissionMode: 'plan'
+      })
+    )
+    expect(bare.started[1].options).toMatchObject({ vibeMode: true, permissionMode: 'ask' })
   }, 15_000)
 
   it('carries the permission mode, the effort and Pi’s provider and thinking to the spawn; autoRun false prefills', async () => {

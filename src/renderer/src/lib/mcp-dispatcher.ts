@@ -233,6 +233,7 @@ function pinnedGroupsInScope(inScope: (x: { workspaceId?: string | null }) => bo
     if (s.codexMode) return 'codex'
     if (s.piMode) return 'pi'
     if (s.opencodeMode) return 'opencode'
+    if (s.vibeMode) return 'vibe'
     if (s.claudeAgentsMode) return 'claude-agents'
     if (s.claudeMode) return 'claude'
     return 'terminal'
@@ -557,7 +558,7 @@ const parentOf = (session: Session): { parentId?: string } => {
 export type OpenSessionPayload = {
   cwd: string
   server?: string
-  mode?: 'claude' | 'antigravity' | 'gemini' | 'codex' | 'pi' | 'opencode' | 'terminal'
+  mode?: 'claude' | 'antigravity' | 'gemini' | 'codex' | 'pi' | 'opencode' | 'vibe' | 'terminal'
   groupId?: string
   name?: string
   dangerous?: boolean
@@ -680,6 +681,7 @@ export async function openSessionProgrammatically(
     codexMode,
     piMode,
     opencodeMode,
+    vibeMode,
     dangerousMode,
     model,
     family
@@ -741,6 +743,7 @@ export async function openSessionProgrammatically(
     codexMode,
     piMode,
     opencodeMode,
+    vibeMode,
     dangerousMode,
     model,
     launchProfileId,
@@ -752,6 +755,7 @@ export async function openSessionProgrammatically(
       claudeMode,
       codexMode,
       antigravityMode,
+      vibeMode,
       dangerousMode,
       permissionMode: payload.permissionMode,
       effort: payload.effort,
@@ -791,6 +795,7 @@ export async function openSessionProgrammatically(
       codexMode,
       piMode,
       opencodeMode,
+      vibeMode,
       claudeAgentsMode: false,
       dangerousMode,
       model: info.model,
@@ -986,7 +991,8 @@ const LAUNCHER_FAMILIES: readonly LauncherFamily[] = [
   'antigravity',
   'codex',
   'pi',
-  'opencode'
+  'opencode',
+  'vibe'
 ]
 
 /** This window's memory of the opens brought in line with a handover it made

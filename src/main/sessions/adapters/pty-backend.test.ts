@@ -631,7 +631,9 @@ describe('the session records', () => {
       piMode: false,
       claudeAgentsMode: false,
       dangerousMode: false,
-      antigravityMode: false
+      antigravityMode: false,
+      opencodeMode: false,
+      vibeMode: false
     })
     expect(() => Schema.decodeUnknownSync(SessionRecord)(listed)).not.toThrow()
   })
@@ -676,5 +678,114 @@ describe('the record inventory the write ledger seeds from (PRDCT-4448)', () => 
     expect(fs.existsSync(folder)).toBe(false)
     expect(new PtyBackend().recordedSessionIds()).toEqual([])
     expect(fs.existsSync(folder)).toBe(false)
+  })
+})
+
+describe('a Mistral Vibe terminal', () => {
+  const ID = '0b7a3c1e-4d2f-4a8b-9c6d-1e2f3a4b5c6d'
+
+  it('starts under an id Clave names, recorded as a Vibe tab with its mode and level', () => {
+    const session = backend.spawn(cwd, {
+      claudeMode: false,
+      vibeMode: true,
+      tmuxMode: false,
+      permissionMode: 'ask' as never,
+      effort: 'medium',
+      model: 'devstral-2'
+    })
+    const record = readRecord(session.id)
+    expect(record).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      codexMode: false,
+      piMode: false,
+      opencodeMode: false,
+      antigravityMode: false,
+      permissionMode: 'ask',
+      effort: 'medium',
+      model: 'devstral-2'
+    })
+    expect(record.vibeSessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-/)
+    expect(record).not.toHaveProperty('permissionDefault')
+    expect(record).not.toHaveProperty('claudeSessionId')
+    // No Clave tools in a Vibe terminal: no MCP config file is written for it.
+    expect(mcpConfig.write).not.toHaveBeenCalled()
+    backend.start(session.id, 80, 24)
+    const command = terminals.processes[0].spec.args.join(' ')
+    expect(command).toContain(
+      `'vibe' '--approval-policy' 'ask' '--session-id' '${record.vibeSessionId}' '--model' 'devstral-2' '--thinking' 'medium'`
+    )
+    expect(command).not.toContain('--resume')
+  })
+
+  it('starts under the id it was given when it is a UUID, a fresh one otherwise', () => {
+    const named = backend.spawn(cwd, { vibeMode: true, tmuxMode: false, vibeSessionId: ID })
+    expect(readRecord(named.id).vibeSessionId).toBe(ID)
+    const bad = backend.spawn(cwd, { vibeMode: true, tmuxMode: false, vibeSessionId: "x'; rm" })
+    expect(readRecord(bad.id).vibeSessionId).not.toBe("x'; rm")
+    expect(readRecord(bad.id).vibeSessionId).toMatch(/^[0-9a-f-]{36}$/)
+  })
+
+  it('resumes a session by --resume and records it', () => {
+    const session = backend.spawn(cwd, { vibeMode: true, tmuxMode: false, resumeSessionId: ID })
+    expect(readRecord(session.id).vibeSessionId).toBe(ID)
+    backend.start(session.id, 80, 24)
+    const command = terminals.processes[0].spec.args.join(' ')
+    expect(command).toContain(`'vibe' '--resume' '${ID}'`)
+    expect(command).not.toContain('--session-id')
+  })
+
+  it('refuses a resume id outside the safe alphabet', () => {
+    expect(() =>
+      backend.spawn(cwd, { vibeMode: true, tmuxMode: false, resumeSessionId: "x'; rm -rf ~" })
+    ).toThrow('Invalid resume session id')
+  })
+
+  it('the dangerous flag runs on auto-approve', () => {
+    const session = backend.spawn(cwd, { vibeMode: true, tmuxMode: false, dangerousMode: true })
+    backend.start(session.id, 80, 24)
+    expect(terminals.processes[0].spec.args.join(' ')).toContain(
+      `'vibe' '--approval-policy' 'auto-approve'`
+    )
+    expect(readRecord(session.id).dangerousMode).toBe(true)
+  })
+
+  it('is never a Claude tab, even with claudeMode left on', () => {
+    const session = backend.spawn(cwd, { claudeMode: true, vibeMode: true, tmuxMode: false })
+    const record = readRecord(session.id)
+    expect(record.claudeMode).toBe(false)
+    expect(record.vibeMode).toBe(true)
+    expect(session.claudeSessionId).toBeUndefined()
+  })
+
+  // The backend reads the platform once, at import: the module is loaded
+  // again under win32, with its ports from the same fresh load.
+  it('is refused on Windows, and no shell is started in its place', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      vi.resetModules()
+      const registry = await import('../../ports/registry')
+      const ports = await import('../../ports/terminals')
+      const storage = await import('../../ports/storage')
+      const testing = await import('../../ports/testing')
+      const fresh = await import('./pty-backend')
+      const winDir = testing.tempDataDir()
+      const winTerminals = fakeTerminals()
+      registry.installSettingsPorts(testing.electronTestPorts(winDir))
+      ports.installTerminalPorts({ storage: storage.fileStorage(winDir), terminals: winTerminals })
+      const winBackend = new fresh.PtyBackend()
+      expect(() => winBackend.spawn(cwd, { claudeMode: false, vibeMode: true })).toThrow(
+        'Mistral Vibe sessions are not supported on Windows yet'
+      )
+      expect(winBackend.getAllSessions()).toHaveLength(0)
+      expect(winTerminals.processes).toHaveLength(0)
+      expect(fs.existsSync(path.join(winDir, SESSION_RECORDS_FOLDER))).toBe(false)
+      ports.resetTerminalPorts()
+      registry.resetSettingsPorts()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.resetModules()
+    }
   })
 })

@@ -63,6 +63,35 @@ describe('resumeOptions carries the stored connection (PRDCT-4496)', () => {
     expect(options.permissionMode).toBeUndefined()
   })
 
+  it('resumes a Vibe tab on its session, its flag and the policy it ran under', () => {
+    const options = resumeOptions({
+      ...record,
+      piMode: false,
+      piSessionId: undefined,
+      vibeMode: true,
+      vibeSessionId: '0b7a3c1e-4d2f-4a8b-9c6d-1e2f3a4b5c6d',
+      permissionMode: 'smart-approve',
+      effort: 'high'
+    })
+    expect(options).toMatchObject({
+      vibeMode: true,
+      piMode: false,
+      resumeSessionId: '0b7a3c1e-4d2f-4a8b-9c6d-1e2f3a4b5c6d',
+      permissionMode: 'smart-approve',
+      effort: 'high',
+      dangerousMode: false
+    })
+    // Its bypass is the dangerous flag, never a mode passed as such.
+    const bypass = resumeOptions({
+      ...record,
+      piMode: false,
+      vibeMode: true,
+      permissionMode: 'auto-approve'
+    })
+    expect(bypass.dangerousMode).toBe(true)
+    expect(bypass.permissionMode).toBeUndefined()
+  })
+
   it('names no connection for a tab that ran on none', () => {
     const options = resumeOptions(record)
     expect(options.connectionId).toBeUndefined()

@@ -8,7 +8,7 @@
  * updater (`updater-types.ts`).
  */
 
-export type AgentUpdateId = 'claude' | 'codex' | 'antigravity' | 'pi' | 'opencode'
+export type AgentUpdateId = 'claude' | 'codex' | 'antigravity' | 'pi' | 'opencode' | 'vibe'
 
 /**
  * How a CLI was installed, read off where its binary really lives. It decides
@@ -83,7 +83,8 @@ export const AGENT_UPDATE_TARGETS: readonly { id: AgentUpdateId; name: string; c
     { id: 'codex', name: 'Codex', command: 'codex' },
     { id: 'antigravity', name: 'Antigravity', command: 'agy' },
     { id: 'pi', name: 'Pi', command: 'pi' },
-    { id: 'opencode', name: 'OpenCode', command: 'opencode' }
+    { id: 'opencode', name: 'OpenCode', command: 'opencode' },
+    { id: 'vibe', name: 'Mistral Vibe', command: 'vibe' }
   ]
 
 /** The agent a session runs, from its mode flags; null for a plain terminal. */
@@ -94,11 +95,13 @@ export function agentUpdateIdOf(session: {
   antigravityMode?: boolean
   piMode?: boolean
   opencodeMode?: boolean
+  vibeMode?: boolean
 }): AgentUpdateId | null {
   if (session.claudeMode || session.claudeAgentsMode) return 'claude'
   if (session.codexMode) return 'codex'
   if (session.antigravityMode) return 'antigravity'
   if (session.piMode) return 'pi'
   if (session.opencodeMode) return 'opencode'
+  if (session.vibeMode) return 'vibe'
   return null
 }

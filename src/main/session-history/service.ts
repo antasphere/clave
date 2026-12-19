@@ -72,7 +72,7 @@ export interface HistoryListEntry extends HistoryEntry {
   server?: HistoryServerRef
   /** Which CLI's conversation this is — the counts line's word. Resume
    *  exists for claude only today; the others are listed and searchable. */
-  provider: 'claude' | 'codex' | 'pi' | 'antigravity'
+  provider: 'claude' | 'codex' | 'pi' | 'antigravity' | 'vibe'
   agentProvider?: string | null
   thinking?: string | null
   /** The store dir a synthesized entry was found under — the workspace

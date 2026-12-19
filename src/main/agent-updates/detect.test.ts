@@ -89,6 +89,15 @@ describe('where an agent CLI came from', () => {
     expect(canUpgrade(install)).toBe(false)
     expect(upgradeCommand(install, '/usr/local/bin/agy')).toBeNull()
   })
+
+  it('leaves Mistral Vibe installed by uv alone, with no package of its own known', () => {
+    const bin = `${HOME}/.local/share/uv/tools/mistral-vibe/bin/vibe`
+    const install = classifyInstall(bin, 'vibe')
+    expect(install).toEqual({ kind: 'unknown' })
+    expect(canUpgrade(install)).toBe(false)
+    expect(upgradeCommand(install, bin)).toBeNull()
+    expect(releaseSource('vibe', install, null)).toBeNull()
+  })
 })
 
 describe('versions', () => {
@@ -97,6 +106,8 @@ describe('versions', () => {
     expect(parseVersion('codex-cli 0.159.0\n')).toBe('0.159.0')
     expect(parseVersion('0.85.1')).toBe('0.85.1')
     expect(parseVersion('agy 1.2.3-beta.4')).toBe('1.2.3-beta.4')
+    // `vibe --version`, 3.2.7.
+    expect(parseVersion('vibe 3.2.7')).toBe('3.2.7')
     expect(parseVersion('command not found')).toBeNull()
   })
 

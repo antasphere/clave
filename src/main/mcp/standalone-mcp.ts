@@ -225,7 +225,15 @@ export const builtInProfileFamily = (id: string): LauncherFamily | undefined =>
     | LauncherFamily
     | undefined)
 type ServedRecord = Parameters<typeof recordModeOf>[0]
-type OpenMode = 'claude' | 'codex' | 'antigravity' | 'gemini' | 'pi' | 'opencode' | 'terminal'
+type OpenMode =
+  | 'claude'
+  | 'codex'
+  | 'antigravity'
+  | 'gemini'
+  | 'pi'
+  | 'opencode'
+  | 'vibe'
+  | 'terminal'
 /** The arguments of `clave_open_session` the spawn is resolved from. */
 interface OpenArgs {
   readonly model?: string | undefined
@@ -428,11 +436,12 @@ function buildServer(
       if (record.codexMode) return 'codex'
       if (record.piMode) return 'pi'
       if (record.opencodeMode) return 'opencode'
+      if (record.vibeMode) return 'vibe'
       if (record.claudeAgentsMode) return 'claude-agents'
       if (record.claudeMode) return 'claude'
       return 'terminal'
     }
-    return ['claude', 'codex', 'antigravity', 'pi', 'opencode', 'claude-agents'].includes(
+    return ['claude', 'codex', 'antigravity', 'pi', 'opencode', 'vibe', 'claude-agents'].includes(
       session.provider
     )
       ? session.provider
@@ -802,12 +811,14 @@ function buildServer(
       codexMode: modes.codexMode,
       piMode: modes.piMode,
       opencodeMode: modes.opencodeMode,
+      vibeMode: modes.vibeMode,
       dangerousMode: modes.dangerousMode,
       ...(modes.model !== undefined ? { model: modes.model } : {}),
       ...(launchProfileId !== undefined ? { launchProfileId } : {}),
       ...launchModeFields({
         claudeMode: modes.claudeMode,
         codexMode: modes.codexMode,
+        vibeMode: modes.vibeMode,
         dangerousMode: modes.dangerousMode,
         permissionMode: args.permissionMode,
         effort: args.effort,
@@ -923,7 +934,7 @@ function buildServer(
             "Reopen a PAST conversation by its id (a Claude session id, a Codex thread id or a Pi session id): the new agent tab continues it, in cwd. A tab of this server that already runs the conversation is answered as it is (alreadyOpen: true), nothing started; a stopped tab that still holds it is resumed in place, on the connection account names when passed. A Claude conversation this server's History remembers (clave_history), its tab deleted, reopens in its own folder with no cwd. Any other conversation needs cwd, and starts fresh on the id when no transcript is found there. Agent modes only."
           ),
         mode: z
-          .enum(['claude', 'codex', 'antigravity', 'gemini', 'pi', 'opencode', 'terminal'])
+          .enum(['claude', 'codex', 'antigravity', 'gemini', 'pi', 'opencode', 'vibe', 'terminal'])
           .optional()
           .describe(
             `Which harness to start: ${ALL_HARNESSES}; or terminal for a plain shell. claude when omitted; gemini is an old alias of antigravity.`

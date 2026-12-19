@@ -1095,3 +1095,57 @@ describe('the restore spawn resumes an Antigravity chat’s conversation', () =>
     expect(options).not.toHaveProperty('resumeSessionId')
   })
 })
+
+// A Mistral Vibe tab comes back as a Vibe tab, on its session and on the
+// policy and the thinking level it was running on; main decides whether the
+// session can be resumed or starts fresh under that id.
+describe('the restore spawn brings a Mistral Vibe tab back', () => {
+  const spawnOf = async (over: Partial<SessionRecord>): Promise<Record<string, unknown>> => {
+    const { attached } = placeRecords([{ ...record('r'), ...over } as SessionRecord], null)
+    await flush()
+    const options = spawnOptions.get('r') ?? {}
+    for (const answer of [...pending.values()]) answer(true)
+    await attached
+    return options
+  }
+  const vibe = { claudeMode: false, vibeMode: true } as const
+
+  it('as a Vibe tab, on its session, never as Claude', async () => {
+    const options = await spawnOf({
+      ...vibe,
+      vibeSessionId: '0b8f5c1e-3d2a-4f6b-9c7d-1e2f3a4b5c6d'
+    })
+    expect(options).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      resumeSessionId: '0b8f5c1e-3d2a-4f6b-9c7d-1e2f3a4b5c6d'
+    })
+    expect(useSessionStore.getState().sessions.find((s) => s.id === 'r')?.vibeMode).toBe(true)
+  })
+
+  it('keeps Ask as its mode and its thinking level as the effort', async () => {
+    const options = await spawnOf({ ...vibe, permissionMode: 'ask', effort: 'high' })
+    expect(options).toMatchObject({
+      vibeMode: true,
+      dangerousMode: false,
+      permissionMode: 'ask',
+      effort: 'high'
+    })
+  })
+
+  it('reads auto-approve as the dangerous flag, no mode passed', async () => {
+    const options = await spawnOf({ ...vibe, permissionMode: 'auto-approve' })
+    expect(options).toMatchObject({ vibeMode: true, dangerousMode: true })
+    expect(options).not.toHaveProperty('permissionMode')
+  })
+
+  it('carries no Antigravity setting, whatever the record holds', async () => {
+    const options = await spawnOf({ ...vibe, permissionDefault: 'plan' })
+    expect(options).not.toHaveProperty('permissionDefault')
+  })
+
+  it('resumes nothing for a Vibe record with no session', async () => {
+    const options = await spawnOf({ ...vibe })
+    expect(options).not.toHaveProperty('resumeSessionId')
+  })
+})

@@ -354,6 +354,9 @@ export interface Session {
   /** Pi mode. Optional so session records written before Pi remain valid. */
   piMode?: boolean
   opencodeMode?: boolean
+  /** Mistral Vibe mode. Optional so session records written before Vibe
+   *  remain valid. */
+  vibeMode?: boolean
   /** Claude session launched via the `claude agents` subcommand. */
   claudeAgentsMode?: boolean
   dangerousMode: boolean
@@ -676,6 +679,7 @@ export interface PinnedGroupSession {
   codexMode: boolean
   piMode?: boolean
   opencodeMode?: boolean
+  vibeMode?: boolean
   claudeAgentsMode?: boolean
   dangerousMode: boolean
   /** One-shot initial prompt auto-submitted to the agent on launch. Agent modes

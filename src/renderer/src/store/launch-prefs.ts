@@ -11,7 +11,14 @@ import { CHAT_PROFILE_IDS } from '../../../shared/open-session-modes'
  *  four independent booleans can encode states that don't exist. The booleans
  *  stay the wire format for `spawnSession` and the Session record — this type
  *  is the launcher's own vocabulary, bridged by the helpers below. */
-export type AgentKind = 'claude' | 'claude-agents' | 'antigravity' | 'codex' | 'pi' | 'opencode'
+export type AgentKind =
+  | 'claude'
+  | 'claude-agents'
+  | 'antigravity'
+  | 'codex'
+  | 'pi'
+  | 'opencode'
+  | 'vibe'
 
 /** Everything the agent button needs to relaunch what was last launched. */
 export interface AgentSetup {
@@ -52,7 +59,8 @@ const AGENT_KINDS: readonly AgentKind[] = [
   'antigravity',
   'codex',
   'pi',
-  'opencode'
+  'opencode',
+  'vibe'
 ]
 
 /** The four spawn booleans for a setup. Exactly one is true. */
@@ -63,6 +71,7 @@ export function agentSetupToModes(setup: AgentSetup): {
   codexMode: boolean
   piMode: boolean
   opencodeMode: boolean
+  vibeMode: boolean
 } {
   return {
     claudeMode: setup.kind === 'claude',
@@ -70,7 +79,8 @@ export function agentSetupToModes(setup: AgentSetup): {
     antigravityMode: setup.kind === 'antigravity',
     codexMode: setup.kind === 'codex',
     piMode: setup.kind === 'pi',
-    opencodeMode: setup.kind === 'opencode'
+    opencodeMode: setup.kind === 'opencode',
+    vibeMode: setup.kind === 'vibe'
   }
 }
 

@@ -45,7 +45,15 @@ export interface LedgerRow {
   claudeSessionId: string | null
   name: string
   cwd: string
-  mode: 'claude' | 'antigravity' | 'codex' | 'pi' | 'opencode' | 'claude-agents' | 'terminal'
+  mode:
+    | 'claude'
+    | 'antigravity'
+    | 'vibe'
+    | 'codex'
+    | 'pi'
+    | 'opencode'
+    | 'claude-agents'
+    | 'terminal'
   model: string | null
   workspaceId: string | null
   groupId: string | null
@@ -80,6 +88,7 @@ const KINDS: ReadonlySet<string> = new Set<LedgerKind>(['placed', 'closed'])
 const MODES: ReadonlySet<string> = new Set([
   'claude',
   'antigravity',
+  'vibe',
   'codex',
   'pi',
   'opencode',

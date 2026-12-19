@@ -675,6 +675,8 @@ export function AppShell(): React.JSX.Element {
       newPiAtFolder: () => launch({ kind: 'pi', dangerousMode: false }, 'ask'),
       newOpencode: () => launch({ kind: 'opencode', dangerousMode: false }, 'workspace-root'),
       newOpencodeAtFolder: () => launch({ kind: 'opencode', dangerousMode: false }, 'ask'),
+      newVibe: () => launch({ kind: 'vibe', dangerousMode: false }, 'workspace-root'),
+      newVibeAtFolder: () => launch({ kind: 'vibe', dangerousMode: false }, 'ask'),
       toggleSidebar: () => toggleSidebar(),
       toggleSidePanel: () => toggleFileTree(),
       openFilePalette: () => toggleFilePalette(),

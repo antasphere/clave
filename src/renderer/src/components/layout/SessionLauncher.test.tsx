@@ -346,10 +346,10 @@ describe("the agent button's account, in a workspace naming a Claude account (PR
 })
 
 describe('the rows are the installed harnesses', () => {
-  it('lists the five harnesses by name in table order, none checked yet counting as installed', () => {
+  it('lists the six harnesses by name in table order, none checked yet counting as installed', () => {
     const html = render()
-    expect(rows(html)).toEqual(['claude', 'codex', 'antigravity', 'pi', 'opencode'])
-    for (const name of ['Claude Code', 'Codex', 'Antigravity', 'Pi', 'OpenCode'])
+    expect(rows(html)).toEqual(['claude', 'codex', 'antigravity', 'pi', 'opencode', 'vibe'])
+    for (const name of ['Claude Code', 'Codex', 'Antigravity', 'Pi', 'OpenCode', 'Mistral Vibe'])
       expect(html).toContain(name)
     // The old variant rows are gone; Agents lives inside the Claude Code row.
     expect(html).not.toContain('skip permissions)')
@@ -362,11 +362,18 @@ describe('the rows are the installed harnesses', () => {
 
   it('drops a harness a check found missing', () => {
     g.installed = { codex: false, antigravity: true }
-    expect(rows(render())).toEqual(['claude', 'antigravity', 'pi', 'opencode'])
+    expect(rows(render())).toEqual(['claude', 'antigravity', 'pi', 'opencode', 'vibe'])
   })
 
   it('says so when no harness is installed, and opens the harness settings', () => {
-    g.installed = { claude: false, codex: false, antigravity: false, pi: false, opencode: false }
+    g.installed = {
+      claude: false,
+      codex: false,
+      antigravity: false,
+      pi: false,
+      opencode: false,
+      vibe: false
+    }
     const html = render()
     expect(rows(html)).toEqual([])
     expect(html).toContain('No harness installed')
@@ -408,6 +415,14 @@ describe('a click on a row launches at once', () => {
     item('data-harness-row', 'antigravity').handlers.onClick!()
     await Promise.resolve()
     expect(launched().setup).toEqual({ kind: 'antigravity', dangerousMode: false })
+  })
+
+  it('Mistral Vibe’s row launches a Vibe tab on its preferred model', async () => {
+    g.harnesses = { vibe: { preferredModel: 'devstral-2' } }
+    render()
+    item('data-harness-row', 'vibe').handlers.onClick!()
+    await Promise.resolve()
+    expect(launched().setup).toEqual({ kind: 'vibe', dangerousMode: false, model: 'devstral-2' })
   })
 
   it('Agents… starts claude agents, with no profile named', async () => {
@@ -554,13 +569,15 @@ describe('Skip permissions, a switch under each harness that can skip (PRDCT-465
 
   it('sits under the harnesses whose CLI can start without prompts, off, naming the shortcut', () => {
     const html = render()
-    expect(switches().map((s) => s.id)).toEqual(['claude', 'codex', 'opencode'])
+    expect(switches().map((s) => s.id)).toEqual(['claude', 'codex', 'opencode', 'vibe'])
     expect(switches().every((s) => !s.handlers.checked && !s.handlers.disabled)).toBe(true)
     expect(titleOf(html, 'claude')).toContain(
       '⌘newDangerousClaude starts one on the default model.'
     )
     expect(titleOf(html, 'codex')).toContain('⌘newYoloCodex starts one on the default model.')
     expect(titleOf(html, 'opencode')).not.toContain('starts one')
+    // Mistral Vibe has no default shortcut, as OpenCode.
+    expect(titleOf(html, 'vibe')).not.toContain('starts one')
   })
 
   it('keeps the menu open when turned on, so a model or a connection is picked next', () => {

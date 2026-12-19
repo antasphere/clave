@@ -312,6 +312,7 @@ export function applyFleetSnapshot(
         codexMode: record?.codexMode ?? wire?.provider === 'codex',
         piMode: record?.piMode ?? wire?.provider === 'pi',
         opencodeMode: record?.opencodeMode ?? wire?.provider === 'opencode',
+        vibeMode: record?.vibeMode ?? wire?.provider === 'vibe',
         claudeAgentsMode: record?.claudeAgentsMode ?? false,
         dangerousMode: record?.dangerousMode ?? false,
         sessionType: 'local',

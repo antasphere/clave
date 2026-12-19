@@ -68,6 +68,7 @@ import {
 } from '@heroicons/react/24/outline'
 import { AgentPickerPopover } from '../agents/AgentPickerPopover'
 import { ClaudeLogo, AntigravityLogo, CodexLogo, PiLogo, OpenCodeLogo } from '../icons/cli-logos'
+import { MistralLogo } from '../icons/provider-logos'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -110,7 +111,8 @@ const AGENT_LOGOS: Record<AgentKind, typeof ClaudeLogo> = {
   antigravity: AntigravityLogo,
   codex: CodexLogo,
   pi: PiLogo,
-  opencode: OpenCodeLogo
+  opencode: OpenCodeLogo,
+  vibe: MistralLogo
 }
 
 const AGENT_LABELS: Record<AgentKind, string> = {
@@ -119,7 +121,8 @@ const AGENT_LABELS: Record<AgentKind, string> = {
   antigravity: 'Antigravity',
   codex: 'Codex',
   pi: 'Pi',
-  opencode: 'OpenCode'
+  opencode: 'OpenCode',
+  vibe: 'Mistral Vibe'
 }
 
 /** The caret's menu drops straight DOWN from the panel — the chevron says so —
@@ -255,12 +258,14 @@ export const SessionLauncher = memo(function SessionLauncher({
   const codexShortcut = useShortcutLabel('newCodex')
   const piShortcut = useShortcutLabel('newPi')
   const opencodeShortcut = useShortcutLabel('newOpencode')
+  const vibeShortcut = useShortcutLabel('newVibe')
   const HARNESS_SHORTCUTS: Record<HarnessId, string | null> = {
     claude: claudeShortcut,
     codex: codexShortcut,
     antigravity: antigravityShortcut,
     pi: piShortcut,
-    opencode: opencodeShortcut
+    opencode: opencodeShortcut,
+    vibe: vibeShortcut
   }
   // The shortcuts that start one tab without permission prompts (PRDCT-4659).
   const skipClaudeShortcut = useShortcutLabel(SKIP_PERMISSIONS_ACTIONS.claude ?? null)
