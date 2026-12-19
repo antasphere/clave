@@ -81,6 +81,14 @@ interface AcpAgentBase {
    *  in place of the agent's own sign-in method: Clave starts none over the
    *  protocol. */
   signInHint?: string
+  /** A session loaded back keeps the model and the level it ran on, and the
+   *  agent's own word on both is the one that holds (`vibe-acp`; its CLI says
+   *  the same of `--model` and `--thinking`: new sessions only). Neither is
+   *  set on a load: the launch's would undo a change made since in the
+   *  agent's own terminal, and a level last picked in another chat is not
+   *  this conversation's. Off, a load is set as a new session is (`agy acp`
+   *  opens every session, a loaded one included, on its defaults). */
+  keepsOnLoad?: boolean
 }
 /** The agent's `mode` option is its permission ladder and its `thought_level`
  *  option the model's effort, as `agy acp`'s and `vibe-acp`'s are: the chat
@@ -145,6 +153,10 @@ interface ConfigChoice {
   value: string
   name: string
   description: string
+  /** The levels a model takes, where the agent says them of each model
+   *  (`_meta.thinking_levels`, vibe-acp 3.2.7): what lets the chat offer a
+   *  model's levels before the session is on it. */
+  levels?: string[]
 }
 interface ConfigOption {
   id: string
@@ -456,7 +468,19 @@ function parseConfigOptions(value: unknown): ConfigOption[] {
     if (!id) return []
     const choice = (entry: unknown): ConfigChoice => {
       const e = object(entry)
-      return { value: text(e.value), name: text(e.name), description: text(e.description) }
+      const levels = object(e._meta).thinking_levels
+      return {
+        value: text(e.value),
+        name: text(e.name),
+        description: text(e.description),
+        ...(Array.isArray(levels)
+          ? {
+              levels: levels.filter(
+                (level): level is string => !!level && typeof level === 'string'
+              )
+            }
+          : {})
+      }
     }
     // Options may be flat or grouped (`{ group, options: [...] }`).
     const choices = array(option.options).flatMap((entry) => {
@@ -487,10 +511,21 @@ function modelChoices(option: ConfigOption | undefined): ModelOption[] {
     const prefix = slash > 0 ? `${c.value.slice(0, slash)}/` : ''
     const name = prefix && c.name.startsWith(prefix) ? c.name.slice(prefix.length) : c.name
     return [
-      { id: c.value, label: name || c.value, ...(c.description ? { hint: c.description } : {}) }
+      {
+        id: c.value,
+        label: name || c.value,
+        ...(c.description ? { hint: c.description } : {}),
+        ...(c.levels?.length ? { efforts: c.levels.map(levelOf) } : {})
+      }
     ]
   })
 }
+/** A level an agent names by its word alone, as its own level option names
+ *  it (`vibe-acp` capitalizes the word). */
+const levelOf = (level: string): { id: string; label: string } => ({
+  id: level,
+  label: level.charAt(0).toUpperCase() + level.slice(1)
+})
 function parseAuthMethods(value: unknown): AuthMethod[] {
   return array(value).map((raw) => {
     const method = object(raw)
@@ -603,6 +638,65 @@ function spawnAgent(launch: AcpLaunch, cwd: string): ChildProcessWithoutNullStre
   })
 }
 
+/** A session opened to be asked, and never run. */
+export interface AcpThrowawaySession {
+  sessionId: string
+  /** The answer that opened it (`session/new`): its `configOptions`. */
+  opened: Record<string, unknown>
+  /** One more request on the same connection (an agent's own method). */
+  request(method: string, params: unknown): Promise<unknown>
+}
+
+/**
+ * What an agent says of a session with no conversation: a throwaway process
+ * does `initialize`, opens a session in `cwd` with none of Clave's tools,
+ * hands it to `read`, and is closed, whatever `read` did. No prompt is ever
+ * sent, so no turn is spent. For an agent that lists its models nowhere else
+ * (`vibe-acp`): the caller removes the session, by the agent's own method.
+ * Rejects as the agent refused (`AcpRpcError`: a sign-in it lacks is the
+ * protocol's -32000), or when the whole of it took longer than `timeoutMs`:
+ * the process is stopped either way.
+ */
+export async function withThrowawaySession<T>(
+  launch: AcpLaunch,
+  cwd: string,
+  read: (session: AcpThrowawaySession) => Promise<T>,
+  timeoutMs = 30_000
+): Promise<T> {
+  const child = spawnAgent(launch, cwd)
+  // A program that is not there is said by the child, not thrown by the spawn.
+  const missing = new Promise<never>((_, reject) => child.once('error', reject))
+  missing.catch(() => {})
+  const connection = new AcpConnection(child, {
+    notification: () => {},
+    request: (frame) => connection.reject(frame.id, JSON_RPC_METHOD_NOT_FOUND, 'Method not found'),
+    error: () => {},
+    exit: () => {}
+  })
+  const asked = (async (): Promise<T> => {
+    await connection.request('initialize', initializeParams)
+    const opened = object(await connection.request('session/new', { cwd, mcpServers: [] }))
+    const sessionId = text(opened.sessionId)
+    if (!sessionId) throw new Error('The agent returned no session id')
+    return read({
+      sessionId,
+      opened,
+      request: (method, params) => connection.request(method, params)
+    })
+  })()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The agent did not answer in time')), timeoutMs)
+  })
+  try {
+    return await Promise.race([asked, missing, late])
+  } finally {
+    clearTimeout(timer)
+    asked.catch(() => {})
+    await connection.close()
+  }
+}
+
 export class AcpAdapter implements SessionAdapter {
   readonly id: string
   readonly provider: string
@@ -618,6 +712,7 @@ export class AcpAdapter implements SessionAdapter {
   private readonly ladder: ModeLadder | undefined
   private readonly openNotice: ((meta: unknown) => string | null) | undefined
   private readonly signInHint: string | undefined
+  private readonly keepsOnLoad: boolean
 
   constructor(spec: AcpAgentSpec) {
     this.id = spec.id
@@ -629,6 +724,7 @@ export class AcpAdapter implements SessionAdapter {
     this.ladder = spec.sessionOptions === true ? spec.ladder : undefined
     this.openNotice = spec.openNotice
     this.signInHint = spec.signInHint
+    this.keepsOnLoad = spec.keepsOnLoad === true
   }
 
   /** Dynamic capabilities negotiated during `initialize` (falls back to static `images`). */
@@ -859,7 +955,9 @@ export class AcpAdapter implements SessionAdapter {
     const option = modelOption(state)
     const models = modelChoices(option)
     if (!this.sessionOptions) return models
-    // The agent says the levels of the model the session is on, and no other's.
+    // The level option says the levels of the model the session is on, in the
+    // agent's own names; any other model keeps the levels the agent said of
+    // it (`modelChoices`), and none where it said none (`agy acp`).
     const efforts = (levelOption(state)?.choices ?? []).map((choice) => ({
       id: choice.value,
       label: choice.name || choice.value
@@ -956,6 +1054,7 @@ export class AcpAdapter implements SessionAdapter {
       state.authMethods = parseAuthMethods(init.authMethods)
       const resume = state.options.resume
       let opened: Record<string, unknown> | undefined
+      let loaded = false
       if (resume && state.agentCapabilities.loadSession === true) {
         state.loading = true
         try {
@@ -971,6 +1070,7 @@ export class AcpAdapter implements SessionAdapter {
             )
           )
           state.sessionId = resume
+          loaded = true
         } catch (error) {
           if (state.ended || state.closing) return
           state.history = []
@@ -1019,7 +1119,10 @@ export class AcpAdapter implements SessionAdapter {
       // one it does not have (2.3.0): said once, and kept in the past, since
       // a pane drawn after the handshake (a tab opened in the background, the
       // separate server's queue let go first) reads only that.
-      const asked = state.options.model
+      // A session loaded back that keeps its own (`keepsOnLoad`) is asked for
+      // no model and no level: what it says it runs on is what the chat shows.
+      const kept = loaded && this.keepsOnLoad
+      const asked = kept ? undefined : state.options.model
       const option = modelOption(state)
       const variant =
         this.sessionOptions && asked && option && !option.values.includes(asked)
@@ -1031,7 +1134,7 @@ export class AcpAdapter implements SessionAdapter {
         else this.notice(state, modelMismatch(this.label, wanted, option?.currentValue))
       }
       // After the model, whose change puts the level back on that model's own.
-      if (this.sessionOptions) await this.setStartEffort(state, variant?.level)
+      if (this.sessionOptions && !kept) await this.setStartEffort(state, variant?.level)
       await this.setStartMode(state)
       if (this.sessionOptions && !(await this.heldTheMode(state))) return
       if (this.sessionOptions && !state.ended && !state.closing) {

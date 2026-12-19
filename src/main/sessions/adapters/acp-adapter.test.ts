@@ -2512,7 +2512,7 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
     })
   })
 
-  it("lists the models, the current one with its thinking levels, and sets a level through 'thinking'", async () => {
+  it("lists the models, each with its own thinking levels, and sets a level through 'thinking'", async () => {
     const s = await vibe({})
     expect(await s.adapter.models(s.handle)).toEqual([
       {
@@ -2524,7 +2524,16 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
           { id: 'high', label: 'High' }
         ]
       },
-      { id: 'stand-in-small', label: 'Stand-in Small' }
+      // A model the session is not on, by the levels Vibe says of it
+      // (`_meta.thinking_levels`): what the chat offers before a switch.
+      {
+        id: 'stand-in-small',
+        label: 'Stand-in Small',
+        efforts: [
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' }
+        ]
+      }
     ])
     s.adapter.write(s.handle, { type: 'set_effort', effort: 'high' })
     await expect
