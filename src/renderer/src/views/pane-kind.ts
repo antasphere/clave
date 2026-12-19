@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useRegistry } from './store'
 import { implemented } from './native-views'
 import { resolveView } from './resolution'
+import { findById } from '../lib/by-id'
 
 type RegistryState = ReturnType<typeof useRegistry.getState>
 
@@ -9,7 +10,7 @@ type RegistryState = ReturnType<typeof useRegistry.getState>
  *  for it. RegisteredSessionView renders by this rule, and TerminalGrid reads
  *  it to hide a terminal pane differently from a view pane (see its tile loop). */
 export function paneIsTerminal(registry: RegistryState, sessionId: string): boolean {
-  const session = registry.sessions.find((s) => s.id === sessionId)
+  const session = findById(registry.sessions, sessionId)
   return (
     !session || session.transport === 'pty' || !resolveView(session, registry.plugins, implemented)
   )
@@ -20,7 +21,7 @@ export function paneIsTerminal(registry: RegistryState, sessionId: string): bool
 export function useViewPaneIds(): ReadonlySet<string> {
   const key = useRegistry((r) =>
     r.sessions
-      .filter((s) => !paneIsTerminal(r, s.id))
+      .filter((s) => s.transport !== 'pty' && !!resolveView(s, r.plugins, implemented))
       .map((s) => s.id)
       .join('\n')
   )
@@ -31,7 +32,7 @@ export function useViewPaneIds(): ReadonlySet<string> {
  *  dock what its agent waits on (a tool to allow, questions to answer). A
  *  surface view or the terminal fallback has no such dock. */
 export function paneHasDock(registry: RegistryState, sessionId: string): boolean {
-  const session = registry.sessions.find((s) => s.id === sessionId)
+  const session = findById(registry.sessions, sessionId)
   if (!session || session.transport === 'pty') return false
   const view = resolveView(session, registry.plugins, implemented)
   return view !== undefined && implemented.has(view)
@@ -42,7 +43,11 @@ export function paneHasDock(registry: RegistryState, sessionId: string): boolean
 export function useDockPaneIds(): ReadonlySet<string> {
   const key = useRegistry((r) =>
     r.sessions
-      .filter((s) => paneHasDock(r, s.id))
+      .filter((s) => {
+        if (s.transport === 'pty') return false
+        const view = resolveView(s, r.plugins, implemented)
+        return view !== undefined && implemented.has(view)
+      })
       .map((s) => s.id)
       .join('\n')
   )

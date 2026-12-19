@@ -363,7 +363,6 @@ function SessionGroupItemImpl({
 export const SessionGroupItem = memo(SessionGroupItemImpl, (prev, next) => {
   if (
     prev.group !== next.group ||
-    prev.focusedSessionId !== next.focusedSessionId ||
     prev.allSelected !== next.allSelected ||
     prev.dimmed !== next.dimmed ||
     prev.forceEditing !== next.forceEditing ||
@@ -373,12 +372,23 @@ export const SessionGroupItem = memo(SessionGroupItemImpl, (prev, next) => {
   ) {
     return false
   }
-  const relevantIds = [
-    ...next.group.sessionIds,
-    ...next.group.terminals.map((t) => t.sessionId).filter((id): id is string => !!id)
-  ]
-  for (const id of relevantIds) {
+  if (prev.focusedSessionId !== next.focusedSessionId) {
+    const terminals = next.group.terminals
+    const prevFocused = terminals.some(
+      (t) => !!t.sessionId && t.sessionId === prev.focusedSessionId
+    )
+    const nextFocused = terminals.some(
+      (t) => !!t.sessionId && t.sessionId === next.focusedSessionId
+    )
+    if (prevFocused || nextFocused) return false
+  }
+  for (let i = 0; i < next.group.sessionIds.length; i++) {
+    const id = next.group.sessionIds[i]
     if (prev.aliveSessionIds.has(id) !== next.aliveSessionIds.has(id)) return false
+  }
+  for (let i = 0; i < next.group.terminals.length; i++) {
+    const id = next.group.terminals[i].sessionId
+    if (id && prev.aliveSessionIds.has(id) !== next.aliveSessionIds.has(id)) return false
   }
   return true
 })

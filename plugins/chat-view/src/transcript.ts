@@ -33,6 +33,7 @@ export function useTranscriptEnd(
 ): TranscriptEnd {
   const scroll = useRef<HTMLDivElement>(null)
   const stuck = useRef(true)
+  const needsPin = useRef(false)
   const gliding = useRef(false)
   const held = useRef<number | null>(null)
   const [away, setAway] = useState(false)
@@ -80,15 +81,28 @@ export function useTranscriptEnd(
   }, [entries, visible])
   useEffect(() => {
     const el = scroll.current
-    if (visible && el && stuck.current) el.scrollTop = el.scrollHeight
+    if (!visible || !el || !stuck.current) return
+    if (needsPin.current) {
+      needsPin.current = false
+      el.scrollTop = el.scrollHeight
+    }
   }, [entries, visible])
   useEffect(() => {
     if (!visible) return
     // Chromium can restore a hidden scroller's DOM offset without a new
     // scroll event. The virtualiser still holds its hidden offset of zero;
     // let it read the restored position after the reveal has been laid out.
-    const frame = requestAnimationFrame(() => scroll.current?.dispatchEvent(new Event('scroll')))
-    return () => cancelAnimationFrame(frame)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => {
+        const el = scroll.current
+        if (el && (el.scrollTop > 0 || !stuck.current)) el.dispatchEvent(new Event('scroll'))
+      }, 0)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }, [visible])
   useEffect(() => {
     const el = scroll.current
@@ -101,11 +115,19 @@ export function useTranscriptEnd(
       measure()
     }
     const observer = new ResizeObserver(() => {
-      if (el.clientHeight === 0) return
-      if (stuck.current) el.scrollTop = el.scrollHeight
+      const clientHeight = el.clientHeight
+      if (clientHeight === 0) return
+      if (stuck.current) {
+        const scrollHeight = el.scrollHeight
+        const target = Math.max(0, scrollHeight - clientHeight)
+        if (el.scrollTop < target - 1) el.scrollTop = scrollHeight
+        lastTop.current = target
+        lastHeight.current = scrollHeight
+        return
+      }
       measure()
     })
-    el.addEventListener('scroll', onScroll)
+    el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('scrollend', onScrollEnd)
     observer.observe(el)
     // The content too: virtualised rows are laid out at an estimate and grow
@@ -120,6 +142,7 @@ export function useTranscriptEnd(
   }, [measure, visible])
   const stick = useCallback(() => {
     stuck.current = true
+    needsPin.current = true
     setAway(false)
   }, [])
   const jump = useCallback(() => {

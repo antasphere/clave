@@ -8,7 +8,12 @@ import type {
 import type { Attachment } from '../../../src/shared/attachments'
 import { inputRequestMeta } from '@clave/contract/input-kinds'
 import { formMessageMarker } from '../../../src/shared/form-message'
-import { holdStatusTail, readStatusCard, type StatusCard } from '../../../src/shared/status-card'
+import {
+  holdStatusTail,
+  readStatusCard,
+  STATUS_FENCE,
+  type StatusCard
+} from '../../../src/shared/status-card'
 import { sameId } from './models'
 
 export type ChatEvent = SessionEvent
@@ -247,6 +252,25 @@ export type AnswerEntry = Extract<Entry, { kind: 'assistant' }>
  *  the one rule every reader of an answer asks, never `text` alone. */
 export const hasContent = (entry: AnswerEntry): boolean =>
   entry.text.trim() !== '' || entry.card !== undefined
+interface CleanTailState {
+  /** First up to 4 chars of the last line of `entry.text`. */
+  linePrefix: string
+  /** Last up to `STATUS_FENCE.length - 1` chars of `entry.text`. */
+  tail: string
+}
+
+const STATUS_TAIL_LEN = STATUS_FENCE.length - 1
+const MAYBE_FENCE_PREFIX_RE = /^ {0,3}[`~]/
+/** Tracks streaming assistant entries proven to contain no `clave-status` tag
+ *  and no held tail so subsequent deltas run in O(delta.length) without
+ *  scanning or flattening the entire accumulated message string. */
+const cleanTailCache = new WeakMap<AnswerEntry, CleanTailState>()
+
+function linePrefixOf(text: string): string {
+  const nl = text.lastIndexOf('\n')
+  return text.slice(nl + 1, nl + 5)
+}
+
 /** An answer still being written, with `full` its whole text so far: the
  *  words to show now and the tail held back while it may be the status
  *  block. */
@@ -254,14 +278,97 @@ function streamAnswer(answer: AnswerEntry, full: string): AnswerEntry {
   const { held: _held, ...rest } = answer
   void _held
   const { body, held } = holdStatusTail(full)
-  return { ...rest, text: body, final: false, ...(held ? { held } : {}) }
+  const next: AnswerEntry = { ...rest, text: body, final: false, ...(held ? { held } : {}) }
+  if (!held && !full.includes(STATUS_FENCE)) {
+    cleanTailCache.set(next, {
+      linePrefix: linePrefixOf(full),
+      tail: full.slice(-STATUS_TAIL_LEN)
+    })
+  }
+  return next
 }
+
+/** Scalar lineage metadata populated on append-only assistant text deltas so
+ *  `unfinishedTextOnly` can verify prefix/text invariance in O(1) without
+ *  retaining predecessor arrays/entries or flattening 90KB strings. */
+let nextLineageId = 1
+const entryPrefixId = new WeakMap<Entry[], number>()
+const answerLineage = new WeakMap<AnswerEntry, { id: number; len: number }>()
+
+export function hasSameEntryPrefix(before: Entry[], after: Entry[]): boolean {
+  if (before === after) return true
+  if (before.length !== after.length) return false
+  const a = entryPrefixId.get(before)
+  if (a === undefined) return false
+  return a === entryPrefixId.get(after)
+}
+
+export function isAppendedAnswer(before: AnswerEntry, after: AnswerEntry): boolean {
+  const a = answerLineage.get(before)
+  if (a === undefined) return false
+  const b = answerLineage.get(after)
+  return b !== undefined && a.id === b.id && b.len > a.len
+}
+
+function tagEntryPrefix(before: Entry[], after: Entry[]): void {
+  let id = entryPrefixId.get(before)
+  if (id === undefined) {
+    id = nextLineageId++
+    entryPrefixId.set(before, id)
+  }
+  entryPrefixId.set(after, id)
+}
+
+/** Incremental fast path for appending `delta` to an open assistant answer. */
+function streamAnswerDelta(last: AnswerEntry, delta: string): AnswerEntry {
+  const cached = last.held === undefined ? cleanTailCache.get(last) : undefined
+  if (cached) {
+    const boundary = cached.tail + delta
+    if (!boundary.includes(STATUS_FENCE)) {
+      const nl = delta.lastIndexOf('\n')
+      const nextLinePrefix =
+        nl >= 0
+          ? delta.slice(nl + 1, nl + 5)
+          : cached.linePrefix.length >= 4
+            ? cached.linePrefix
+            : (cached.linePrefix + delta).slice(0, 4)
+      if (!MAYBE_FENCE_PREFIX_RE.test(nextLinePrefix)) {
+        const next: AnswerEntry = { ...last, text: last.text + delta, final: false }
+        cleanTailCache.set(next, {
+          linePrefix: nextLinePrefix,
+          tail: boundary.slice(-STATUS_TAIL_LEN)
+        })
+        if (delta.length > 0) {
+          let meta = answerLineage.get(last)
+          if (meta === undefined) {
+            meta = { id: nextLineageId++, len: last.text.length }
+            answerLineage.set(last, meta)
+          }
+          answerLineage.set(next, { id: meta.id, len: next.text.length })
+        }
+        return next
+      }
+    }
+  }
+  return streamAnswer(last, last.text + (last.held ?? '') + delta)
+}
+
 /** An answer once nothing more of it will come, with `full` its whole text:
  *  its card taken out when it ends on one, and otherwise every word it
  *  wrote, what was held included. Nothing an agent wrote is ever lost. */
-function settleAnswer(answer: AnswerEntry, full = answer.text + (answer.held ?? '')): AnswerEntry {
+function settleAnswer(
+  answer: AnswerEntry,
+  full = answer.text + (answer.held ?? ''),
+  delta?: string
+): AnswerEntry {
   const { held: _held, ...rest } = answer
   void _held
+  if (delta !== undefined && answer.held === undefined) {
+    const cached = cleanTailCache.get(answer)
+    if (cached && !(cached.tail + delta).includes(STATUS_FENCE)) {
+      return { ...rest, text: full, final: true }
+    }
+  }
   const { body, card } = readStatusCard(full)
   return card ? { ...rest, text: body, card, final: true } : { ...rest, text: full, final: true }
 }
@@ -683,6 +790,7 @@ export function reduceConversation(state: Conversation, action: Action): Convers
   // the run the conversation was on, as if the agent had made them itself.
   if ('parent' in event && event.parent) return state
   const entries = [...state.entries]
+  let updatedLastOnly = false
   switch (event.type) {
     case 'user_message':
       // A form's approve or skip, written to the agent as the reader's message
@@ -706,10 +814,10 @@ export function reduceConversation(state: Conversation, action: Action): Convers
       // block it ends on becomes its card.
       const last = entries.at(-1)
       if (last?.kind === 'assistant' && !last.final) {
-        const full = last.text + (last.held ?? '') + event.delta
         entries[entries.length - 1] = event.final
-          ? settleAnswer(last, full)
-          : streamAnswer(last, full)
+          ? settleAnswer(last, last.text + (last.held ?? '') + event.delta, event.delta)
+          : streamAnswerDelta(last, event.delta)
+        updatedLastOnly = true
       } else if (event.delta === '' && event.final) {
         // The turn's closing frame after a tool call: it closes the last open
         // answer and never opens an empty one of its own.
@@ -845,7 +953,10 @@ export function reduceConversation(state: Conversation, action: Action): Convers
   // back: it answers something, so what it answers shows again.
   const taken = entries.findLastIndex((e) => e.kind === 'user')
   const takenBack = entries[taken]
-  if (takenBack?.kind === 'user' && takenBack.withdrawn && answeredSince(entries))
+  if (takenBack?.kind === 'user' && takenBack.withdrawn && answeredSince(entries)) {
     entries[taken] = { ...takenBack, withdrawn: undefined }
+    updatedLastOnly = false
+  }
+  if (updatedLastOnly) tagEntryPrefix(state.entries, entries)
   return { ...state, entries }
 }

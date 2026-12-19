@@ -1,48 +1,33 @@
 import * as React from 'react'
-import * as ScrollAreaPrimitive from '@radix-ui/react-scroll-area'
 import { cn } from '../lib/utils'
 
+/** Native scroll container styled by the global thin-scrollbar rules in
+ *  system.css. Keeps the `[data-radix-scroll-area-viewport]` attribute and
+ *  inner content wrapper without Radix's per-frame rAF scroll-polling loop. */
 const ScrollArea = React.forwardRef<
-  React.ComponentRef<typeof ScrollAreaPrimitive.Root>,
-  React.ComponentPropsWithoutRef<typeof ScrollAreaPrimitive.Root> & {
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement> & {
     viewportRef?: React.Ref<HTMLDivElement>
   }
 >(({ className, children, viewportRef, ...props }, ref) => (
-  <ScrollAreaPrimitive.Root
-    ref={ref}
-    className={cn('relative overflow-hidden', className)}
-    {...props}
-  >
-    <ScrollAreaPrimitive.Viewport
+  <div ref={ref} className={cn('relative overflow-hidden', className)} {...props}>
+    <div
       ref={viewportRef}
-      className="h-full w-full rounded-[inherit] overscroll-contain [&>div]:!block"
+      data-radix-scroll-area-viewport=""
+      className="h-full w-full rounded-[inherit] overflow-y-auto overflow-x-hidden overscroll-contain"
     >
-      {children}
-    </ScrollAreaPrimitive.Viewport>
-    <ScrollBar />
-    <ScrollAreaPrimitive.Corner />
-  </ScrollAreaPrimitive.Root>
+      <div>{children}</div>
+    </div>
+  </div>
 ))
-ScrollArea.displayName = ScrollAreaPrimitive.Root.displayName
+ScrollArea.displayName = 'ScrollArea'
 
 const ScrollBar = React.forwardRef<
-  React.ComponentRef<typeof ScrollAreaPrimitive.ScrollAreaScrollbar>,
-  React.ComponentPropsWithoutRef<typeof ScrollAreaPrimitive.ScrollAreaScrollbar>
->(({ className, orientation = 'vertical', ...props }, ref) => (
-  <ScrollAreaPrimitive.ScrollAreaScrollbar
-    ref={ref}
-    orientation={orientation}
-    className={cn(
-      'flex touch-none select-none transition-colors',
-      orientation === 'vertical' && 'h-full w-1.5 border-l border-l-transparent p-[1px]',
-      orientation === 'horizontal' && 'h-1.5 flex-col border-t border-t-transparent p-[1px]',
-      className
-    )}
-    {...props}
-  >
-    <ScrollAreaPrimitive.ScrollAreaThumb className="relative flex-1 rounded-full bg-[var(--scrollbar-thumb)] hover:bg-[var(--scrollbar-thumb-hover)]" />
-  </ScrollAreaPrimitive.ScrollAreaScrollbar>
-))
-ScrollBar.displayName = ScrollAreaPrimitive.ScrollAreaScrollbar.displayName
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement> & {
+    orientation?: 'vertical' | 'horizontal'
+  }
+>(() => null)
+ScrollBar.displayName = 'ScrollBar'
 
 export { ScrollArea, ScrollBar }

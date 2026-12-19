@@ -12,7 +12,19 @@ import { ChatMarkdownContext } from './chat-markdown-helpers'
 import type { ConversationReader, HistorySource } from './conversation-reader'
 /** The Terminal view: a third reading of a session, started as a copy of
  *  `ChatView` and diverging from it on purpose. Shares its props with Chat. */
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type RefObject,
+  type SetStateAction
+} from 'react'
+import { findById } from '../../../src/renderer/src/lib/by-id'
+import { getSessionDraft, setSessionDraft } from '../../../src/renderer/src/views/draft-store'
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -23,6 +35,7 @@ import {
   XMarkIcon
 } from '@heroicons/react/24/outline'
 import type {
+  AgentState,
   HistoryItem,
   PermissionModeOption,
   SessionEvent,
@@ -92,7 +105,7 @@ import { Attachments } from './Attachments'
 import { useComposerFocus } from './focus'
 import { useMessageHistory } from './history'
 import { useTranscriptEnd } from './transcript'
-import { usePresentation } from './presentation'
+import { useThrottledConversation } from './presentation'
 import { TranscriptRows } from './rows'
 import { JumpToEnd } from './JumpToEnd'
 import { useEarlier, type EarlierPage } from './earlier'
@@ -105,7 +118,7 @@ import {
   MAX_TOTAL_IMAGE_BYTES,
   type Attachment
 } from '../../../src/shared/attachments'
-import { dropCardCopy, useComposerAttachments } from './composer-attachments'
+import { dropCardCopy, useComposerAttachments, type Preparation } from './composer-attachments'
 import { WaitingStack } from './WaitingStack'
 import { sendsWhileWorking, takenBack, useWaitingReturns } from './waiting'
 import { DropDrawing } from './DropDrawing'
@@ -274,7 +287,7 @@ type TurnRows = { key: string; block: Row }[]
  *  its row, so the pinned question stays sticky within its own exchange. An
  *  exchange the column gained at its end arrives (`TranscriptRows`), and so
  *  does every block that joins it while it stays mounted. */
-function TerminalTurn({
+const TerminalTurn = memo(function TerminalTurn({
   rows,
   first,
   arriving,
@@ -302,7 +315,220 @@ function TerminalTurn({
       </section>
     </div>
   )
-}
+})
+
+const TerminalComposerForm = memo(function TerminalComposerForm({
+  sessionId,
+  provider,
+  visible,
+  closed,
+  state,
+  sending,
+  filesBlocked,
+  hostPanels,
+  entries,
+  permissionMode,
+  textarea,
+  dragging,
+  attachments,
+  preparations,
+  imagesSupported,
+  changeAttachments,
+  withdraw,
+  onDraftChange,
+  addFiles,
+  onSend,
+  onInterrupt,
+  switchMode,
+  onOpenPanel,
+  waitingSlot
+}: {
+  sessionId: string
+  provider: string
+  visible: boolean
+  closed: boolean
+  state: AgentState
+  sending: boolean
+  filesBlocked: boolean
+  hostPanels: boolean
+  entries: Entry[] | (() => Entry[])
+  permissionMode: ReturnType<typeof reduceConversation>['permissionMode']
+  textarea: RefObject<HTMLTextAreaElement | null>
+  dragging: 'files' | 'paths' | null
+  attachments: Attachment[]
+  preparations: Preparation[]
+  imagesSupported: boolean
+  changeAttachments: (next: Attachment[]) => void
+  withdraw: (id: string) => void
+  onDraftChange: (next: string) => void
+  addFiles: (sources: (File | string)[]) => Promise<void>
+  onSend: (text: string) => Promise<void>
+  onInterrupt: () => void
+  switchMode: (mode: string) => void
+  onOpenPanel: (panel: HostPanel) => void
+  waitingSlot: React.JSX.Element
+}): React.JSX.Element {
+  const { draft, setDraft, clearBrowsing, recall } = useMessageHistory(sessionId, entries, visible)
+  const slashKeys = useRef<((event: React.KeyboardEvent) => boolean) | null>(null)
+  const bindSlashKeys = useCallback(
+    (handler: ((event: React.KeyboardEvent) => boolean) | null): void => {
+      slashKeys.current = handler
+    },
+    []
+  )
+  const [slashDismissed, setSlashDismissed] = useState<string | null>(null)
+  const query = closed ? null : slashQuery(draft)
+  const slashOpen = query !== null && slashDismissed !== draft
+  const pickCommand = useCallback(
+    (command: CommandOption): void => {
+      const picked = hostPanels ? hostPanelOf(command.name) : null
+      if (picked) {
+        setSlashDismissed('')
+        onOpenPanel(picked)
+        return
+      }
+      setDraft(command.insert)
+      setSlashDismissed(command.insert)
+      textarea.current?.focus()
+    },
+    [hostPanels, onOpenPanel, setDraft, textarea]
+  )
+  const closeSlash = useCallback((): void => setSlashDismissed(draft), [draft])
+  const hasDraft = !!draft.trim() || attachments.length > 0
+  const showInterrupt = state === 'working' && !(sendsWhileWorking(provider) && hasDraft)
+  return (
+    <>
+      {slashOpen && (
+        <div className="chat-slash-anchor">
+          <SlashMenu
+            sessionId={sessionId}
+            query={query}
+            onPick={pickCommand}
+            onClose={closeSlash}
+            bind={bindSlashKeys}
+          />
+        </div>
+      )}
+      {waitingSlot}
+      {(attachments.length > 0 || preparations.length > 0) && (
+        <div className="chat-composer-files term-files">
+          <Attachments
+            files={attachments}
+            imagesSupported={imagesSupported}
+            onChange={changeAttachments}
+          />
+          {preparations.length > 0 && (
+            <ul className="chat-attachments" aria-label="Preparing files">
+              {preparations.map((item) => (
+                <li
+                  key={item.id}
+                  className="chat-attachment"
+                  data-issue={item.error ? 'true' : undefined}
+                >
+                  <span className="chat-attachment-text" role={item.error ? 'alert' : 'status'}>
+                    <span className="chat-attachment-name">{item.name}</span>
+                    <span className="chat-attachment-hint">{item.error ?? 'Preparing…'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="chat-turn-copy chat-attachment-remove"
+                    aria-label={`Remove ${item.name}`}
+                    title="Remove"
+                    onClick={() => withdraw(item.id)}
+                  >
+                    <XMarkIcon />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <form
+        className="term-prompt"
+        data-dragging={dragging === 'paths' ? 'true' : undefined}
+        onSubmit={(event) => {
+          event.preventDefault()
+          void onSend(draft)
+        }}
+      >
+        <span className="term-caret" aria-hidden="true">
+          ❯
+        </span>
+        <textarea
+          ref={textarea}
+          rows={1}
+          aria-label="Message"
+          placeholder={state === 'ended' ? 'This session has ended' : 'Try "fix typecheck errors"'}
+          value={draft}
+          disabled={closed}
+          onChange={(event) => {
+            clearBrowsing()
+            onDraftChange(event.target.value)
+          }}
+          onPaste={(event) => {
+            // A pasted screenshot is a file on the clipboard; text pastes as text.
+            const files = Array.from(event.clipboardData.files)
+            if (!files.length) return
+            event.preventDefault()
+            void addFiles(files)
+          }}
+          onKeyDown={(event) => {
+            if (slashOpen && slashKeys.current?.(event)) {
+              event.preventDefault()
+              event.stopPropagation()
+              return
+            }
+            const recalled = recall(event)
+            if (recalled !== null) {
+              setSlashDismissed(recalled)
+              return
+            }
+            // Shift+Tab cycles the permission mode, as it does in the TUI.
+            if (event.key === 'Tab' && event.shiftKey && permissionMode) {
+              event.preventDefault()
+              const next = nextPermissionMode(permissionMode.mode, permissionMode.modes)
+              if (next) switchMode(next)
+              return
+            }
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              void onSend(draft)
+            } else if (event.key === 'Enter' && event.shiftKey && !event.nativeEvent.isComposing) {
+              // A new line inside a list item carries the list on.
+              const el = event.currentTarget
+              const next = continueList(el.value, el.selectionStart, el.selectionEnd)
+              if (!next) return
+              event.preventDefault()
+              // The DOM first, caret included, so the next keystroke lands
+              // in the right place even before React has re-rendered; the
+              // draft then matches the field and React leaves it alone.
+              el.value = next.text
+              el.setSelectionRange(next.caret, next.caret)
+              setDraft(next.text)
+            }
+          }}
+        />
+        {/* One button that turns from send to stop and back, never two
+            swapped: the same element keeps its place and its transitions,
+            so the change of kind is a crossfade, not a pop. Both glyphs are
+            in it; the stylesheet shows the one the kind calls for. */}
+        <button
+          type={showInterrupt ? 'button' : 'submit'}
+          className="chat-send"
+          data-kind={showInterrupt ? 'stop' : 'send'}
+          aria-label={showInterrupt ? 'Interrupt' : 'Send message'}
+          title={showInterrupt ? 'Interrupt' : 'Send (Enter)'}
+          disabled={!showInterrupt && (closed || sending || !hasDraft || filesBlocked)}
+          onClick={showInterrupt ? onInterrupt : undefined}
+        >
+          <ArrowUpIcon data-glyph="send" />
+          <StopIcon data-glyph="stop" />
+        </button>
+      </form>
+    </>
+  )
+})
 /** One block as this view draws it. A card of working notes draws the
  *  blocks inside it through the same function, so a note reads as a note
  *  and a run of tools opens as it does anywhere else; nothing inside a
@@ -339,17 +565,38 @@ function TermBlock({
   if (block.kind === 'approval-group') return <ApprovalRun id={key} group={block} />
   return <EntryRow entry={block} onError={onError} />
 }
+const EMPTY_LIVE_CARDS: ReadonlySet<Entry> = new Set<Entry>()
+const EMPTY_FLOATING_TAIL: Extract<Entry, { kind: 'permission' }>[] = []
+const EMPTY_STRING_SET = new Set<string>()
+const EMPTY_EXCHANGE_INDEX: ReturnType<typeof indexExchanges> = new Map()
+const EMPTY_TIMELINE_DIGESTS: Array<{
+  key: string
+  messages: ReturnType<typeof digestMessages>
+}> = []
+const EMPTY_STRETCH_DIGESTS: Array<{
+  key: string
+  notes: ReturnType<typeof digestNotes>['notes']
+  tools: number
+}> = []
+
 export function TerminalView({
   session,
   onState,
   visible = true,
   active = visible
 }: ChatViewProps): React.JSX.Element {
-  const [conversation, dispatch] = useReducer(reduceConversation, {
-    ...emptyConversation,
-    state: session.state
-  })
-  const presentation = usePresentation(conversation, visible)
+  const {
+    conversation,
+    presentation,
+    dispatch,
+    getLatest: getLatestConversation
+  } = useThrottledConversation(
+    () => ({
+      ...emptyConversation,
+      state: session.state
+    }),
+    visible
+  )
   // The status line's own reading of the same stream: context and subagents.
   const [status, dispatchStatus] = useReducer(
     (current: TerminalStatus, event: SessionEvent) => reduceStatus(current, event),
@@ -384,7 +631,11 @@ export function TerminalView({
   const pastReader = useRef<ConversationReader | null>(null)
   // The draft is the host's, per session, so it survives this view being
   // unmounted and mounted again (PRDCT-2620); the attachments stay here.
-  const { draft, setDraft, recall } = useMessageHistory(session.id, conversation.entries)
+  // Live draft keystrokes stay isolated inside TerminalComposerForm.
+  const setDraft = useCallback(
+    (value: SetStateAction<string>): void => setSessionDraft(session.id, value),
+    [session.id]
+  )
   const [imagesSupported, setImagesSupported] = useState(false)
   const [sending, setSending] = useState(false)
   // A files drag over the pane, for the overlay; a paths drag over the composer.
@@ -397,15 +648,6 @@ export function TerminalView({
   const textarea = useRef<HTMLTextAreaElement>(null)
   // The last message sent, so Escape can hand it back to the composer.
   const lastSent = useRef<{ text: string; attachments: Attachment[] } | null>(null)
-  // The slash menu's key handler while it is open; the textarea defers to it.
-  const slashKeys = useRef<((event: React.KeyboardEvent) => boolean) | null>(null)
-  const bindSlashKeys = useCallback(
-    (handler: ((event: React.KeyboardEvent) => boolean) | null): void => {
-      slashKeys.current = handler
-    },
-    []
-  )
-  const [slashDismissed, setSlashDismissed] = useState<string | null>(null)
   useEffect(() => {
     let live = true
     const reader = bindConversation(session.id, {
@@ -455,7 +697,7 @@ export function TerminalView({
       reader.stop()
       pastReader.current = null
     }
-  }, [session.id])
+  }, [session.id, dispatch])
   /* The pane's state is the kernel's record, the same one the sidebar follows:
      the reducer holds the last state_change the session stream carried, and a
      permission_request puts it on blocked exactly as the adapter does. The view
@@ -481,50 +723,57 @@ export function TerminalView({
       dispatchSubagents({ items: page.items })
       setBefore(page.before)
     }
-  }, [before])
+  }, [before, dispatch])
   const earlier = useEarlier(
     transcript,
     visible && before !== null,
     fetchEarlier,
     presentation.entries
   )
-  const write = async (input: SessionInput): Promise<void> => {
-    await window.electronAPI.sessionsWrite(session.id, input)
-  }
+  const write = useCallback(
+    async (input: SessionInput): Promise<void> => {
+      await window.electronAPI.sessionsWrite(session.id, input)
+    },
+    [session.id]
+  )
   const report = useCallback(
     (error: unknown): void =>
       dispatch({ event: { type: 'error', message: String(error), fatal: false } }),
-    []
+    [dispatch]
   )
   // A move of the tab to another provider (PRDCT-4300), from the chip's menu.
   const switchSource = useRef<{
-    conversation: typeof conversation
     before: number | null
     history?: HistorySource
-  }>({ conversation, before })
-  switchSource.current = { conversation, before, history: pastReader.current?.source() }
+  }>({ before })
+  switchSource.current = { before, history: pastReader.current?.source() }
   const providerSwitch = useProviderSwitch({
     session,
-    source: () => switchSource.current,
-    meta: () => ({
-      title: useViewSessionStore.getState().sessions.find((s) => s.id === session.id)?.name ?? '',
-      cwd: session.cwd,
-      model: switchSource.current.conversation.model
+    source: () => ({
+      conversation: getLatestConversation(),
+      before: switchSource.current.before,
+      history: switchSource.current.history
     }),
-    working: () => midTurn(conversation.state),
+    meta: () => ({
+      title: findById(useViewSessionStore.getState().sessions, session.id)?.name ?? '',
+      cwd: session.cwd,
+      model: getLatestConversation().model
+    }),
+    working: () => midTurn(getLatestConversation().state),
     visible,
     onError: report
   })
-  const continuedFrom = useViewSessionStore(
-    (s) => s.sessions.find((x) => x.id === session.id)?.continuedFrom
-  )
+  const continuedFrom = useViewSessionStore((s) => findById(s.sessions, session.id)?.continuedFrom)
   // /resume, /mcp and /plugin are the local host's. Remote commands stay
   // with their owning agent; the native panels use this desktop's APIs.
   const hostPanels = session.provider === 'claude' && !isRemoteKey(session.id)
-  const openPanel = (which: HostPanel): void => {
-    setDraft('')
-    setPanel(which)
-  }
+  const openPanel = useCallback(
+    (which: HostPanel): void => {
+      setDraft('')
+      setPanel(which)
+    },
+    [setDraft]
+  )
   // The pane's root, where a sidebar tab is dropped (`lib/session-drag.ts`).
   const pane = useRef<HTMLDivElement>(null)
   const {
@@ -550,11 +799,10 @@ export function TerminalView({
   // needs the reader's call on how to send it: neither, until they are settled.
   const filesBlocked =
     preparations.length > 0 || attachments.some((file) => attachmentIssue(file, imagesSupported))
-  const hasDraft = !!draft.trim() || attachments.length > 0
-  const showInterrupt = state === 'working' && !(sendsWhileWorking(session.provider) && hasDraft)
-  const send = async (): Promise<void> => {
+  const send = async (text: string): Promise<void> => {
+    const hasDraft = !!text.trim() || attachments.length > 0
     if (!ready || sending || state === 'ended' || !hasDraft || filesBlocked) return
-    const typedPanel = hostPanels ? hostPanelFor(draft) : null
+    const typedPanel = hostPanels ? hostPanelFor(text) : null
     if (typedPanel) return openPanel(typedPanel)
     const imageBytes = attachments.reduce(
       (sum, file) => sum + (file.delivery === 'image' ? file.size : 0),
@@ -562,7 +810,6 @@ export function TerminalView({
     )
     if (imageBytes > MAX_TOTAL_IMAGE_BYTES)
       return report('Images in one message must total 20 MiB or less.')
-    const text = draft
     const files = attachments
     setSending(true)
     transcript.stick()
@@ -614,7 +861,7 @@ export function TerminalView({
         return
       }
       await write({ type: 'permission_response', id, optionId, ...(answers ? { answers } : {}) })
-      const permission = conversation.entries.find(
+      const permission = getLatestConversation().entries.find(
         (entry) => entry.kind === 'permission' && entry.request.id === id
       )
       const shown =
@@ -645,10 +892,11 @@ export function TerminalView({
     // With messages waiting, the one taken back is the one the turn started
     // on, never another tab's; the last one sent waits, and comes back with
     // them (PRDCT-4566, `takenBack`).
-    const back = takenBack(conversation.entries, conversation.waiting.length > 0, lastSent.current)
+    const latest = getLatestConversation()
+    const back = takenBack(latest.entries, latest.waiting.length > 0, lastSent.current)
     if (back.withdraw) {
       dispatch({ withdraw: true })
-      if (back.message && !draft.trim() && !attachments.length) {
+      if (back.message && !getSessionDraft(session.id).trim() && !attachments.length) {
         setDraft(back.message.text)
         restore(back.message.attachments)
       }
@@ -725,30 +973,13 @@ export function TerminalView({
     report,
     remotePending
   })
-  const query = closed ? null : slashQuery(draft)
-  const slashOpen = query !== null && slashDismissed !== draft
-  const pickCommand = useCallback(
-    (command: CommandOption): void => {
-      const picked = hostPanels ? hostPanelOf(command.name) : null
-      if (picked) {
-        setSlashDismissed('')
-        setDraft('')
-        setPanel(picked)
-        return
-      }
-      setDraft(command.insert)
-      setSlashDismissed(command.insert)
-      textarea.current?.focus()
-    },
-    [hostPanels, setDraft]
-  )
   /* A picked conversation opens as a chat tab of its own, on this tab's launch
      profile and beside it; a tab that has said nothing yet gives its place to
      it (closed the way the header's Close does), so a /resume in a fresh tab
      reads as resuming right here. */
   const resumeConversation = async (entry: HistoryListEntry): Promise<void> => {
     const store = useViewSessionStore.getState()
-    const me = store.sessions.find((s) => s.id === session.id)
+    const me = findById(store.sessions, session.id)
     const group = store.groups.find((g) => g.sessionIds.includes(session.id))
     const opened = await resumeHistoryEntry(entry, {
       groupId: group?.id ?? null,
@@ -757,10 +988,9 @@ export function TerminalView({
     })
     setPanel(null)
     if (!opened) return report('Could not resume that conversation')
-    if (opened === session.id || conversation.entries.length > 0) return
+    if (opened === session.id || getLatestConversation().entries.length > 0) return
     await closeTab(session.id)
   }
-  const closeSlash = useCallback((): void => setSlashDismissed(draft), [draft])
   // Empty assistant turns (a closing frame that opened nothing) do not render;
   // consecutive tool calls fold into one row. Both views filter and group
   // through the same two functions, so a run breaks in the same place in each.
@@ -791,7 +1021,11 @@ export function TerminalView({
       block,
       key: rowKey(block, (entry) => ordinal.get(entry))
     }))
-    return { blocks: built, liveCards: live, tail: floating }
+    return {
+      blocks: built,
+      liveCards: live.size ? live : EMPTY_LIVE_CARDS,
+      tail: floating.length ? floating : EMPTY_FLOATING_TAIL
+    }
   }, [presentation.entries, presentation.first, remotePending, session.id, foldNotes, turnOver])
   // One section per exchange: the reader's message and everything answering
   // it, so a pinned question is carried off by its own section's end.
@@ -815,62 +1049,60 @@ export function TerminalView({
   // around it, for the exchange timeline's cards (`indexExchanges`).
   // The digest runs the agent the tab runs, on its account: the store's
   // record of the tab carries what the view's session does not.
-  const workspaceId = useSessionStore(
-    (s) => s.sessions.find((x) => x.id === session.id)?.workspaceId
+  const workspaceId = useSessionStore((s) => findById(s.sessions, session.id)?.workspaceId)
+  const launchProfileId = useSessionStore((s) => findById(s.sessions, session.id)?.launchProfileId)
+  const claudeProfileId = useSessionStore((s) => findById(s.sessions, session.id)?.claudeProfileId)
+  const configDir = useSessionStore((s) => findById(s.sessions, session.id)?.claudeConfigDir)
+  const launch = useMemo(
+    () => ({ workspaceId, launchProfileId, claudeProfileId, configDir }),
+    [workspaceId, launchProfileId, claudeProfileId, configDir]
   )
-  const launchProfileId = useSessionStore(
-    (s) => s.sessions.find((x) => x.id === session.id)?.launchProfileId
-  )
-  const claudeProfileId = useSessionStore(
-    (s) => s.sessions.find((x) => x.id === session.id)?.claudeProfileId
-  )
-  const configDir = useSessionStore(
-    (s) => s.sessions.find((x) => x.id === session.id)?.claudeConfigDir
-  )
+  const exchangeIndex = useMemo(() => {
+    const idx = indexExchanges(presentation.entries)
+    return idx.size ? idx : EMPTY_EXCHANGE_INDEX
+  }, [presentation.entries])
+  const timelineRecent = useMemo(() => {
+    const recent = recentTimelines(blocks)
+    return recent.size ? recent : EMPTY_STRING_SET
+  }, [blocks])
   const exchanges = useMemo(
     () => ({
       sessionId: session.id,
-      index: indexExchanges(presentation.entries),
-      launch: { workspaceId, launchProfileId, claudeProfileId, configDir },
-      recent: recentTimelines(blocks)
+      index: exchangeIndex,
+      launch,
+      recent: timelineRecent
     }),
-    [
-      session.id,
-      presentation.entries,
-      blocks,
-      workspaceId,
-      launchProfileId,
-      claudeProfileId,
-      configDir
-    ]
+    [session.id, exchangeIndex, launch, timelineRecent]
   )
   // The digests of the conversation's latest timelines, asked for by the view
   // whether or not their cards are on screen, and filed by tab (digest.ts).
-  const digestTimelines = useMemo(
-    () =>
-      blocks.flatMap(({ block, key }) => {
-        if (block.kind !== 'delivery-group' || !exchanges.recent.has(key)) return []
-        const messages = digestMessages(block, exchanges.index)
-        return [{ key: digestKey(messages), messages }]
-      }),
-    [blocks, exchanges]
-  )
+  const digestTimelines = useMemo(() => {
+    if (exchanges.recent.size === 0) return EMPTY_TIMELINE_DIGESTS
+    return blocks.flatMap(({ block, key }) => {
+      if (block.kind !== 'delivery-group' || !exchanges.recent.has(key)) return []
+      const messages = digestMessages(block, exchanges.index)
+      return [{ key: digestKey(messages), messages }]
+    })
+  }, [blocks, exchanges])
   useTimelineDigests(session.id, digestTimelines, exchanges.launch)
   // The cards of working notes: whose tab, which are titled (the latest),
   // and the titles asked for by the view, filed by tab (digest.ts).
+  const stretchRecent = useMemo(() => {
+    const recent = recentStretches(blocks)
+    return recent.size ? recent : EMPTY_STRING_SET
+  }, [blocks])
   const stretchContext = useMemo(
-    () => ({ sessionId: session.id, recent: recentStretches(blocks), launch: exchanges.launch }),
-    [session.id, blocks, exchanges.launch]
+    () => ({ sessionId: session.id, recent: stretchRecent, launch }),
+    [session.id, stretchRecent, launch]
   )
-  const stretchDigests = useMemo(
-    () =>
-      blocks.flatMap(({ block, key }) => {
-        if (block.kind !== 'work-stretch' || !stretchContext.recent.has(key)) return []
-        const { notes } = digestNotes(block)
-        return [{ key: workDigestKey(notes), notes, tools: toolCount(block) }]
-      }),
-    [blocks, stretchContext]
-  )
+  const stretchDigests = useMemo(() => {
+    if (stretchContext.recent.size === 0) return EMPTY_STRETCH_DIGESTS
+    return blocks.flatMap(({ block, key }) => {
+      if (block.kind !== 'work-stretch' || !stretchContext.recent.has(key)) return []
+      const { notes } = digestNotes(block)
+      return [{ key: workDigestKey(notes), notes, tools: toolCount(block) }]
+    })
+  }, [blocks, stretchContext])
   useStretchDigests(session.id, stretchDigests, exchanges.launch)
   const [pinQuestions, setPinQuestions] = useState(() => localStorage.getItem(PIN_KEY) !== 'off')
   const togglePin = (): void =>
@@ -911,6 +1143,73 @@ export function TerminalView({
     jump.reveal && (!searchReveal || jump.reveal.nonce > searchReveal.nonce)
       ? jump.reveal
       : searchReveal
+  const answerRef = useRef(answer)
+  answerRef.current = answer
+  const stableAnswer = useCallback(
+    (id: string, optionId: string, answers?: Record<string, string | string[]>) =>
+      answerRef.current(id, optionId, answers),
+    []
+  )
+  const questionType = useMemo(() => typingWriter(dispatch, write), [dispatch, write])
+  const questionContextValue = useMemo(
+    () => ({
+      answer: stableAnswer,
+      busy: (id: string) => !ready || state === 'ended' || pending.includes(id),
+      agent: agentNameOf(session.provider),
+      remote: isRemoteKey(session.id),
+      live: (entry: Entry) => liveCards.has(entry),
+      drafts: questionDrafts,
+      working: state === 'working',
+      // PRDCT-4210: the reader's typing reaches the form's draft
+      // by the same write, on this Mac or the session's server.
+      type: questionType
+    }),
+    [
+      stableAnswer,
+      ready,
+      state,
+      pending,
+      session.provider,
+      session.id,
+      liveCards,
+      questionDrafts,
+      questionType
+    ]
+  )
+  const sendRef = useRef(send)
+  sendRef.current = send
+  const stableSend = useCallback((text: string) => sendRef.current(text), [])
+  const interrupt = useCallback(() => {
+    void write({ type: 'interrupt' }).catch(report)
+  }, [write, report])
+  const waitingSlot = useMemo(
+    () => (
+      <WaitingStack
+        messages={conversation.waiting}
+        takes={conversation.takes}
+        agent={agentNameOf(session.provider, 'The agent')}
+        onWithdraw={(id) => void write({ type: 'withdraw_message', id }).catch(report)}
+      />
+    ),
+    [conversation.waiting, conversation.takes, session.provider, write, report]
+  )
+  const getHistoryEntries = useCallback(
+    () => getLatestConversation().entries,
+    [getLatestConversation]
+  )
+  const renderTerminalTurn = useCallback(
+    (turn: { key: string; rows: TurnRows }, index: number, arriving: boolean) => (
+      <TerminalTurn
+        key={turn.key}
+        rows={turn.rows}
+        first={index === 0}
+        arriving={arriving}
+        liveRun={liveRun}
+        onError={report}
+      />
+    ),
+    [liveRun, report]
+  )
   return withPermissionReading(
     permissionReading,
     <div
@@ -1004,23 +1303,7 @@ export function TerminalView({
                 from what it opened on by the rows it rendered before. */}
             <ChatMarkdownContext.Provider value={session.cwd}>
               <ToolDisclosure.Provider value={disclosure}>
-                <QuestionContext.Provider
-                  // PRDCT-4157: how a question card drawn in the transcript
-                  // answers: the view's own path, so a card inline and the
-                  // dock's say the same thing to the same host.
-                  value={{
-                    answer,
-                    busy: (id) => !ready || state === 'ended' || pending.includes(id),
-                    agent: agentNameOf(session.provider),
-                    remote: isRemoteKey(session.id),
-                    live: (entry) => liveCards.has(entry),
-                    drafts: questionDrafts,
-                    working: state === 'working',
-                    // PRDCT-4210: the reader's typing reaches the form's draft
-                    // by the same write, on this Mac or the session's server.
-                    type: typingWriter(dispatch, write)
-                  }}
-                >
+                <QuestionContext.Provider value={questionContextValue}>
                   <ExchangeContext.Provider value={exchanges}>
                     <StretchContext.Provider value={stretchContext}>
                       <CurrentCardContext.Provider value={current}>
@@ -1028,19 +1311,11 @@ export function TerminalView({
                           rows={turns}
                           settled={pastRead}
                           scroll={transcript.scroll}
+                          atEnd={!transcript.away}
                           reveal={reveal}
                           holdAbove={pinQuestions}
                         >
-                          {(turn, index, arriving) => (
-                            <TerminalTurn
-                              key={turn.key}
-                              rows={turn.rows}
-                              first={index === 0}
-                              arriving={arriving}
-                              liveRun={liveRun}
-                              onError={report}
-                            />
-                          )}
+                          {renderTerminalTurn}
                         </TranscriptRows>
                       </CurrentCardContext.Provider>
                     </StretchContext.Provider>
@@ -1104,8 +1379,7 @@ export function TerminalView({
           <ResumePicker
             cwd={session.cwd}
             exclude={
-              useViewSessionStore.getState().sessions.find((s) => s.id === session.id)
-                ?.claudeSessionId ?? null
+              findById(useViewSessionStore.getState().sessions, session.id)?.claudeSessionId ?? null
             }
             onPick={(entry) => void resumeConversation(entry)}
             onClose={() => {
@@ -1155,147 +1429,32 @@ export function TerminalView({
             }}
           />
         )}
-        {slashOpen && (
-          <div className="chat-slash-anchor">
-            <SlashMenu
-              sessionId={session.id}
-              query={query}
-              onPick={pickCommand}
-              onClose={closeSlash}
-              bind={bindSlashKeys}
-            />
-          </div>
-        )}
-        <WaitingStack
-          messages={conversation.waiting}
-          takes={conversation.takes}
-          agent={agentNameOf(session.provider, 'The agent')}
-          onWithdraw={(id) => void write({ type: 'withdraw_message', id }).catch(report)}
+        <TerminalComposerForm
+          sessionId={session.id}
+          provider={session.provider}
+          visible={visible}
+          closed={closed}
+          state={state}
+          sending={sending}
+          filesBlocked={filesBlocked}
+          hostPanels={hostPanels}
+          entries={getHistoryEntries}
+          permissionMode={conversation.permissionMode}
+          textarea={textarea}
+          dragging={dragging}
+          attachments={attachments}
+          preparations={preparations}
+          imagesSupported={imagesSupported}
+          changeAttachments={changeAttachments}
+          withdraw={withdraw}
+          onDraftChange={onDraftChange}
+          addFiles={addFiles}
+          onSend={stableSend}
+          onInterrupt={interrupt}
+          switchMode={switchMode}
+          onOpenPanel={openPanel}
+          waitingSlot={waitingSlot}
         />
-        {(attachments.length > 0 || preparations.length > 0) && (
-          <div className="chat-composer-files term-files">
-            <Attachments
-              files={attachments}
-              imagesSupported={imagesSupported}
-              onChange={changeAttachments}
-            />
-            {preparations.length > 0 && (
-              <ul className="chat-attachments" aria-label="Preparing files">
-                {preparations.map((item) => (
-                  <li
-                    key={item.id}
-                    className="chat-attachment"
-                    data-issue={item.error ? 'true' : undefined}
-                  >
-                    <span className="chat-attachment-text" role={item.error ? 'alert' : 'status'}>
-                      <span className="chat-attachment-name">{item.name}</span>
-                      <span className="chat-attachment-hint">{item.error ?? 'Preparing…'}</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="chat-turn-copy chat-attachment-remove"
-                      aria-label={`Remove ${item.name}`}
-                      title="Remove"
-                      onClick={() => withdraw(item.id)}
-                    >
-                      <XMarkIcon />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        <form
-          className="term-prompt"
-          data-dragging={dragging === 'paths' ? 'true' : undefined}
-          onSubmit={(event) => {
-            event.preventDefault()
-            void send()
-          }}
-        >
-          <span className="term-caret" aria-hidden="true">
-            ❯
-          </span>
-          <textarea
-            ref={textarea}
-            rows={1}
-            aria-label="Message"
-            placeholder={
-              state === 'ended' ? 'This session has ended' : 'Try "fix typecheck errors"'
-            }
-            value={draft}
-            disabled={closed}
-            onChange={(event) => onDraftChange(event.target.value)}
-            onPaste={(event) => {
-              // A pasted screenshot is a file on the clipboard; text pastes as text.
-              const files = Array.from(event.clipboardData.files)
-              if (!files.length) return
-              event.preventDefault()
-              void addFiles(files)
-            }}
-            onKeyDown={(event) => {
-              if (slashOpen && slashKeys.current?.(event)) {
-                event.preventDefault()
-                event.stopPropagation()
-                return
-              }
-              const recalled = recall(event)
-              if (recalled !== null) {
-                setSlashDismissed(recalled)
-                return
-              }
-              // Shift+Tab cycles the permission mode, as it does in the TUI.
-              if (event.key === 'Tab' && event.shiftKey && conversation.permissionMode) {
-                event.preventDefault()
-                const next = nextPermissionMode(
-                  conversation.permissionMode.mode,
-                  conversation.permissionMode.modes
-                )
-                if (next) switchMode(next)
-                return
-              }
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                void send()
-              } else if (
-                event.key === 'Enter' &&
-                event.shiftKey &&
-                !event.nativeEvent.isComposing
-              ) {
-                // A new line inside a list item carries the list on.
-                const el = event.currentTarget
-                const next = continueList(el.value, el.selectionStart, el.selectionEnd)
-                if (!next) return
-                event.preventDefault()
-                // The DOM first, caret included, so the next keystroke lands
-                // in the right place even before React has re-rendered; the
-                // draft then matches the field and React leaves it alone.
-                el.value = next.text
-                el.setSelectionRange(next.caret, next.caret)
-                setDraft(next.text)
-              }
-            }}
-          />
-          {/* One button that turns from send to stop and back, never two
-              swapped: the same element keeps its place and its transitions,
-              so the change of kind is a crossfade, not a pop. Both glyphs are
-              in it; the stylesheet shows the one the kind calls for. */}
-          <button
-            type={showInterrupt ? 'button' : 'submit'}
-            className="chat-send"
-            data-kind={showInterrupt ? 'stop' : 'send'}
-            aria-label={showInterrupt ? 'Interrupt' : 'Send message'}
-            title={showInterrupt ? 'Interrupt' : 'Send (Enter)'}
-            disabled={!showInterrupt && (closed || sending || !hasDraft || filesBlocked)}
-            onClick={
-              showInterrupt ? () => void write({ type: 'interrupt' }).catch(report) : undefined
-            }
-          >
-            <ArrowUpIcon data-glyph="send" />
-            <StopIcon data-glyph="stop" />
-          </button>
-        </form>
         {/* One line that never runs past its edge: when it is too narrow the
             items go in this order (useFitRow, the highest data-fit-drop
             first): the permission mode and the effort, rarely changed; then
@@ -1437,7 +1596,7 @@ function EndedNotice({
   sessionId: string
   exitCode?: number
 }): React.JSX.Element {
-  const host = useViewSessionStore((s) => s.sessions.find((x) => x.id === sessionId))
+  const host = useViewSessionStore((s) => findById(s.sessions, sessionId))
   const limit = !!host?.limitReported
   const proposal = host?.accountProposal ?? null
   const rungs = proposal?.rungs ?? []
