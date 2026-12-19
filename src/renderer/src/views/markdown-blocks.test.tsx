@@ -4,6 +4,10 @@ import remarkGfm from 'remark-gfm'
 import { describe, expect, it } from 'vitest'
 import { MarkdownContent } from '../../../../plugins/chat-view/src/markdown-blocks'
 import {
+  chatUrlTransform,
+  rehypeSafeHtml
+} from '../../../../plugins/chat-view/src/rehype-safe-html'
+import {
   isPlainParagraph,
   nextMarkdownSplit,
   splitMarkdownBlocks,
@@ -221,6 +225,37 @@ describe('splitMarkdownBlocks + MarkdownContent parity', () => {
         expect(splitState.blocks).toEqual(splitMarkdownBlocks(prefix))
         expect(splitHtml(prefix, true)).toBe(fullHtml(prefix))
       }
+    }
+  })
+
+  it('matches single-pass ReactMarkdown under rehypeSafeHtml for cross-block and inline HTML', () => {
+    const rehypePlugins = [rehypeSafeHtml]
+    const samples = [
+      '<details>\n<summary>Info</summary>\n\n**Body**\n\n</details>',
+      'Intro\n\n<details open>\n<summary>More</summary>\n\n- item 1\n- item 2\n\n</details>\n\nOutro',
+      '<div>\n\nParagraph inside div\n\n</div>',
+      'Press <kbd>Enter</kbd> to submit.\n\nSecond paragraph with <sub>sub</sub>.'
+    ]
+    for (const sample of samples) {
+      const expected = renderToStaticMarkup(
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          rehypePlugins={rehypePlugins}
+          urlTransform={chatUrlTransform}
+        >
+          {sample}
+        </ReactMarkdown>
+      )
+      const actual = renderToStaticMarkup(
+        <MarkdownContent
+          text={sample}
+          streaming={true}
+          rehypePlugins={rehypePlugins}
+          urlTransform={chatUrlTransform}
+          components={{}}
+        />
+      )
+      expect(actual).toBe(expected)
     }
   })
 })
