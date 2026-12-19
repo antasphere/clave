@@ -184,6 +184,8 @@ describe('serverLaunchOptionsInput', () => {
     expect(input.openProfileId('codex')).toBe('codex-chat')
     // Antigravity has a chat view too, over `agy acp`.
     expect(input.openProfileId('antigravity')).toBe('antigravity-chat')
+    // Mistral Vibe's, over `vibe-acp`.
+    expect(input.openProfileId('vibe')).toBe('vibe-chat')
     const terminal = serverLaunchOptionsInput('srv', 'Studio box', settings, {
       ...facts,
       interactionMode: 'terminal'
@@ -509,6 +511,7 @@ describe('localLaunchOptionsInput', () => {
     expect(chat.openProfileId('claude')).toBe('claude-chat')
     // Every harness has a chat view since Antigravity's (`agy acp`).
     expect(chat.openProfileId('antigravity')).toBe('antigravity-chat')
+    expect(chat.openProfileId('vibe')).toBe('vibe-chat')
     const terminal = localLaunchOptionsInput({
       ...facts,
       interactionMode: 'terminal',
@@ -517,6 +520,7 @@ describe('localLaunchOptionsInput', () => {
     })
     expect(terminal.openProfileId('claude')).toBe('builtin-claude')
     expect(terminal.openProfileId('antigravity')).toBe('builtin-antigravity')
+    expect(terminal.openProfileId('vibe')).toBe('builtin-vibe')
   })
 })
 

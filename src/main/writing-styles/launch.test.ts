@@ -96,7 +96,7 @@ describe('a spawn that runs no harness, or one that cannot take a style there', 
   })
 })
 
-describe('a Mistral Vibe terminal, which takes no style', () => {
+describe('a Mistral Vibe terminal, which takes no style, and its chat, which does', () => {
   it("takes none when it names none, the machine's default not applying", () => {
     expect(launch({ family: 'vibe', chat: false })).toEqual({ ok: true, style: null })
     expect(launch({ family: 'vibe', chat: false, named: 'none' })).toEqual({
@@ -108,8 +108,17 @@ describe('a Mistral Vibe terminal, which takes no style', () => {
   it('refuses a style it names, with why and the way out', () => {
     expect(launch({ family: 'vibe', chat: false, named: 'quiet' })).toEqual({
       ok: false,
-      reason: 'Mistral Vibe takes no writing style in a terminal tab: name no style.'
+      reason:
+        'Mistral Vibe takes no writing style in a terminal tab: open it as a chat, or name no style.'
     })
+  })
+
+  it('gives a Vibe chat the style it names, and the machine’s default when it names none', () => {
+    expect(launch({ family: 'vibe', chat: true, named: 'quiet' })).toEqual({
+      ok: true,
+      style: quiet
+    })
+    expect(launch({ family: 'vibe', chat: true })).toEqual({ ok: true, style: dense })
   })
 })
 

@@ -968,7 +968,19 @@ class PtyManager {
     if (isEvents) session.startedAt = Date.now()
     this.spawns.set(session.id, { cwd, options })
     if (isEvents && CHAT_RECORD_ADAPTERS.has(adapter.id))
-      this.writeChatRecord(adapter.id as ChatRecordAdapter, session, profileId, options, resume)
+      this.writeChatRecord(
+        adapter.id as ChatRecordAdapter,
+        session,
+        profileId,
+        // A Vibe chat's record names the policy that was picked from its
+        // first write, in Vibe's own word, as every later write-back does:
+        // never the launch's word as given (Claude's `plan`, a mode its
+        // profile asks more than), and none when nothing was picked.
+        adapter.id === 'vibe-chat'
+          ? { ...options, permissionMode: vibeChatPicked as PtySpawnOptions['permissionMode'] }
+          : options,
+        resume
+      )
     // A fresh conversation is named by its first message (the terminal path
     // reads it off the transcript; a chat tab's crosses `sessions:write`). A
     // resumed one keeps the name it was saved under. The title runs the agent

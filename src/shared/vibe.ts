@@ -172,7 +172,7 @@ export function vibeAcpProgram(program: string | undefined): string {
  * trust and gets no sentence. Clave writes nothing to Vibe's trust store: the
  * sentence says where the person decides. Vibe's terminal asks once and
  * never again about a folder that was declined, so the file that keeps the
- * choice is named too (`details.settings_path`). Null when there is nothing
+ * choice is named too (`details.settingsPath`). Null when there is nothing
  * to say.
  */
 export function vibeTrustNotice(meta: unknown): string | null {
@@ -184,13 +184,14 @@ export function vibeTrustNotice(meta: unknown): string | null {
   const said = details as Record<string, unknown>
   const names = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
-  const files = [...new Set([...names(said.detected_files), ...names(said.repo_detected_files)])]
+  // The details as vibe-acp writes them on the wire (camelCase).
+  const files = [...new Set([...names(said.detectedFiles), ...names(said.repoDetectedFiles)])]
   if (!files.length) return null
   const shown = files.slice(0, 3).map((file) => file.slice(file.lastIndexOf('/') + 1))
   const more = files.length - shown.length
   const kept =
-    typeof said.settings_path === 'string' && said.settings_path
-      ? ` A folder declined earlier is not asked about again: that choice is kept in ${said.settings_path}.`
+    typeof said.settingsPath === 'string' && said.settingsPath
+      ? ` A folder declined earlier is not asked about again: that choice is kept in ${said.settingsPath}.`
       : ''
   return `Vibe does not trust this folder, so it runs without the folder's own files (${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}). To trust it, run vibe in this folder in a terminal and accept its question, then open the chat again.${kept}`
 }

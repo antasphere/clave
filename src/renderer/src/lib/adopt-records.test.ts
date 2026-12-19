@@ -1149,3 +1149,53 @@ describe('the restore spawn brings a Mistral Vibe tab back', () => {
     expect(options).not.toHaveProperty('resumeSessionId')
   })
 })
+
+// A Vibe chat comes back on the `vibe-acp` session its record keeps, in the
+// mode that was picked; a chat with none picked runs on Vibe's own, which the
+// session keeps.
+describe('the restore spawn brings a Mistral Vibe chat back', () => {
+  const spawnOf = async (over: Partial<SessionRecord>): Promise<Record<string, unknown>> => {
+    const { attached } = placeRecords([{ ...record('r'), ...over } as SessionRecord], null)
+    await flush()
+    const options = spawnOptions.get('r') ?? {}
+    for (const answer of [...pending.values()]) answer(true)
+    await attached
+    return options
+  }
+  const chat = {
+    adapterId: 'vibe-chat',
+    transport: 'events',
+    claudeMode: false,
+    vibeMode: true,
+    vibeSessionId: '6f1d2c3b-4a5e-4f60-8b7a-9c8d7e6f5a4b',
+    launchProfileId: 'vibe-chat',
+    dangerousMode: false
+  } as const
+
+  it('on its chat profile and its session, in the mode picked', async () => {
+    const options = await spawnOf({ ...chat, permissionMode: 'accept-edits' })
+    expect(options).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      resumeSessionId: '6f1d2c3b-4a5e-4f60-8b7a-9c8d7e6f5a4b',
+      permissionMode: 'accept-edits',
+      dangerousMode: false,
+      launchProfileId: 'vibe-chat'
+    })
+  })
+
+  it('reads auto-approve on the record as the dangerous flag, no mode passed', async () => {
+    const options = await spawnOf({ ...chat, permissionMode: 'auto-approve' })
+    expect(options).toMatchObject({ dangerousMode: true, launchProfileId: 'vibe-chat' })
+    expect(options).not.toHaveProperty('permissionMode')
+  })
+
+  it("passes neither a mode nor the dangerous flag when none was picked: Vibe's own stands", async () => {
+    const options = await spawnOf({ ...chat })
+    expect(options).toMatchObject({
+      dangerousMode: false,
+      resumeSessionId: '6f1d2c3b-4a5e-4f60-8b7a-9c8d7e6f5a4b'
+    })
+    expect(options).not.toHaveProperty('permissionMode')
+  })
+})

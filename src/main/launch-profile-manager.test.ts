@@ -31,8 +31,9 @@ function withManager(
 }
 
 describe.each(eachTestPorts())('LaunchProfileManager on %s', (_name, makePorts) => {
-  // OpenCode's and Pi's saved profiles have a chat form too (lane D, PRDCT-4427).
-  it.each(['claude', 'codex', 'opencode', 'pi'] as const)(
+  // OpenCode's and Pi's saved profiles have a chat form too (lane D, PRDCT-4427),
+  // and Mistral Vibe's, run through the `vibe-acp` beside its command.
+  it.each(['claude', 'codex', 'opencode', 'pi', 'vibe'] as const)(
     'offers a %s chat variant using the saved command and arguments',
     (family) => {
       const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -212,14 +213,24 @@ it('lists event profiles only with registered adapters and hides Claude chat on 
         'codex-chat',
         'antigravity-chat',
         'opencode-chat',
-        'pi-chat'
+        'pi-chat',
+        'vibe-chat'
       ])
+      expect(
+        manager.getPreferences().customProfiles.find((profile) => profile.id === 'vibe-chat')
+      ).toMatchObject({
+        name: 'Mistral Vibe (chat)',
+        family: 'vibe',
+        command: ['vibe'],
+        adapterId: 'vibe-chat'
+      })
       Object.defineProperty(process, 'platform', { value: 'win32' })
       expect(manager.getPreferences().customProfiles.map((profile) => profile.id)).toEqual([
         'codex-chat',
         'antigravity-chat',
         'opencode-chat',
-        'pi-chat'
+        'pi-chat',
+        'vibe-chat'
       ])
       expect(() => manager.setGlobalDefault('claude', 'claude-chat')).toThrow(
         'Unknown launch profile'

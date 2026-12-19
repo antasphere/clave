@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { conversationIdOf, resumeLaunch, runtimeChoices, launchModeFields } from './runtime-choices'
+import {
+  conversationIdOf,
+  isRecordedMode,
+  recordedChatMode,
+  resumeLaunch,
+  runtimeChoices,
+  launchModeFields
+} from './runtime-choices'
 
 // PRDCT-4191: "Lane · Company AI keys" came back from a Resume in Manual on
 // opus after it had run with permissions skipped on another model. The record
@@ -287,5 +294,41 @@ describe('a Vibe record that names a mode this does not know', () => {
     expect(runtimeChoices({ vibeMode: false, permissionMode: 'nonsense' })).toEqual({
       dangerousMode: false
     })
+  })
+})
+
+describe('isRecordedMode: the modes a record may keep', () => {
+  it("takes every provider's one word and the rungs two words name", () => {
+    for (const mode of [
+      'default',
+      'acceptEdits',
+      'bypassPermissions',
+      'ask',
+      'accept-edits',
+      'smart-approve',
+      'auto-approve'
+    ])
+      expect(isRecordedMode(mode)).toBe(true)
+  })
+
+  it('refuses anything else', () => {
+    for (const value of ['', 'ask;rm', '--yolo', 'smart approve', 'a'.repeat(33), 'auto-approve-x'])
+      expect(isRecordedMode(value)).toBe(false)
+  })
+})
+
+describe('recordedChatMode: what a chat writes back of the mode it was told', () => {
+  it('writes the mode said for a chat without a ladder, and nothing for an empty one', () => {
+    expect(recordedChatMode('acceptEdits')).toBe('acceptEdits')
+    expect(recordedChatMode('')).toBeUndefined()
+    expect(recordedChatMode(null)).toBeUndefined()
+    expect(recordedChatMode(undefined)).toBeUndefined()
+  })
+
+  it('writes the pick for a chat with a ladder, and takes it back (null) when none was, whatever was said', () => {
+    expect(recordedChatMode('auto-approve', { picked: 'ask' })).toBe('ask')
+    expect(recordedChatMode('auto-approve', { picked: undefined })).toBeNull()
+    expect(recordedChatMode(null, { picked: undefined })).toBeNull()
+    expect(recordedChatMode('ask', { picked: '' })).toBeNull()
   })
 })

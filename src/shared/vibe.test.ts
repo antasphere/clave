@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
+  VIBE_LADDER,
   VIBE_MODES,
+  VIBE_SIGN_IN_HINT,
   isVibeMode,
   stricterVibeMode,
   vibeMode,
   vibeModeArgv,
   vibeProfileFlags,
-  vibeSessionDir
+  vibeAcpProgram,
+  vibeChatMode,
+  vibeChatPick,
+  vibeSessionDir,
+  vibeTrustNotice
 } from './vibe'
 
 describe("Vibe's approval policies", () => {
@@ -150,5 +156,173 @@ describe("where Vibe keeps a session's folder", () => {
       '/home/a/.vibe/logs/session/unified/0000330c-58c6-42d1-b4f8-03bb5d19466a'
     )
     expect(vibeSessionDir('/home/a/.vibe/', 'x')).toBe('/home/a/.vibe/logs/session/unified/x')
+  })
+})
+
+describe('the ladder a Vibe chat runs on', () => {
+  it('is the four policies, Ask for an unknown word, auto-approve for no option at all', () => {
+    expect(VIBE_LADDER.rungs).toBe(VIBE_MODES)
+    expect(VIBE_LADDER.ask).toBe('ask')
+    expect(VIBE_LADDER.unsaid).toBe('auto-approve')
+  })
+})
+
+describe('the policy a Vibe chat starts on', () => {
+  it('is auto-approve when the launch is dangerous, over the profile and a named mode', () => {
+    expect(vibeChatMode(['--approval-policy', 'ask'], { dangerous: true })).toBe('auto-approve')
+    expect(vibeChatMode([], { dangerous: true, mode: 'ask' })).toBe('auto-approve')
+  })
+
+  it('is the mode that was named', () => {
+    expect(vibeChatMode([], { mode: 'smart-approve' })).toBe('smart-approve')
+    expect(vibeChatMode([], { mode: 'auto-approve', dangerous: false })).toBe('auto-approve')
+  })
+
+  it("is the profile's own policy when that one asks more than the mode named", () => {
+    expect(vibeChatMode(['--approval-policy', 'ask'], { mode: 'auto-approve' })).toBe('ask')
+    expect(vibeChatMode(['--approval-policy', 'smart-approve'], { mode: 'accept-edits' })).toBe(
+      'accept-edits'
+    )
+  })
+
+  it("reads Claude's words and an unknown word in Vibe's", () => {
+    expect(vibeChatMode([], { mode: 'default' })).toBe('ask')
+    expect(vibeChatMode([], { mode: 'bypassPermissions' })).toBe('ask')
+    expect(vibeChatMode([], { mode: 'acceptEdits' })).toBe('accept-edits')
+  })
+
+  it("is the profile's own policy when nothing was named, Ask for a word that is none", () => {
+    expect(vibeChatMode(['--approval-policy', 'smart-approve'], {})).toBe('smart-approve')
+    expect(vibeChatMode(['--auto-approve'], {})).toBe('auto-approve')
+    expect(vibeChatMode(['--approval-policy', 'nonsense'], {})).toBe('ask')
+  })
+
+  it('is nothing at all when nothing was named and the profile names no policy: Vibe decides', () => {
+    expect(vibeChatMode([], {})).toBeUndefined()
+    expect(vibeChatMode(['--trust'], { mode: null })).toBeUndefined()
+    expect(vibeChatMode(['--trust'], { mode: null, dangerous: false })).toBeUndefined()
+  })
+})
+
+describe('the policy a Vibe chat records as picked', () => {
+  it('is the start policy when the launch is dangerous', () => {
+    const input = { dangerous: true }
+    expect(vibeChatPick(vibeChatMode(['--approval-policy', 'ask'], input), input)).toBe(
+      'auto-approve'
+    )
+  })
+
+  it('is the start policy when a mode was named, the stricter one when the profile asked more', () => {
+    expect(vibeChatPick('smart-approve', { mode: 'smart-approve' })).toBe('smart-approve')
+    const input = { mode: 'auto-approve' }
+    expect(vibeChatPick(vibeChatMode(['--approval-policy', 'ask'], input), input)).toBe('ask')
+  })
+
+  it('is nothing when the policy came from the profile alone, or nothing was said', () => {
+    expect(
+      vibeChatPick(vibeChatMode(['--approval-policy', 'smart-approve'], {}), {})
+    ).toBeUndefined()
+    expect(vibeChatPick(undefined, {})).toBeUndefined()
+    expect(vibeChatPick(undefined, { mode: null, dangerous: false })).toBeUndefined()
+  })
+})
+
+describe('the program a Vibe chat runs', () => {
+  it('is vibe-acp, beside a vibe named by its path', () => {
+    expect(vibeAcpProgram(undefined)).toBe('vibe-acp')
+    expect(vibeAcpProgram('vibe')).toBe('vibe-acp')
+    expect(vibeAcpProgram('/opt/tools/bin/vibe')).toBe('/opt/tools/bin/vibe-acp')
+    expect(vibeAcpProgram('./vibe')).toBe('./vibe-acp')
+  })
+
+  it('is the vibe-acp on the PATH for a wrapper', () => {
+    expect(vibeAcpProgram('/opt/tools/bin/my-vibe')).toBe('vibe-acp')
+    expect(vibeAcpProgram('vibe-wrapper')).toBe('vibe-acp')
+  })
+})
+
+describe('what a Vibe chat says of a folder Vibe does not trust', () => {
+  const untrusted = (details: Record<string, unknown>): unknown => ({
+    workspace_trust: { status: 'untrusted', details }
+  })
+
+  it('says nothing of a trusted folder, an untrusted one with no details, or one with no file', () => {
+    expect(vibeTrustNotice(undefined)).toBeNull()
+    expect(vibeTrustNotice(null)).toBeNull()
+    expect(vibeTrustNotice('untrusted')).toBeNull()
+    expect(vibeTrustNotice({ workspace_trust: { status: 'trusted', details: null } })).toBeNull()
+    expect(vibeTrustNotice({ workspace_trust: { status: 'session', details: null } })).toBeNull()
+    expect(vibeTrustNotice({ workspace_trust: { status: 'untrusted', details: null } })).toBeNull()
+    expect(
+      vibeTrustNotice(
+        untrusted({ detectedFiles: [], repoDetectedFiles: [], settingsPath: '/s/t.toml' })
+      )
+    ).toBeNull()
+  })
+
+  it('names the files and where the choice is kept, as vibe-acp 3.2.7 writes them', () => {
+    expect(
+      vibeTrustNotice(
+        untrusted({
+          cwd: '/work/project',
+          repoRoot: null,
+          detectedFiles: ['AGENTS.md'],
+          repoDetectedFiles: [],
+          repoExplicitlyUntrusted: false,
+          settingsPath: '/home/a/.vibe/trusted_folders.toml',
+          availableDecisions: ['trust_cwd', 'decline']
+        })
+      )
+    ).toBe(
+      "Vibe does not trust this folder, so it runs without the folder's own files (AGENTS.md). To trust it, run vibe in this folder in a terminal and accept its question, then open the chat again. A folder declined earlier is not asked about again: that choice is kept in /home/a/.vibe/trusted_folders.toml."
+    )
+  })
+
+  it('names a file by its base name, never the folder it sits in', () => {
+    const notice = vibeTrustNotice(
+      untrusted({ detectedFiles: ['/work/project/.vibe/config.toml'] })
+    )
+    expect(notice).toContain('(config.toml)')
+    expect(notice).not.toContain('/work/project')
+  })
+
+  it('names three files at most, then how many more, and a file in both lists once', () => {
+    expect(
+      vibeTrustNotice(
+        untrusted({
+          detectedFiles: ['AGENTS.md', '.vibe/config.toml'],
+          repoDetectedFiles: ['AGENTS.md', 'VIBE.md', 'tools/a.md', 'tools/b.md']
+        })
+      )
+    ).toContain('(AGENTS.md, config.toml, VIBE.md and 2 more)')
+    expect(
+      vibeTrustNotice(untrusted({ detectedFiles: ['AGENTS.md'], repoDetectedFiles: ['AGENTS.md'] }))
+    ).toContain('(AGENTS.md)')
+  })
+
+  it('names where the choice is kept only when Vibe says where', () => {
+    for (const settingsPath of [undefined, '', 42, null]) {
+      const notice = vibeTrustNotice(untrusted({ detectedFiles: ['AGENTS.md'], settingsPath }))
+      expect(notice).toContain('run vibe in this folder in a terminal')
+      expect(notice).not.toContain('declined earlier')
+    }
+  })
+
+  it('reads the wire names alone: the snake_case spelling says nothing', () => {
+    expect(
+      vibeTrustNotice(
+        untrusted({
+          detected_files: ['AGENTS.md'],
+          repo_detected_files: ['VIBE.md'],
+          settings_path: '/home/a/.vibe/trusted_folders.toml'
+        })
+      )
+    ).toBeNull()
+  })
+})
+
+describe('the way a signed-out Vibe chat says to sign in', () => {
+  it('names vibe --setup', () => {
+    expect(VIBE_SIGN_IN_HINT).toContain('vibe --setup')
   })
 })
