@@ -123,6 +123,12 @@ describe('the tiles of « View as » (lane D, PRDCT-4427)', () => {
     ]
     expect(chatFamilyOf('opencode-chat', table)).toBe('opencode')
   })
+  it('reads a Vibe terminal as a Vibe tab off its store flags', () => {
+    const vibe = { claudeMode: false, codexMode: false, vibeMode: true }
+    expect(
+      familyOfTab(session({ transport: 'pty', adapterId: 'pty', provider: 'vibe' }), vibe)
+    ).toBe('vibe')
+  })
   it('reads the family from the session when the store has no record', () => {
     expect(familyOfTab(session({ transport: 'pty', provider: 'codex' }), undefined)).toBe('codex')
     expect(familyOfTab(session({ transport: 'pty', provider: 'terminal' }), undefined)).toBeNull()

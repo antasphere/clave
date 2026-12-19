@@ -83,6 +83,29 @@ describe('collectSnapshot', () => {
     expect(s.records.value.items.find((r) => r.id === TERMINAL_ID)?.kind).toBe('terminal')
   })
 
+  it('names a Vibe terminal record by its own kind, never terminal or claude', async () => {
+    const base = fakeSources()
+    const s = await collectSnapshot(
+      fakeSources({
+        records: async (dir, max) => {
+          const real = await base.records(dir, max)
+          const terminal = real.files[0]
+          return {
+            ...real,
+            files: [
+              {
+                ...terminal,
+                content: { ...(terminal.content as Record<string, unknown>), vibeMode: true }
+              }
+            ]
+          }
+        }
+      })
+    )
+    if (s.records.status !== 'ok') throw new Error('records')
+    expect(s.records.value.items.find((r) => r.id === TERMINAL_ID)?.kind).toBe('vibe')
+  })
+
   it('scrubs a token quoted back in a source error', async () => {
     const s = await collectSnapshot(
       fakeSources({

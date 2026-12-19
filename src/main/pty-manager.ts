@@ -513,7 +513,7 @@ class PtyManager {
       family === 'vibe' &&
       options?.resumeSessionId &&
       UUID_RE.test(options.resumeSessionId) &&
-      !vibeSessionWritten(options.resumeSessionId, getLoginShellEnv())
+      !vibeSessionWritten(options.resumeSessionId, getLoginShellEnv(), cwd)
     )
       options = { ...options, vibeSessionId: options.resumeSessionId, resumeSessionId: undefined }
     // A fresh chat that names no model starts on the one its profile names,
@@ -1267,7 +1267,7 @@ class PtyManager {
       return piSessionWritten(conversationId, cwd, piSessionLookupEnv(connectionId))
     if (family === 'codex') return hasCodexRollout(conversationId, codexRoot(getLoginShellEnv()))
     // Vibe's session folder, written at the first turn (`shared/vibe.ts`).
-    if (family === 'vibe') return vibeSessionWritten(conversationId, getLoginShellEnv())
+    if (family === 'vibe') return vibeSessionWritten(conversationId, getLoginShellEnv(), cwd)
     // OpenCode and Antigravity find a session by its id in their own
     // storage: no file of theirs to check.
     return family === 'opencode' || family === 'antigravity'

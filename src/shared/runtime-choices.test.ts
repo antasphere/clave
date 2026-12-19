@@ -252,3 +252,29 @@ describe('Mistral Vibe: its policies through the record and an open', () => {
     expect(conversationIdOf({ vibeSessionId: null })).toBeUndefined()
   })
 })
+
+describe('a Vibe record that names a mode this does not know', () => {
+  it('asks: nothing said would be the default of Vibe, which may be auto-approve', () => {
+    expect(runtimeChoices({ vibeMode: true, permissionMode: 'nonsense' })).toEqual({
+      dangerousMode: false,
+      permissionMode: 'ask'
+    })
+    // Bypass is not kept beside a mode nobody can read.
+    expect(
+      runtimeChoices({ vibeMode: true, dangerousMode: true, permissionMode: 'workspace-write' })
+    ).toEqual({ dangerousMode: false, permissionMode: 'ask' })
+  })
+
+  it('still names nothing when the record names nothing', () => {
+    expect(runtimeChoices({ vibeMode: true })).toEqual({ dangerousMode: false })
+    expect(runtimeChoices({ vibeMode: true, permissionMode: '' })).toEqual({ dangerousMode: false })
+    expect(runtimeChoices({ vibeMode: true, dangerousMode: true })).toEqual({ dangerousMode: true })
+  })
+
+  it('is a Vibe record alone: another harness keeps dropping a word it cannot pass', () => {
+    expect(runtimeChoices({ permissionMode: 'workspace-write' })).toEqual({ dangerousMode: false })
+    expect(runtimeChoices({ vibeMode: false, permissionMode: 'nonsense' })).toEqual({
+      dangerousMode: false
+    })
+  })
+})

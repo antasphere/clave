@@ -122,6 +122,8 @@ import {
   ArrowTurnDownRightIcon
 } from '@heroicons/react/24/outline'
 import { antigravitySettingField } from '../../lib/antigravity-setting-field'
+import { vibeDuplicateMode } from '../../lib/duplicate-mode'
+import { launchesWithoutClaudeMode, runsNonClaudeHarness } from '../../lib/harness-flags'
 import { groupTabsByPerson } from '../../lib/group-projects'
 
 // The height of a tab menu's account header with its usage bars, its
@@ -1274,29 +1276,27 @@ export function Sidebar(): React.JSX.Element {
       } else {
         // Local session
         try {
-          const dupOtherProvider =
-            session.antigravityMode ||
-            session.codexMode ||
-            session.piMode ||
-            session.opencodeMode ||
-            session.vibeMode ||
-            session.claudeAgentsMode
+          const dupOtherProvider = launchesWithoutClaudeMode(session)
           // A Claude account belongs to a Claude session of either kind:
           // `claude agents` takes the token like `claude` does (round 2 of
           // verification found the clone of an agents tab on the machine login).
-          const dupClaudeKind = !(
-            session.antigravityMode ||
-            session.codexMode ||
-            session.piMode ||
-            session.opencodeMode ||
-            session.vibeMode
-          )
+          const dupClaudeKind = !runsNonClaudeHarness(session)
           // Re-prime the clone with the same one-shot prompt (agent modes only;
           // `claude agents` rejects a positional prompt). Undefined for a normal
           // (un-primed) session → same as today.
           const initialPrompt = session.claudeAgentsMode
             ? undefined
             : session.initialPrompt || undefined
+          // A Vibe tab's copy starts on its source's approval mode, read off
+          // the source's record: the window's session holds no mode, and one
+          // dropped here would leave the copy on Vibe's own default.
+          const vibeMode = session.vibeMode
+            ? vibeDuplicateMode(
+                (
+                  await window.electronAPI.listSessionRecords({ ids: [session.id] }).catch(() => [])
+                ).find((record) => record.id === session.id)
+              )
+            : undefined
           const sessionInfo = await window.electronAPI.fleetStart(
             ownerOf(session.id),
             session.cwd,
@@ -1308,7 +1308,9 @@ export function Sidebar(): React.JSX.Element {
               opencodeMode: session.opencodeMode,
               vibeMode: session.vibeMode,
               claudeAgentsMode: session.claudeAgentsMode,
-              dangerousMode: session.dangerousMode,
+              dangerousMode: vibeMode ? vibeMode.dangerousMode : session.dangerousMode,
+              ...(vibeMode?.permissionMode ? { permissionMode: vibeMode.permissionMode } : {}),
+              ...(vibeMode?.effort ? { effort: vibeMode.effort } : {}),
               model: session.model,
               ...antigravitySettingField(session.antigravityMode),
               launchProfileId: session.launchProfileId,
@@ -1341,7 +1343,7 @@ export function Sidebar(): React.JSX.Element {
             opencodeMode: session.opencodeMode,
             vibeMode: session.vibeMode,
             claudeAgentsMode: session.claudeAgentsMode,
-            dangerousMode: session.dangerousMode,
+            dangerousMode: vibeMode ? vibeMode.dangerousMode : session.dangerousMode,
             model: sessionInfo.model,
             workspaceId: session.workspaceId,
             claudeSessionId: sessionInfo.claudeSessionId,

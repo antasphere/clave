@@ -34,7 +34,6 @@ Session icons in the sidebar reflect their type:
 - **Fire**: Dangerous mode session
 - **Antigravity logo**: Antigravity CLI session
 - **Pi logo**: Pi session
-- **Mistral logo**: Mistral Vibe session
 - **Bolt**: Agent session
 - **Globe**: Remote session
 - **Terminal**: Plain shell session

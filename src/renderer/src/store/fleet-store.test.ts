@@ -584,6 +584,24 @@ describe('who opened a server tab, named as this window names it (PRDCT-4193)', 
     expect(sessionConnectionLeft(tabOf(back))).toBeNull()
     expect(sessionConnection(tabOf(back), {})).toEqual({ id: 'conn-1', label: 'Kimi at work' })
   })
+  it('shows a server tab as a Vibe tab, by its record or, with none, by its wire provider', () => {
+    const tabOf = (snap: FleetSnapshot): Session | undefined =>
+      store.useSessionStore.getState().sessions.find((s) => s.id === snap.sessions[0].id)
+    const recorded = withRecord(`s-${serial}`, {
+      claudeMode: false,
+      codexMode: false,
+      vibeMode: true
+    })
+    fleet.applyFleetSnapshot(recorded)
+    expect(tabOf(recorded)).toMatchObject({ vibeMode: true, claudeMode: false, codexMode: false })
+    const base = snapshot(`s-${serial}-wire`)
+    const wired: FleetSnapshot = {
+      ...base,
+      sessions: [{ ...base.sessions[0], provider: 'vibe', transport: 'pty', adapterId: 'pty' }]
+    }
+    fleet.applyFleetSnapshot(wired)
+    expect(tabOf(wired)).toMatchObject({ vibeMode: true, claudeMode: false, opencodeMode: false })
+  })
   it('leaves both undefined when the record names nobody', () => {
     const a = withRecord(`s-${serial}`, {})
     fleet.applyFleetSnapshot(a)

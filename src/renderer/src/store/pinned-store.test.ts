@@ -1333,17 +1333,36 @@ it('writes a Mistral Vibe session back to its .clave file', async () => {
   expect(data.sessions[0]).toMatchObject({ vibeMode: true, claudeMode: false })
 })
 
+it('writes a pinned Mistral Vibe session edited in the app back to the .clave file it came from', async () => {
+  const writeClaveFile = vi.fn(async () => {})
+  window.electronAPI = { ...window.electronAPI, writeClaveFile } as unknown as Window['electronAPI']
+  pinned.usePinnedStore.setState({
+    pinnedGroups: [
+      { ...pin(), workspaceId: null, filePath: '/repo/vibe.clave', sessions: [vibeSession] }
+    ]
+  })
+  pinned.usePinnedStore.getState().renamePinnedGroup('pin', 'Renamed')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(writeClaveFile).toHaveBeenCalledTimes(1)
+  const [file, data] = writeClaveFile.mock.calls[0] as unknown as [
+    string,
+    { sessions: Record<string, unknown>[] }
+  ]
+  expect(file).toBe('/repo/vibe.clave')
+  expect(data.sessions[0]).toMatchObject({ vibeMode: true, claudeMode: false })
+})
+
 it('pins a group whose agent tab runs Mistral Vibe as a Vibe session, never a Claude one', () => {
   useLocalWorkspace()
   mocks.state.groups = [liveGroup({ sessionIds: ['plain', 'vibe'] })]
-  // The Claude flag left on: the Vibe flag alone decides.
+  // A Vibe tab as the app holds one: the Claude flag off, the Vibe flag on.
   mocks.state.sessions = [
     tab('plain', { name: '.antasphere' }),
-    tab('vibe', { name: 'vibe', claudeMode: true, vibeMode: true })
+    tab('vibe', { name: 'vibe', claudeMode: false, vibeMode: true })
   ]
   pinned.pinGroupFromCurrent('group-live')
   const [pg] = pinned.usePinnedStore.getState().pinnedGroups
-  expect(pg.sessions[0]).toMatchObject({ vibeMode: true })
+  expect(pg.sessions[0]).toMatchObject({ vibeMode: true, claudeMode: false })
 })
 
 it('launches a pinned Mistral Vibe session as a Vibe tab, on this Mac and on a server', async () => {

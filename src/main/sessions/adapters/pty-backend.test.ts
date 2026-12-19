@@ -757,4 +757,35 @@ describe('a Mistral Vibe terminal', () => {
     expect(record.vibeMode).toBe(true)
     expect(session.claudeSessionId).toBeUndefined()
   })
+
+  // The backend reads the platform once, at import: the module is loaded
+  // again under win32, with its ports from the same fresh load.
+  it('is refused on Windows, and no shell is started in its place', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      vi.resetModules()
+      const registry = await import('../../ports/registry')
+      const ports = await import('../../ports/terminals')
+      const storage = await import('../../ports/storage')
+      const testing = await import('../../ports/testing')
+      const fresh = await import('./pty-backend')
+      const winDir = testing.tempDataDir()
+      const winTerminals = fakeTerminals()
+      registry.installSettingsPorts(testing.electronTestPorts(winDir))
+      ports.installTerminalPorts({ storage: storage.fileStorage(winDir), terminals: winTerminals })
+      const winBackend = new fresh.PtyBackend()
+      expect(() => winBackend.spawn(cwd, { claudeMode: false, vibeMode: true })).toThrow(
+        'Mistral Vibe sessions are not supported on Windows yet'
+      )
+      expect(winBackend.getAllSessions()).toHaveLength(0)
+      expect(winTerminals.processes).toHaveLength(0)
+      expect(fs.existsSync(path.join(winDir, SESSION_RECORDS_FOLDER))).toBe(false)
+      ports.resetTerminalPorts()
+      registry.resetSettingsPorts()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      vi.resetModules()
+    }
+  })
 })

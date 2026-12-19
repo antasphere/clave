@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { AnimatePresence } from 'framer-motion'
 import { ModalScrim, ModalPositioner } from '@clave/ui/components'
 import { useRestorePromptStore } from '../../store/restore-prompt-store'
+import { runsAgent } from '../../lib/harness-flags'
 
 /** Launch restore prompt — shown when the previous run left sessions that can
  *  only come back via an actual relaunch (plain records, or tmux records whose
@@ -23,16 +24,7 @@ export function RestorePromptDialog(): React.JSX.Element | null {
 
   if (!isOpen) return null
 
-  const agents = pending.filter(
-    (r) =>
-      r.claudeMode ||
-      r.antigravityMode ||
-      r.codexMode ||
-      r.piMode ||
-      r.opencodeMode ||
-      r.vibeMode ||
-      r.claudeAgentsMode
-  ).length
+  const agents = pending.filter(runsAgent).length
   const terminals = pending.length - agents
   const parts: string[] = []
   if (agents > 0) parts.push(`${agents} agent session${agents === 1 ? '' : 's'}`)

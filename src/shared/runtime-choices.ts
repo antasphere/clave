@@ -48,6 +48,8 @@ export function spawnEffort(value: unknown): string | undefined {
 }
 
 export interface RuntimeRecord {
+  /** A Vibe tab's record: a mode it names is never dropped (below). */
+  readonly vibeMode?: boolean | undefined
   readonly model?: string | undefined
   readonly dangerousMode?: boolean | undefined
   readonly permissionMode?: string | undefined
@@ -79,6 +81,11 @@ export function runtimeChoices(record: RuntimeRecord): RuntimeChoices {
     out.permissionMode = mode as RuntimeChoices['permissionMode']
     // The person left bypass for this mode: the way back stays open.
     if (record.dangerousMode === true) out.allowDangerous = true
+  } else if (record.vibeMode === true && mode) {
+    // A Vibe record that names a mode this does not know asks: with nothing
+    // said Vibe runs on its own default, which may be auto-approve.
+    out.dangerousMode = false
+    out.permissionMode = 'ask' as RuntimeChoices['permissionMode']
   }
   if (record.effort && EFFORT.test(record.effort)) out.effort = record.effort
   return out

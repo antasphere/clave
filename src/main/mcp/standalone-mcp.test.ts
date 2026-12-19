@@ -1589,6 +1589,23 @@ describe('standalone MCP: a read of any tab, and a stopped terminal asked to res
     expect(read).toEqual(['stranger'])
   }, 15_000)
 
+  it('reads a Vibe terminal by its record as a Vibe tab: a message is typed into it, never refused as a terminal', async () => {
+    const { client, sessions, typed } = await messagingFixture({
+      records: [record('vibe-tab', { codexMode: false, claudeMode: false, vibeMode: true })]
+    })
+    sessions.set(
+      'vibe-tab',
+      tab('vibe-tab', { provider: 'terminal', adapterId: 'pty', transport: 'pty' })
+    )
+    const answer = await client.callTool({
+      name: 'clave_send_to_session',
+      arguments: { sessionId: 'vibe-tab', message: 'run the tests' }
+    })
+    expect(answer.isError).not.toBe(true)
+    expect(payload(answer)).toMatchObject({ delivered: true, sessionId: 'vibe-tab', mode: 'vibe' })
+    expect(typed.map(([id]) => id)).toEqual(['vibe-tab'])
+  }, 15_000)
+
   it('refuses a stopped plain terminal it opened even with resume: true, and restarts nothing', async () => {
     const { client, sessions, restarted, typed } = await messagingFixture({
       records: [
