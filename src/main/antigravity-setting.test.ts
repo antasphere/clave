@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const own = vi.hoisted(() => ({ settings: {} as unknown }))
 vi.mock('./preferences-manager', () => ({ preferencesManager: { get: () => own.settings } }))
 import {
+  appPreference,
   personAntigravityRung,
   personVibeRung,
   readAntigravitySettingFrom
@@ -95,5 +96,47 @@ describe('personVibeRung', () => {
     )
     expect(personAntigravityRung()).toBe('plan')
     expect(personVibeRung()).toBe('auto-approve')
+  })
+})
+
+describe('appPreference', () => {
+  it("answers what the app's file holds under the key", () => {
+    readAntigravitySettingFrom(dir)
+    save('{"interactionMode":"enclave","harnessSettings":{}}')
+    expect(appPreference('interactionMode')).toBe('enclave')
+  })
+  it('is undefined with no folder told', () => {
+    save('{"interactionMode":"enclave"}')
+    readAntigravitySettingFrom(undefined)
+    expect(appPreference('interactionMode')).toBeUndefined()
+  })
+  it('is undefined for a missing file', () => {
+    readAntigravitySettingFrom(dir)
+    expect(appPreference('interactionMode')).toBeUndefined()
+  })
+  it('is undefined for a file that is not JSON, and never throws', () => {
+    readAntigravitySettingFrom(dir)
+    save('{"interactionMode":')
+    expect(appPreference('interactionMode')).toBeUndefined()
+  })
+  it('is undefined for a file holding a JSON array or null', () => {
+    readAntigravitySettingFrom(dir)
+    save('["enclave"]')
+    expect(appPreference('interactionMode')).toBeUndefined()
+    expect(appPreference('0')).toBeUndefined()
+    save('null')
+    expect(appPreference('interactionMode')).toBeUndefined()
+  })
+  it('is undefined for a key the file does not hold', () => {
+    readAntigravitySettingFrom(dir)
+    save('{"harnessSettings":{}}')
+    expect(appPreference('interactionMode')).toBeUndefined()
+  })
+  it("never reads this process's own preferences", () => {
+    own.settings = 'own'
+    readAntigravitySettingFrom(dir)
+    save('{}')
+    expect(appPreference('interactionMode')).toBeUndefined()
+    expect(appPreference('harnessSettings')).toBeUndefined()
   })
 })

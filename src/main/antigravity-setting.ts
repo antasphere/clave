@@ -65,3 +65,20 @@ export function personVibeRung(): string | undefined {
   }
   return rungOf(preferencesManager.get('harnessSettings'), 'vibe')
 }
+
+/** A preference of the app's own file, for a server the app started: what
+ *  the key holds there, or undefined when this process was told no folder,
+ *  the file is not there, or it does not read. For a setting whose absence
+ *  is harmless (the view a new chat opens in); a setting that decides what an
+ *  agent may do without asking has a reader of its own above, which asks. */
+export function appPreference(key: string): unknown {
+  if (!shellDir) return undefined
+  try {
+    const saved: unknown = JSON.parse(readFileSync(join(shellDir, 'preferences.json'), 'utf8'))
+    return saved && typeof saved === 'object' && !Array.isArray(saved)
+      ? (saved as Record<string, unknown>)[key]
+      : undefined
+  } catch {
+    return undefined
+  }
+}

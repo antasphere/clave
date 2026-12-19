@@ -34,6 +34,9 @@ import {
   seedTrustedRoots,
   separateServerDataDir,
   callMcp,
+  mcpHttpClient,
+  toolPayload,
+  toolErrored,
   until,
   userDataDir,
   fixturePath
@@ -97,7 +100,16 @@ function writeFixtures(w) {
   rmSync(w.ROOT, { recursive: true, force: true })
   mkdirSync(`${w.ROOT}/bin`, { recursive: true })
   mkdirSync(w.VIBE_HOME, { recursive: true })
-  for (const folder of ['main', 'setting', 'nothing', 'dangerous', 'untrusted', 'signed-out'])
+  for (const folder of [
+    'main',
+    'setting',
+    'nothing',
+    'dangerous',
+    'untrusted',
+    'signed-out',
+    'enclave',
+    'terminal-mode'
+  ])
     mkdirSync(path.join(w.ROOT, folder), { recursive: true })
   writeFileSync(path.join(w.ROOT, 'untrusted', '.untrusted'), '')
   writeFileSync(path.join(w.ROOT, 'untrusted', 'AGENTS.md'), '# Folder instructions\n')
@@ -656,6 +668,210 @@ async function runMode(t, server) {
     )
     const ended = await until(async () => ((await kernelOf(out))?.state === 'ended' ? true : null))
     check('the signed-out tab has ended', !!ended, (await kernelOf(out))?.state)
+
+    // An agent's open, on the agent's own road: the MCP endpoint, as the
+    // main Vibe tab, with the server and the token its last session/load or
+    // session/new was handed (the harness's `callMcp` goes to the window
+    // directly and skips the endpoint, where an omitted `chat` is decided).
+    const handedTo = (sessionId) =>
+      frames()
+        .filter(
+          (f) =>
+            (f?.method === 'session/load' && f.params?.sessionId === sessionId) ||
+            (f?.method === 'session/new' && f.params?.cwd === path.join(w.ROOT, 'main'))
+        )
+        .map((f) => (f.params?.mcpServers ?? []).find((s) => s?.name === 'clave'))
+        .filter((s) => s?.url)
+        .at(-1)
+    const agentOpen = async (args) => {
+      const server = handedTo(sid)
+      const auth = (server?.headers ?? []).find((h) => /^authorization$/i.test(h?.name ?? ''))
+      const token = String(auth?.value ?? '').replace(/^Bearer /, '')
+      if (!server?.url || !token) return { error: 'the main tab was handed no Clave server' }
+      const client = mcpHttpClient(server.url, token)
+      await client.init()
+      const rpc = await client.call('clave_open_session', args)
+      return toolErrored(rpc)
+        ? { error: JSON.stringify(rpc?.error ?? rpc?.result?.content ?? null).slice(0, 300) }
+        : toolPayload(rpc)
+    }
+    phase = '14. the person’s mode is Enclave'
+    // ── 14. The person's mode is Enclave: an agent's open follows it ──
+    const modeBefore = (await win.evaluate(() => window.electronAPI.launchSettingsGet()))
+      .interactionMode
+    await win.evaluate(() => window.electronAPI.launchSettingsSet({ interactionMode: 'enclave' }))
+    const newBefore14 = frames().length
+    const opened14 = await agentOpen({
+      cwd: path.join(w.ROOT, 'enclave'),
+      mode: 'vibe',
+      permissionMode: 'ask',
+      name: 'Vibe in Enclave'
+    })
+    const enc = opened14?.sessionId
+    check('Vibe in Enclave: the open answered a session', !!enc, opened14)
+    await callMcp(app, 'focus', { sessionId: enc })
+    const enclave = pane(enc).locator('[data-testid="terminal-view"]').first()
+    const drawn14 = await enclave
+      .waitFor({ timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false)
+    const kernel14 = await kernelOf(enc)
+    check(
+      'with nothing said of a chat, the open follows the mode: the tab is on vibe-chat',
+      kernel14?.adapterId === 'vibe-chat' && kernel14?.transport === 'events',
+      kernel14 && { adapterId: kernel14.adapterId, transport: kernel14.transport }
+    )
+    equal('its view is the Enclave view', kernel14?.viewId, 'clave.chat-view/terminal')
+    check('the Enclave view is what is drawn', drawn14)
+    const sid14 = await sessionOf(enc)
+    const opening14 = await until(
+      () => frames().find((f) => isSetMode(f, sid14) && f.params?.value === 'ask') ?? null,
+      { tries: 60 }
+    )
+    check(
+      'the agent got its session/new and its set of mode to ask',
+      newSessionsIn('enclave', newBefore14).length === 1 && !!opening14,
+      {
+        sessionNew: newSessionsIn('enclave', newBefore14).length,
+        sets: frames()
+          .filter((f) => isSetMode(f, sid14))
+          .map((f) => f.params?.value)
+      }
+    )
+    await win.evaluate(
+      ({ id, text }) => window.electronAPI.sessionsWrite(id, { type: 'user_message', text }),
+      { id: enc, text: 'ask permission' }
+    )
+    const card14 = enclave.locator('.chat-prompt[data-kind="permission"]')
+    // Every view of a pane stays mounted, the others hidden: what a person
+    // sees is what is visible.
+    const shown14 = await until(async () => ((await card14.first().isVisible()) ? true : null), {
+      tries: 60
+    })
+    const title14 = shown14
+      ? await card14
+          .first()
+          .locator('.chat-prompt-title')
+          .innerText()
+          .catch(() => '')
+      : ''
+    check(
+      'the Enclave view shows the approval: Allow Vibe to edit notes.md?',
+      title14.trim() === 'Allow Vibe to edit notes.md?',
+      title14 || (await enclave.innerText().catch(() => '')).slice(-600)
+    )
+    if (shown14)
+      await card14
+        .first()
+        .getByRole('button', { name: 'Allow once', exact: true })
+        .click()
+        .catch(() => undefined)
+    const allowed14 = await until(
+      async () =>
+        (await enclave.innerText().catch(() => '')).includes('permission: allow_once')
+          ? true
+          : null,
+      { tries: 60 }
+    )
+    check(
+      'answered allow once in the Enclave view: permission: allow_once',
+      !!allowed14,
+      (await enclave.innerText().catch(() => '')).slice(-600)
+    )
+
+    phase = '15. the views of a Vibe tab'
+    // ── 15. The views of a Vibe tab: « View as », and a change of view ──
+    const menu = win.locator('[role="menu"][aria-label="Session menu"]')
+    const tileNames = async () => {
+      await pane(enc).getByLabel('Session menu', { exact: true }).click({ timeout: 5_000 })
+      await menu.waitFor({ timeout: 5_000 }).catch(() => undefined)
+      return (await menu.locator('.view-tile .view-tile-name').allInnerTexts()).map((s) => s.trim())
+    }
+    const named = await tileNames()
+    equal(
+      'the session menu offers Chat, Enclave, Folio, then Terminal',
+      JSON.stringify(named),
+      JSON.stringify(['Chat', 'Enclave', 'Folio', 'Terminal'])
+    )
+    const pick = async (name) => {
+      const tile = menu
+        .locator('.view-tile')
+        .filter({ has: win.locator('.view-tile-name', { hasText: new RegExp(`^${name}$`) }) })
+      await tile.waitFor({ timeout: 5_000 })
+      await win.waitForTimeout(300)
+      await tile.click({ force: true })
+    }
+    const before15 = frames().length
+    await pick('Folio')
+    const folio = await until(
+      async () =>
+        (await pane(enc).locator('[data-testid="folio-view"]').first().isVisible()) ? true : null,
+      { tries: 60 }
+    )
+    check('the Folio view is drawn', !!folio)
+    const kernel15 = await kernelOf(enc)
+    check(
+      'in Folio the tab is still on vibe-chat, on the same Vibe session',
+      kernel15?.adapterId === 'vibe-chat' &&
+        kernel15?.viewId === 'clave.chat-view/lab' &&
+        records(enc).some((r) => r.vibeSessionId === sid14),
+      kernel15 && { adapterId: kernel15.adapterId, viewId: kernel15.viewId }
+    )
+    await win.keyboard.press('Escape').catch(() => undefined)
+    await tileNames()
+    await pick('Chat')
+    const chat15 = await until(async () => ((await chat(enc).isVisible()) ? true : null), {
+      tries: 60
+    })
+    check('the Chat view is drawn', !!chat15)
+    equal('its view is now the Chat view', (await kernelOf(enc))?.viewId, 'clave.chat-view/chat')
+    await win.keyboard.press('Escape').catch(() => undefined)
+    const restarted15 = frames()
+      .slice(before15)
+      .filter(
+        (f) =>
+          (f?.method === 'session/load' && f.params?.sessionId === sid14) ||
+          (f?.method === 'session/new' && f.params?.cwd === path.join(w.ROOT, 'enclave'))
+      )
+      .map((f) => f.method)
+    equal(
+      'a change of view is not a restart: no session/new, no session/load',
+      JSON.stringify(restarted15),
+      '[]'
+    )
+
+    phase = '16. the person’s mode is Terminal'
+    // ── 16. The person's mode is Terminal: the open is a terminal ──
+    await win.evaluate(() => window.electronAPI.launchSettingsSet({ interactionMode: 'terminal' }))
+    const opened16 = await agentOpen({
+      cwd: path.join(w.ROOT, 'terminal-mode'),
+      mode: 'vibe',
+      name: 'Vibe in Terminal mode'
+    })
+    const term = opened16?.sessionId
+    check('Vibe in Terminal mode: the open answered a session', !!term, opened16)
+    await until(async () =>
+      (await callMcp(app, 'list', {})).sessions.some((x) => x.id === term) ? true : null
+    )
+    await callMcp(app, 'focus', { sessionId: term }).catch(() => undefined)
+    const ran16 = await until(() => jsonLines(w.ARGV).find((p) => p.sessionId === term) ?? null, {
+      tries: 80
+    })
+    const kernel16 = await kernelOf(term)
+    check(
+      'the tab is a terminal that started vibe, not a chat',
+      !!ran16 && kernel16?.adapterId === 'pty' && kernel16?.transport !== 'events',
+      { argv: ran16?.argv, adapterId: kernel16?.adapterId, transport: kernel16?.transport }
+    )
+    await win.evaluate(
+      (mode) => window.electronAPI.launchSettingsSet({ interactionMode: mode }),
+      modeBefore
+    )
+    equal(
+      'the interaction mode is back to what it was',
+      (await win.evaluate(() => window.electronAPI.launchSettingsGet())).interactionMode,
+      modeBefore
+    )
 
     // ── 1 (end). Never session/set_mode, anywhere in the run ──
     equal(

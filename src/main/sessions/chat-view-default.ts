@@ -5,12 +5,17 @@ import {
   type InteractionMode
 } from '../../shared/harness'
 import { preferencesManager } from '../preferences-manager'
+import { appPreference } from '../antigravity-setting'
 
 /** The person's interaction mode, read where `getLaunchSettings` reads it
  *  (`launch-settings.ts`) but without its Electron half: the session host
- *  runs in the standalone server too, which never loads Electron. */
+ *  runs in the standalone server too, which never loads Electron. On a
+ *  server the app started, the app's own file first (`appPreference`): the
+ *  setting is saved there, and that server's own preferences hold no copy,
+ *  so a chat an agent opened came up in Chat whatever the person's mode. */
 export function interactionModeSetting(): InteractionMode {
-  const mode = preferencesManager.get('interactionMode')
+  const saved = appPreference('interactionMode')
+  const mode = isInteractionMode(saved) ? saved : preferencesManager.get('interactionMode')
   return isInteractionMode(mode) ? mode : 'chat'
 }
 
