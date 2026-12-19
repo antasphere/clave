@@ -14,6 +14,7 @@ export interface PinnedBlueprintSession {
   codexMode: boolean
   piMode?: boolean
   opencodeMode?: boolean
+  vibeMode?: boolean
   claudeAgentsMode?: boolean
   dangerousMode: boolean
   prompt?: string

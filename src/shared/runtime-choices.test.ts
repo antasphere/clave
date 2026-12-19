@@ -201,3 +201,54 @@ describe('conversationIdOf', () => {
     expect(conversationIdOf({ antigravitySessionId: null })).toBeUndefined()
   })
 })
+
+describe('Mistral Vibe: its policies through the record and an open', () => {
+  it('brings back ask and smart-approve as the mode, auto-approve as the dangerous flag', () => {
+    for (const mode of ['ask', 'smart-approve', 'accept-edits'])
+      expect(runtimeChoices({ permissionMode: mode })).toEqual({
+        dangerousMode: false,
+        permissionMode: mode
+      })
+    expect(runtimeChoices({ dangerousMode: false, permissionMode: 'auto-approve' })).toEqual({
+      dangerousMode: true
+    })
+  })
+
+  const vibe = { claudeMode: false, codexMode: false, vibeMode: true, allowDangerous: false }
+
+  it('maps a named policy, asks for a word it does not know, and keeps the effort', () => {
+    expect(
+      launchModeFields({
+        ...vibe,
+        dangerousMode: false,
+        permissionMode: 'smart-approve',
+        effort: 'high'
+      })
+    ).toEqual({ permissionMode: 'smart-approve', effort: 'high' })
+    expect(
+      launchModeFields({
+        ...vibe,
+        dangerousMode: false,
+        permissionMode: 'acceptEdits',
+        effort: undefined
+      })
+    ).toEqual({ permissionMode: 'accept-edits' })
+    expect(
+      launchModeFields({ ...vibe, dangerousMode: false, permissionMode: 'plan', effort: undefined })
+    ).toEqual({ permissionMode: 'ask' })
+    expect(
+      launchModeFields({ ...vibe, dangerousMode: false, permissionMode: undefined, effort: 'low' })
+    ).toEqual({ effort: 'low' })
+  })
+
+  it('names no mode with the dangerous flag, which is auto-approve already', () => {
+    expect(
+      launchModeFields({ ...vibe, dangerousMode: true, permissionMode: 'ask', effort: 'high' })
+    ).toEqual({ effort: 'high' })
+  })
+
+  it("conversationIdOf reads a Vibe tab's session", () => {
+    expect(conversationIdOf({ vibeSessionId: 'v1' })).toBe('v1')
+    expect(conversationIdOf({ vibeSessionId: null })).toBeUndefined()
+  })
+})

@@ -669,6 +669,7 @@ function normalizeSession(session: Session): Session {
     codexMode: session.codexMode ?? false,
     piMode: session.piMode ?? false,
     opencodeMode: session.opencodeMode ?? false,
+    vibeMode: session.vibeMode ?? false,
     claudeAgentsMode: session.claudeAgentsMode ?? false,
     detectedUrl: session.detectedUrl ?? null,
     serverStatus: session.serverStatus ?? null,

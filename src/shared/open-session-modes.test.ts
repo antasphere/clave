@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DANGEROUS_MODE_FAMILIES,
   STYLE_ARGUMENT_DESCRIPTION,
   listedStyle,
   openStyleField,
+  resolveSpawnModes,
   withOpenChat
 } from './open-session-modes'
 
@@ -63,5 +65,27 @@ describe('the view an open is given before any road (PRDCT-5678)', () => {
       chat: false
     })
     expect(withOpenChat({ mode: 'codex' }, 'chat', 'win32')).toEqual({ mode: 'codex', chat: true })
+  })
+})
+
+describe('a Mistral Vibe open', () => {
+  it('starts Vibe alone, with the skip flag and the model it was given', () => {
+    expect(resolveSpawnModes({ mode: 'vibe', dangerous: true, model: 'devstral-2' })).toEqual({
+      claudeMode: false,
+      antigravityMode: false,
+      codexMode: false,
+      piMode: false,
+      opencodeMode: false,
+      vibeMode: true,
+      dangerousMode: true,
+      model: 'devstral-2',
+      family: 'vibe'
+    })
+    expect(DANGEROUS_MODE_FAMILIES.has('vibe')).toBe(true)
+  })
+
+  it('is never Vibe for another mode', () => {
+    for (const mode of ['claude', 'codex', 'antigravity', 'pi', 'opencode', 'terminal'] as const)
+      expect(resolveSpawnModes({ mode }).vibeMode).toBe(false)
   })
 })

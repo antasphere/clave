@@ -31,6 +31,7 @@ export function NewSessionButton(): React.JSX.Element {
         state.codexMode ||
         state.piMode ||
         state.opencodeMode ||
+        state.vibeMode ||
         state.claudeAgentsMode
       const sessionInfo = await window.electronAPI.spawnSession(folderPath, {
         claudeMode: otherProvider ? false : state.claudeMode,
@@ -38,6 +39,7 @@ export function NewSessionButton(): React.JSX.Element {
         codexMode: state.codexMode,
         piMode: state.piMode,
         opencodeMode: state.opencodeMode,
+        vibeMode: state.vibeMode,
         claudeAgentsMode: state.claudeAgentsMode,
         dangerousMode: state.dangerousMode,
         ...antigravitySettingField(state.antigravityMode)
@@ -55,6 +57,7 @@ export function NewSessionButton(): React.JSX.Element {
         codexMode: state.codexMode,
         piMode: state.piMode,
         opencodeMode: state.opencodeMode,
+        vibeMode: state.vibeMode,
         claudeAgentsMode: state.claudeAgentsMode,
         dangerousMode: state.dangerousMode,
         model: sessionInfo.model,

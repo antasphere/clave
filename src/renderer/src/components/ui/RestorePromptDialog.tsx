@@ -30,6 +30,7 @@ export function RestorePromptDialog(): React.JSX.Element | null {
       r.codexMode ||
       r.piMode ||
       r.opencodeMode ||
+      r.vibeMode ||
       r.claudeAgentsMode
   ).length
   const terminals = pending.length - agents

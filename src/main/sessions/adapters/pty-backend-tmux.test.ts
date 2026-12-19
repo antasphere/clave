@@ -247,4 +247,34 @@ describe.skipIf(!isTmuxAvailable())('a tmux-backed terminal', () => {
     })
     expect(backend.getSessionRecord(first.id)?.opencodeSessionId).toBe('ses_0123456789abcdef')
   })
+
+  it('a Vibe terminal keeps its session, its mode and its level across a live reattach', () => {
+    const first = backend.spawn(cwd, {
+      claudeMode: false,
+      vibeMode: true,
+      tmuxMode: true,
+      permissionMode: 'smart-approve' as never,
+      effort: 'high'
+    })
+    const id = backend.getSessionRecord(first.id)?.vibeSessionId
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    backend.start(first.id, 80, 24)
+    const command = processes[0].spec.args.join(' ')
+    expect(command).toContain(`'--approval-policy' 'smart-approve'`)
+    expect(command).toContain(`'--session-id' '${id}'`)
+    backend.kill(first.id, false)
+    backend.spawn(cwd, {
+      claudeMode: false,
+      vibeMode: true,
+      tmuxMode: true,
+      adoptTmuxName: first.tmuxName,
+      adoptSessionId: first.id
+    })
+    expect(backend.getSessionRecord(first.id)).toMatchObject({
+      vibeMode: true,
+      vibeSessionId: id,
+      permissionMode: 'smart-approve',
+      effort: 'high'
+    })
+  })
 })

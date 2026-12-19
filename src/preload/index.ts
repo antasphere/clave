@@ -1541,6 +1541,7 @@ const electronAPI = {
         codexMode?: boolean
         piMode?: boolean
         opencodeMode?: boolean
+        vibeMode?: boolean
         claudeAgentsMode?: boolean
         resumeSessionId?: string
         claudeSessionId?: string

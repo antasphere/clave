@@ -24,6 +24,7 @@ The master key is a **Cmd** chord on purpose: Clave reads the key before the ter
 | Cmd+U | New Codex CLI session |
 | Cmd+Y | New Codex CLI session in YOLO mode |
 | Cmd+Shift+P | New Pi session |
+| No default key | New Mistral Vibe session (bind one in Settings → Keymaps) |
 | Cmd+Option plus a launch shortcut | Choose the new session's folder |
 | Middle click on a sidebar tab | Kill that session (no key by default: bind one in Settings → Keymaps) |
 | Cmd+W | Close focused file tab, or the window when no file tab is focused |

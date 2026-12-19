@@ -27,6 +27,7 @@ export function resumeOptions(record: SessionRecord): SpawnOptions {
     antigravityMode: record.antigravityMode,
     piMode: record.piMode,
     opencodeMode: record.opencodeMode,
+    vibeMode: record.vibeMode,
     claudeAgentsMode: record.claudeAgentsMode,
     dangerousMode: runtime.dangerousMode,
     model: runtime.model,

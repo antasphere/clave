@@ -930,12 +930,14 @@ describe('launchOptions, served: what this machine can launch', () => {
       const answer = (await serveCommand('launchOptions', {}, full(h))) as LaunchOptions
       expect(answer.machine).toEqual({ id: 'local', name: 'This Mac' })
       expect(answer.interactionMode).toBe('terminal')
-      // Antigravity was checked and is absent; OpenCode was never checked, so it stays listed.
+      // Antigravity was checked and is absent; OpenCode was never checked, so it stays listed,
+      // and Mistral Vibe, which the check does not know, too.
       expect(answer.harnesses.map((x) => [x.id, x.installed, x.version])).toEqual([
         ['claude', true, '3.1.0'],
         ['codex', true, '0.90.0'],
         ['pi', true, '1.2.0'],
-        ['opencode', false, null]
+        ['opencode', false, null],
+        ['vibe', null, null]
       ])
       expect(answer.notInstalled).toEqual(['Antigravity'])
     } finally {

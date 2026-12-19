@@ -5,7 +5,7 @@ import { ChevronDownIcon } from '@heroicons/react/24/outline'
 import { cn } from '@clave/ui/components'
 import { HARNESS_BY_ID, type HarnessId } from '../../../../shared/harness'
 import { AntigravityLogo, ClaudeLogo, CodexLogo, OpenCodeLogo, PiLogo } from '../icons/cli-logos'
-import { ProviderLogo } from '../icons/provider-logos'
+import { MistralLogo, ProviderLogo } from '../icons/provider-logos'
 import {
   modelPreview,
   moreLabel,
@@ -35,7 +35,8 @@ const HARNESS_LOGOS: Readonly<Record<HarnessId, (p: { className?: string }) => R
   codex: CodexLogo,
   antigravity: AntigravityLogo,
   pi: PiLogo,
-  opencode: OpenCodeLogo
+  opencode: OpenCodeLogo,
+  vibe: MistralLogo
 }
 
 export function ConnectionGrid({

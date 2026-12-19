@@ -89,6 +89,7 @@ export interface CaptureIdentityEvent {
 const MODES: ReadonlySet<string> = new Set([
   'claude',
   'antigravity',
+  'vibe',
   'codex',
   'pi',
   'claude-agents',

@@ -389,6 +389,7 @@ function syncToClaveFile(pg: PinnedGroup): void {
           codexMode: s.codexMode,
           piMode: s.piMode,
           opencodeMode: s.opencodeMode,
+          vibeMode: s.vibeMode,
           claudeAgentsMode: s.claudeAgentsMode,
           dangerousMode: s.dangerousMode,
           ...(s.prompt ? { prompt: s.prompt } : {}),
@@ -500,6 +501,7 @@ function createPinnedFromGroup(
       codexMode: boolean
       piMode?: boolean
       opencodeMode?: boolean
+      vibeMode?: boolean
       claudeAgentsMode?: boolean
       dangerousMode: boolean
       prompt?: string
@@ -912,6 +914,7 @@ export async function exportClaveFile(
       codexMode: s.codexMode,
       piMode: s.piMode,
       opencodeMode: s.opencodeMode,
+      vibeMode: s.vibeMode,
       claudeAgentsMode: s.claudeAgentsMode,
       dangerousMode: s.dangerousMode,
       ...(s.account ? { account: s.account } : {})
@@ -1115,7 +1118,8 @@ function isAgentTab(s: Session): boolean {
     s.codexMode ||
     s.antigravityMode ||
     s.piMode ||
-    s.opencodeMode
+    s.opencodeMode ||
+    s.vibeMode
   )
 }
 
@@ -1162,6 +1166,7 @@ export function blueprintFromGroup(
     codexMode: agent?.codexMode ?? false,
     piMode: agent?.piMode ?? false,
     opencodeMode: agent?.opencodeMode ?? false,
+    vibeMode: agent?.vibeMode ?? false,
     claudeAgentsMode: agent?.claudeAgentsMode ?? false,
     dangerousMode: agent?.dangerousMode ?? false,
     // The brief the tab starts on. A group-level prompt alone would reach only
@@ -1401,6 +1406,7 @@ async function spawnPinnedGroup(
         session.codexMode ||
         session.piMode ||
         session.opencodeMode ||
+        session.vibeMode ||
         session.claudeAgentsMode
       // rootSession: spawn at the workspace root instead of the session's cwd
       // (which stays the project dir). No-op if the pin has no workspaceRoot.
@@ -1429,13 +1435,15 @@ async function spawnPinnedGroup(
             ? 'pi'
             : session.opencodeMode
               ? 'opencode'
-              : session.codexMode
-                ? 'codex'
-                : session.antigravityMode
-                  ? 'antigravity'
-                  : session.claudeMode
-                    ? 'claude'
-                    : null
+              : session.vibeMode
+                ? 'vibe'
+                : session.codexMode
+                  ? 'codex'
+                  : session.antigravityMode
+                    ? 'antigravity'
+                    : session.claudeMode
+                      ? 'claude'
+                      : null
         const id = await launchSession({
           serverId,
           cwd: { kind: 'path', path: spawnCwd },
@@ -1463,6 +1471,7 @@ async function spawnPinnedGroup(
         codexMode: session.codexMode,
         piMode: session.piMode,
         opencodeMode: session.opencodeMode,
+        vibeMode: session.vibeMode,
         claudeAgentsMode: session.claudeAgentsMode,
         dangerousMode: session.dangerousMode,
         initialPrompt,
@@ -1486,6 +1495,7 @@ async function spawnPinnedGroup(
         codexMode: session.codexMode,
         piMode: session.piMode,
         opencodeMode: session.opencodeMode,
+        vibeMode: session.vibeMode,
         claudeAgentsMode: session.claudeAgentsMode,
         dangerousMode: session.dangerousMode,
         ...accountFields,

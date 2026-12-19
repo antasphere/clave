@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { finishesTurn, tabIndicators, tabStatusPresentation } from './tab-status'
+import { finishesTurn, hasLifecycleState, tabIndicators, tabStatusPresentation } from './tab-status'
 
 type Fields = Parameters<typeof tabIndicators>[0]
 
@@ -18,6 +18,8 @@ const codex: Fields = { ...claude, claudeMode: false, codexMode: true }
 const pi: Fields = { ...claude, claudeMode: false, piMode: true }
 const terminal: Fields = { ...claude, claudeMode: false }
 const antigravity: Fields = { ...claude, claudeMode: false, antigravityMode: true }
+// The Claude flag left on: the Vibe flag alone must keep it from reading as Claude.
+const vibe: Fields = { ...claude, vibeMode: true }
 
 describe('tabIndicators', () => {
   it.each([
@@ -38,6 +40,8 @@ describe('tabIndicators', () => {
     ['a terminal ignores output noise', { ...terminal, hasUnseenActivity: true }, 'idle'],
     ['a terminal written to by another tab', { ...terminal, injectedFrom: 'Wave' }, 'unread'],
     ['an Antigravity tab stays neutral', { ...antigravity, agentState: 'blocked' }, 'idle'],
+    ['a Mistral Vibe tab stays neutral', { ...vibe, agentState: 'blocked' }, 'idle'],
+    ['a dead Mistral Vibe tab is not ended as Claude', { ...vibe, alive: false }, 'idle'],
     [
       'a remote Claude tab stays neutral',
       { ...claude, sessionType: 'remote', agentState: 'working' },
@@ -94,6 +98,12 @@ describe('tabIndicators', () => {
       backgroundAgents: 4
     })
     expect(odd).toEqual({ status: 'working', background: 0, agents: 1 })
+  })
+
+  it('never counts a Mistral Vibe tab as a Claude tab', () => {
+    expect(hasLifecycleState(claude)).toBe(true)
+    expect(hasLifecycleState(vibe)).toBe(false)
+    expect(tabIndicators({ ...vibe, backgroundTasks: 2 }).background).toBe(0)
   })
 
   it('counts nothing in the background of a dead or neutral tab', () => {

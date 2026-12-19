@@ -33,6 +33,7 @@ export type TransportFlags = {
   codexMode?: boolean
   piMode?: boolean
   opencodeMode?: boolean
+  vibeMode?: boolean
   claudeAgentsMode?: boolean
 }
 
@@ -56,6 +57,7 @@ export function familyOfTab(
     if (store.codexMode) return 'codex'
     if (store.piMode) return 'pi'
     if (store.opencodeMode) return 'opencode'
+    if (store.vibeMode) return 'vibe'
     if (store.claudeMode || store.claudeAgentsMode) return 'claude'
     // Antigravity and the plain terminal have no flag the store's type names.
     return session.provider === 'antigravity' ? 'antigravity' : null

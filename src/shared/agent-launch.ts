@@ -817,8 +817,10 @@ export const AGENT_CAPABILITIES = {
     blockedState: 'unsupported'
   },
   // A Vibe terminal reads its MCP servers from its own config, with no flag
-  // to hand it Clave's for one tab; its chat is handed them over the protocol.
-  vibe: { claveTools: 'unsupported', exchangeCapture: 'supported', blockedState: 'unsupported' }
+  // to hand it Clave's for one tab. Its exchanges are not captured: the event
+  // contract Exos owns (`exchange-capture/contract/`) names no `vibe`
+  // endpoint, as it names no Pi or OpenCode one.
+  vibe: { claveTools: 'unsupported', exchangeCapture: 'unsupported', blockedState: 'unsupported' }
 } as const
 
 /** A mode as the harness table keys it: `claude-agents` is Claude's,

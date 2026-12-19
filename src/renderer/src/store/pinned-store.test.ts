@@ -589,6 +589,7 @@ it('pins a live group as the group and one chat tab, never a photograph of its t
       codexMode: true,
       piMode: false,
       opencodeMode: false,
+      vibeMode: false,
       claudeAgentsMode: false,
       dangerousMode: true,
       prompt: 'You are on Clave. Read @root_path. Wait for my instructions.',
@@ -682,6 +683,7 @@ it('gives a group with no agent tab a Claude tab', () => {
       codexMode: false,
       piMode: false,
       opencodeMode: false,
+      vibeMode: false,
       claudeAgentsMode: false,
       dangerousMode: false
     }
@@ -1263,4 +1265,125 @@ it("writes a group's own pages back to its file, never an add-on's nor the serve
     ['file/abc/board', 'local', undefined],
     ['tasks/acme/tasks', 'local', 'addon:tasks']
   ])
+})
+
+// ── A Mistral Vibe session, through every road a .clave session takes ──
+
+const vibeSession = {
+  name: 'Vibe',
+  cwd: '/repo/project',
+  claudeMode: false,
+  antigravityMode: false,
+  codexMode: false,
+  vibeMode: true,
+  dangerousMode: false
+}
+
+it('keeps a Mistral Vibe session of a .clave file through the import and the watcher’s reload', async () => {
+  useLocalWorkspace()
+  const read = window.electronAPI.readClaveFile as ReturnType<typeof vi.fn>
+  read.mockImplementation(async () => ({
+    type: 'single',
+    name: 'Fresh',
+    cwd: '/repo',
+    color: null,
+    sessions: [vibeSession],
+    terminals: []
+  }))
+  const imported = await pinned.importClaveFile('/repo/vibe.clave', {
+    autoLaunch: false,
+    workspaceId: 'local-ws'
+  })
+  const pin = (): PinnedGroup =>
+    pinned.usePinnedStore.getState().pinnedGroups.find((p) => p.id === imported!.pinnedId)!
+  expect(pin().sessions[0]).toMatchObject({ vibeMode: true, claudeMode: false })
+
+  // The file changes on disk; the watcher reads it again.
+  let changed: ((filePath: string) => Promise<void>) | undefined
+  window.electronAPI = {
+    ...window.electronAPI,
+    onClaveFileChanged: (cb: (filePath: string) => Promise<void>) => {
+      changed = cb
+      return () => {}
+    }
+  } as unknown as Window['electronAPI']
+  read.mockImplementation(async () => ({
+    type: 'single',
+    name: 'Fresh',
+    cwd: '/repo',
+    color: null,
+    sessions: [{ ...vibeSession, name: 'Vibe again' }],
+    terminals: []
+  }))
+  pinned.initClaveFileWatchers()
+  await changed!('/repo/vibe.clave')
+  expect(pin().sessions[0]).toMatchObject({ name: 'Vibe again', vibeMode: true })
+})
+
+it('writes a Mistral Vibe session back to its .clave file', async () => {
+  const writeClaveFile = vi.fn(async () => {})
+  window.electronAPI = { ...window.electronAPI, writeClaveFile } as unknown as Window['electronAPI']
+  pinned.usePinnedStore.setState({
+    pinnedGroups: [{ ...pin(), workspaceId: null, filePath: null, sessions: [vibeSession] }]
+  })
+  await pinned.exportClaveFile('pin', '/repo/.clave', 'vibe.clave', false)
+  const data = (writeClaveFile.mock.calls[0] as unknown[])[1] as {
+    sessions: Record<string, unknown>[]
+  }
+  expect(data.sessions[0]).toMatchObject({ vibeMode: true, claudeMode: false })
+})
+
+it('pins a group whose agent tab runs Mistral Vibe as a Vibe session, never a Claude one', () => {
+  useLocalWorkspace()
+  mocks.state.groups = [liveGroup({ sessionIds: ['plain', 'vibe'] })]
+  // The Claude flag left on: the Vibe flag alone decides.
+  mocks.state.sessions = [
+    tab('plain', { name: '.antasphere' }),
+    tab('vibe', { name: 'vibe', claudeMode: true, vibeMode: true })
+  ]
+  pinned.pinGroupFromCurrent('group-live')
+  const [pg] = pinned.usePinnedStore.getState().pinnedGroups
+  expect(pg.sessions[0]).toMatchObject({ vibeMode: true })
+})
+
+it('launches a pinned Mistral Vibe session as a Vibe tab, on this Mac and on a server', async () => {
+  useLocalWorkspace()
+  const spawn = window.electronAPI.spawnSession as ReturnType<typeof vi.fn>
+  spawn.mockImplementation(async (cwd: string) => ({
+    id: 's-vibe',
+    cwd,
+    folderName: 'project',
+    alive: true
+  }))
+  pinned.usePinnedStore.setState({
+    pinnedGroups: [
+      {
+        ...pin(),
+        workspaceId: 'local-ws',
+        filePath: '/repo/default.clave',
+        rootDir: '/repo',
+        sessions: [{ ...vibeSession, claudeMode: true }]
+      }
+    ]
+  })
+  await pinned.togglePinnedGroup('pin')
+  expect(spawn.mock.calls[0][1]).toMatchObject({ vibeMode: true, claudeMode: false })
+  expect(mocks.resolveAccount).not.toHaveBeenCalled()
+  expect(mocks.state.addSession.mock.calls[0][0]).toMatchObject({
+    vibeMode: true,
+    claudeMode: false
+  })
+
+  // The same pin on a server goes through the launch road as a Vibe setup.
+  workspace.useWorkspaceStore.setState({
+    activeWorkspaceId: workspaceId,
+    serverWorkspaces: {
+      vps: [{ id: workspaceId, name: 'Server', rootDir: '/repo', profileFile: null, createdAt: 1 }]
+    }
+  })
+  pinned.usePinnedStore.setState({ pinnedGroups: [{ ...pin(), sessions: [vibeSession] }] })
+  await pinned.togglePinnedGroup('pin')
+  expect(mocks.launch.mock.calls.at(-1)![0]).toMatchObject({
+    setup: { kind: 'vibe', dangerousMode: false }
+  })
 })

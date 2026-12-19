@@ -62,7 +62,9 @@ describe('the harness table names the pools each harness runs on', () => {
       codex: ['codex'],
       antigravity: [],
       pi: providers,
-      opencode: providers
+      opencode: providers,
+      // Its account lives in the CLI: no connection of Clave's.
+      vibe: []
     })
   })
 

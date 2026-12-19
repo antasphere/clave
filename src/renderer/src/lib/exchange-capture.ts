@@ -25,6 +25,7 @@ export type SessionMode =
   | 'codex'
   | 'pi'
   | 'opencode'
+  | 'vibe'
   | 'claude-agents'
   | 'terminal'
 
@@ -33,6 +34,7 @@ export function sessionMode(s: Session): SessionMode {
   if (s.codexMode) return 'codex'
   if (s.piMode) return 'pi'
   if (s.opencodeMode) return 'opencode'
+  if (s.vibeMode) return 'vibe'
   if (s.claudeAgentsMode) return 'claude-agents'
   if (s.claudeMode) return 'claude'
   return 'terminal'

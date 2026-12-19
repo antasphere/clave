@@ -400,6 +400,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   antigravity: 'Antigravity',
   pi: 'Pi',
   opencode: 'OpenCode',
+  vibe: 'Mistral Vibe',
   terminal: 'Terminal',
   echo: 'Echo'
 }

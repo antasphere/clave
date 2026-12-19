@@ -279,13 +279,15 @@ function HistoryPanel({ presetGroupId }: { presetGroupId: string | null }): Reac
     let codex = 0
     let antigravity = 0
     let pi = 0
+    let vibe = 0
     for (const e of inScope) {
       if (e.provider === 'codex') codex++
       else if (e.provider === 'pi') pi++
       else if (e.provider === 'antigravity') antigravity++
+      else if (e.provider === 'vibe') vibe++
       else claude++
     }
-    return { claude, codex, pi, antigravity }
+    return { claude, codex, pi, antigravity, vibe }
   }, [inScope])
 
   const trimmed = query.trim()
@@ -398,6 +400,7 @@ function HistoryPanel({ presetGroupId }: { presetGroupId: string | null }): Reac
     parts.push(`${counts.codex} codex`)
     parts.push(`${counts.pi} pi`)
     if (counts.antigravity > 0) parts.push(`${counts.antigravity} antigravity`)
+    if (counts.vibe > 0) parts.push(`${counts.vibe} vibe`)
     return parts.join(' · ')
   })()
 

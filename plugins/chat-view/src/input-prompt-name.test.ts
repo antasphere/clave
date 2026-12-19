@@ -61,7 +61,8 @@ describe('the card a harness asks with names it (PRDCT-4507)', () => {
       'Codex asks',
       'Antigravity asks',
       'Pi asks',
-      'OpenCode asks'
+      'OpenCode asks',
+      'Vibe asks'
     ])
     for (const harness of HARNESSES)
       expect(eyebrow(agentNameOf(harness.id))).toBe(`${harness.agentName} asks`)

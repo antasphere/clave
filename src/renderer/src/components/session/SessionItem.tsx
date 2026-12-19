@@ -92,6 +92,7 @@ function isProviderRow(session: Session): boolean {
       session.codexMode ||
       session.piMode ||
       session.opencodeMode ||
+      session.vibeMode ||
       session.claudeMode ||
       session.claudeAgentsMode
     )

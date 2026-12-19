@@ -46,6 +46,8 @@ const full = {
   connectionLabel: 'DeepSeek',
   codexThreadId: 'thr-1',
   opencodeSessionId: 'ses_1',
+  vibeMode: false,
+  vibeSessionId: '0b7a3c1e-4d2f-4a8b-9c6d-1e2f3a4b5c6d',
   startedAt: 123,
   workspaceId: 'ws1',
   windowKey: 'w1',

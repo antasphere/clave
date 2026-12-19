@@ -1240,6 +1240,10 @@ export function Sidebar(): React.JSX.Element {
             setTimeout(() => {
               window.electronAPI.sshShellWrite(shellId, 'codex\r')
             }, 500)
+          } else if (session.vibeMode) {
+            setTimeout(() => {
+              window.electronAPI.sshShellWrite(shellId, 'vibe\r')
+            }, 500)
           } else if (session.claudeMode) {
             setTimeout(() => {
               window.electronAPI.sshShellWrite(shellId, 'claude\r')
@@ -1257,6 +1261,7 @@ export function Sidebar(): React.JSX.Element {
             claudeMode: session.claudeMode,
             antigravityMode: session.antigravityMode,
             codexMode: session.codexMode,
+            vibeMode: session.vibeMode,
             dangerousMode: false,
             claudeSessionId: null,
             locationId: session.locationId,
@@ -1274,6 +1279,7 @@ export function Sidebar(): React.JSX.Element {
             session.codexMode ||
             session.piMode ||
             session.opencodeMode ||
+            session.vibeMode ||
             session.claudeAgentsMode
           // A Claude account belongs to a Claude session of either kind:
           // `claude agents` takes the token like `claude` does (round 2 of
@@ -1282,7 +1288,8 @@ export function Sidebar(): React.JSX.Element {
             session.antigravityMode ||
             session.codexMode ||
             session.piMode ||
-            session.opencodeMode
+            session.opencodeMode ||
+            session.vibeMode
           )
           // Re-prime the clone with the same one-shot prompt (agent modes only;
           // `claude agents` rejects a positional prompt). Undefined for a normal
@@ -1299,6 +1306,7 @@ export function Sidebar(): React.JSX.Element {
               codexMode: session.codexMode,
               piMode: session.piMode,
               opencodeMode: session.opencodeMode,
+              vibeMode: session.vibeMode,
               claudeAgentsMode: session.claudeAgentsMode,
               dangerousMode: session.dangerousMode,
               model: session.model,
@@ -1331,6 +1339,7 @@ export function Sidebar(): React.JSX.Element {
             codexMode: session.codexMode,
             piMode: session.piMode,
             opencodeMode: session.opencodeMode,
+            vibeMode: session.vibeMode,
             claudeAgentsMode: session.claudeAgentsMode,
             dangerousMode: session.dangerousMode,
             model: sessionInfo.model,

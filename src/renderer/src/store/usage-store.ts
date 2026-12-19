@@ -59,11 +59,15 @@ export function usageProviderForSession(
         | 'piMode'
         | 'opencodeMode'
         | 'antigravityMode'
+        | 'vibeMode'
       >
     | undefined
 ): UsageProvider | null {
   if (!session) return null
   if (session.sessionType !== 'local') return null
+  // Mistral Vibe has no usage read: a Vibe tab has no quota to show, and is
+  // never counted as Claude's.
+  if (session.vibeMode) return null
   if (session.piMode) return 'pi'
   if (session.opencodeMode) return 'opencode'
   if (session.codexMode) return 'codex'
