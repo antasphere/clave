@@ -51,11 +51,7 @@ import type { AccountProvider, AccountSwitchMode, ServedAccount } from './served
 import { connectionOfWorkspace } from './served-accounts'
 import { antigravityLaunchModels } from '../../shared/antigravity'
 import { vibeLaunchModels } from '../../shared/vibe'
-import {
-  ANTIGRAVITY_LISTING_BUDGET_MS,
-  VIBE_LISTING_BUDGET_MS,
-  withinBudget
-} from '../../shared/within-budget'
+import { cliListWithinBudget } from '../../shared/within-budget'
 import { writingStylesView } from '../writing-styles/source'
 
 export interface StandaloneLaunchFacts extends LaunchFacts {
@@ -158,20 +154,15 @@ export function standaloneLaunchFacts(deps: StandaloneLaunchDeps): StandaloneLau
         }
       }
       if (harness === 'antigravity') {
-        const listed = deps.antigravityModels
-          ? await withinBudget(
-              deps.antigravityModels(deps.homeDir),
-              ANTIGRAVITY_LISTING_BUDGET_MS,
-              []
-            )
-          : []
-        return listed.length > 0 ? antigravityLaunchModels(listed) : 'unavailable'
+        const listed = await cliListWithinBudget(
+          'antigravity',
+          deps.antigravityModels?.(deps.homeDir)
+        )
+        return listed === 'unavailable' ? listed : antigravityLaunchModels(listed)
       }
       if (harness === 'vibe') {
-        const listed = deps.vibeModels
-          ? await withinBudget(deps.vibeModels(deps.homeDir), VIBE_LISTING_BUDGET_MS, [])
-          : []
-        return listed.length > 0 ? vibeLaunchModels(listed) : 'unavailable'
+        const listed = await cliListWithinBudget('vibe', deps.vibeModels?.(deps.homeDir))
+        return listed === 'unavailable' ? listed : vibeLaunchModels(listed)
       }
       if (harness === 'pi' || harness === 'opencode')
         // The launcher menu's list (PRDCT-4496), the Mac's served road's too.

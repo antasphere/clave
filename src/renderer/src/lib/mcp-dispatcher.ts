@@ -110,11 +110,7 @@ import {
   buildCheckpointProvenance,
   buildProvenanceHeader
 } from '../../../shared/exchange-provenance'
-import {
-  ANTIGRAVITY_LISTING_BUDGET_MS,
-  VIBE_LISTING_BUDGET_MS,
-  withinBudget
-} from '../../../shared/within-budget'
+import { cliListings } from '../../../shared/within-budget'
 import { antigravitySettingField } from './antigravity-setting-field'
 
 /**
@@ -2272,22 +2268,9 @@ async function handleLaunchOptions(payload: {
   const read = window.electronAPI?.adaptersModels?.('codex-chat', cwd)
   // Antigravity's and Vibe's beside Codex's, never after it, each on a
   // budget: this tool has ten seconds.
-  const antigravityRead = window.electronAPI?.adaptersModels?.('antigravity-chat', cwd)
-  const antigravityListing: Promise<CodexModels> = antigravityRead
-    ? withinBudget(
-        antigravityRead.then((models) => models as CodexModels),
-        ANTIGRAVITY_LISTING_BUDGET_MS,
-        'unavailable' as const
-      )
-    : Promise.resolve('unavailable' as const)
-  const vibeRead = window.electronAPI?.adaptersModels?.('vibe-chat', cwd)
-  const vibeListing: Promise<CodexModels> = vibeRead
-    ? withinBudget(
-        vibeRead.then((models) => models as CodexModels),
-        VIBE_LISTING_BUDGET_MS,
-        'unavailable' as const
-      )
-    : Promise.resolve('unavailable' as const)
+  const { antigravity: antigravityListing, vibe: vibeListing } = cliListings((adapterId) =>
+    window.electronAPI?.adaptersModels?.(adapterId, cwd)
+  )
   const codexModels: CodexModels = read
     ? await read.then((models) => models as CodexModels).catch(() => 'unavailable' as const)
     : 'unavailable'

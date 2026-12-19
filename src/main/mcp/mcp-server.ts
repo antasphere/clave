@@ -115,11 +115,7 @@ import {
 } from './request-input'
 import { antigravityLaunchModels } from '../../shared/antigravity'
 import { vibeLaunchModels } from '../../shared/vibe'
-import {
-  ANTIGRAVITY_LISTING_BUDGET_MS,
-  VIBE_LISTING_BUDGET_MS,
-  withinBudget
-} from '../../shared/within-budget'
+import { cliListWithinBudget } from '../../shared/within-budget'
 import {
   ATTACH_SESSION_ARGS,
   ATTACH_SESSION_DESCRIPTION,
@@ -527,20 +523,15 @@ async function macModels(harness: HarnessId): Promise<readonly LaunchModel[] | '
       : 'unavailable'
   }
   if (harness === 'antigravity') {
-    const models = await withinBudget(
-      providerModels('antigravity-chat', os.homedir()),
-      ANTIGRAVITY_LISTING_BUDGET_MS,
-      []
+    const models = await cliListWithinBudget(
+      'antigravity',
+      providerModels('antigravity-chat', os.homedir())
     )
-    return models.length > 0 ? antigravityLaunchModels(models) : 'unavailable'
+    return models === 'unavailable' ? models : antigravityLaunchModels(models)
   }
   if (harness === 'vibe') {
-    const models = await withinBudget(
-      providerModels('vibe-chat', os.homedir()),
-      VIBE_LISTING_BUDGET_MS,
-      []
-    )
-    return models.length > 0 ? vibeLaunchModels(models) : 'unavailable'
+    const models = await cliListWithinBudget('vibe', providerModels('vibe-chat', os.homedir()))
+    return models === 'unavailable' ? models : vibeLaunchModels(models)
   }
   return []
 }

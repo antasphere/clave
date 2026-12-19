@@ -25,22 +25,35 @@ const modelLists = new Map<string, Promise<ModelOption[]>>()
 const CLI_LIST_MS = 5 * 60_000
 /** And one that failed (signed out) for a minute: not a process per menu. */
 const CLI_FAILED_MS = 60_000
-const CLI_LISTS: Record<string, () => Promise<ModelOption[]>> = {
+interface CliList {
+  read: () => Promise<ModelOption[]>
+  /** The last list is answered at once while a new one is read, once it is
+   *  older than five minutes. For a read too slow to wait on (Vibe's is a
+   *  Python process and a session, four to six seconds): whoever asks gets
+   *  the list of the ask before, and the one after gets the new one. A read
+   *  that fails forgets the list, so a sign-out is said. */
+  keepsLast?: boolean
+}
+const CLI_LISTS: Record<string, CliList> = {
   // `agy models`, never a throwaway session: each one would stay in the
   // person's conversation list.
-  'antigravity-chat': () => listAntigravityModels({ command: antigravityCommand() }),
-  'vibe-chat': () => listVibeModels()
+  'antigravity-chat': { read: () => listAntigravityModels({ command: antigravityCommand() }) },
+  'vibe-chat': { read: () => listVibeModels(), keepsLast: true }
 }
 const cliListedAt = new Map<string, number>()
+/** The last list a `keepsLast` read gave, and whether one is being read. */
+const lastLists = new Map<string, ModelOption[]>()
+const reading = new Set<string>()
 export function providerModels(adapterId: string, cwd: string): Promise<ModelOption[]> {
   const cli = Object.hasOwn(CLI_LISTS, adapterId) ? CLI_LISTS[adapterId] : undefined
   const cached = modelLists.get(adapterId)
+  const last = cli?.keepsLast ? lastLists.get(adapterId) : undefined
   if (cached && (!cli || Date.now() - (cliListedAt.get(adapterId) ?? 0) < CLI_LIST_MS))
-    return cached
+    return last && reading.has(adapterId) ? Promise.resolve(last) : cached
   if (cli) cliListedAt.set(adapterId, Date.now())
   const adapter = sessionManager.getAdapter(adapterId)
   const listing: Promise<ModelOption[]> = cli
-    ? cli()
+    ? cli.read()
     : adapter instanceof ClaudeAdapter
       ? adapter.listModels(cwd)
       : adapter instanceof CodexAdapter
@@ -53,9 +66,22 @@ export function providerModels(adapterId: string, cwd: string): Promise<ModelOpt
           ? adapter.models()
           : Promise.reject(new Error(`No model list without a session for ${adapterId}`))
   modelLists.set(adapterId, listing)
+  if (cli?.keepsLast) {
+    reading.add(adapterId)
+    listing.then(
+      (models) => {
+        lastLists.set(adapterId, models)
+        reading.delete(adapterId)
+      },
+      () => {
+        lastLists.delete(adapterId)
+        reading.delete(adapterId)
+      }
+    )
+  }
   listing.catch(() => {
     if (cli) cliListedAt.set(adapterId, Date.now() - (CLI_LIST_MS - CLI_FAILED_MS))
     else modelLists.delete(adapterId)
   })
-  return listing
+  return last ? Promise.resolve(last) : listing
 }

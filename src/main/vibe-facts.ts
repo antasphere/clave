@@ -33,6 +33,7 @@ const TIMEOUT_MS = 30_000
 const SIGN_IN = 'Sign in to Vibe to see its usage: run vibe --setup in a terminal.'
 const NOT_INSTALLED = 'Mistral Vibe is not installed on this machine.'
 const UNREACHED = 'Could not read Vibe usage. Check your connection, then retry.'
+const UNREAD = "Vibe could not read the plan's usage this time. Retry in a moment."
 /** The protocol's code for a request refused for lack of a sign-in. */
 const ACP_AUTH_REQUIRED = -32000
 
@@ -201,57 +202,74 @@ const record = (value: unknown): Record<string, unknown> =>
  * `_account/read`'s answer (vibe-acp 3.2.7) as the plan's one window: the
  * monthly allowance (`budget.usagePercentage`, a percentage already, and
  * `budget.resetAt`). Past 100 % a plan with pay-as-you-go keeps running and
- * bills the rest (`budget.paygEnabled`), which the window's label says. An
- * account that is ready and has no
- * budget (an API key, a plan with no allowance) has no limit to show, and
- * says which. An account that is not ready is an error: no key, or one that
- * was refused, asks for the sign-in.
+ * bills the rest (`budget.paygEnabled`), which the window's label says.
+ *
+ * With no budget, what is said follows Vibe's own rule for its `/usage`
+ * (`acp/commands/controller.py`), since the same answer has several causes:
+ *  - no key, or one that was refused: the sign-in, an error;
+ *  - no plan named: nothing to show, and why (a plan and a Mistral model);
+ *  - an API key or a Codestral key: billed per use, no plan usage;
+ *  - `unavailable` with a plan: the model Vibe starts on is not one of
+ *    Mistral's, and its plan counts those alone. A retry changes nothing;
+ *  - a Team plan: its usage is the admin's to see;
+ *  - any other plan that is ready: Vibe could not read the usage this time
+ *    (its billing read failed or came late). That is an error with a retry,
+ *    never a fact about the plan: Vibe answers a plan with no allowance the
+ *    same way, and Clave cannot tell them apart.
  */
 export function normalizeVibeLimits(value: unknown, now = Date.now()): UsageLimits | UsageError {
   const account = record(value)
-  if (account.status === 'missing_key' || account.status === 'unauthorized')
-    return { error: SIGN_IN }
-  if (account.status !== 'ready') return { error: UNREACHED }
+  const status = account.status
+  // An answer that names none of Vibe's four states says nothing to read.
+  if (!['ready', 'unavailable', 'missing_key', 'unauthorized'].includes(status as string))
+    return { error: UNREACHED }
   const plan = record(account.plan)
-  const title =
-    typeof plan.title === 'string' && plan.title.trim()
-      ? plan.title.trim()
-      : typeof plan.name === 'string'
-        ? plan.name.trim()
-        : ''
+  const named = (word: unknown): string => (typeof word === 'string' ? word.trim() : '')
+  const title = named(plan.title) || named(plan.name)
   const budget = record(account.budget)
   const used = budget.usagePercentage
-  if (typeof used !== 'number' || !Number.isFinite(used))
-    return {
-      windows: [],
-      fetchedAt: now,
-      message:
-        plan.kind === 'api' || account.apiKey
-          ? 'Vibe is using an API key. Plan limits do not apply.'
-          : 'Vibe reports no allowance for this plan.'
+  if (typeof used === 'number' && Number.isFinite(used)) {
+    const resetsAt = typeof budget.resetAt === 'string' ? Date.parse(budget.resetAt) : NaN
+    const billed = budget.paygEnabled === true ? ' (pay-as-you-go past it)' : ''
+    const window: UsageWindow = {
+      key: 'vibe-monthly',
+      label: `${title ? `Monthly · ${title}` : 'Monthly'}${billed}`,
+      kind: 'monthly',
+      scope: null,
+      usedPercentage: Math.max(0, Math.min(100, used)),
+      resetsAt: Number.isFinite(resetsAt) ? resetsAt : null,
+      severity: null
     }
-  const resetsAt = typeof budget.resetAt === 'string' ? Date.parse(budget.resetAt) : NaN
-  const billed = budget.paygEnabled === true ? ' (pay-as-you-go past it)' : ''
-  const window: UsageWindow = {
-    key: 'vibe-monthly',
-    label: `${title ? `Monthly · ${title}` : 'Monthly'}${billed}`,
-    kind: 'monthly',
-    scope: null,
-    usedPercentage: Math.max(0, Math.min(100, used)),
-    resetsAt: Number.isFinite(resetsAt) ? resetsAt : null,
-    severity: null
+    return { windows: [window], fetchedAt: now }
   }
-  return { windows: [window], fetchedAt: now }
+  if (status === 'missing_key' || status === 'unauthorized') return { error: SIGN_IN }
+  const nothing = (message: string): UsageLimits => ({ windows: [], fetchedAt: now, message })
+  if (account.plan === null || account.plan === undefined || typeof account.plan !== 'object')
+    return nothing('Vibe has no plan usage to show: it needs a Vibe plan and a Mistral model.')
+  if (plan.kind === 'api')
+    return nothing('Vibe is using an API key, billed per use. Plan limits do not apply.')
+  if (plan.kind === 'mistral_code')
+    return nothing('A Codestral key has no Vibe plan usage to show.')
+  if (status === 'unavailable')
+    return nothing(
+      'Vibe counts plan usage for Mistral models only. Set a Mistral model as its default to see it.'
+    )
+  if ([plan.name, plan.title].some((word) => named(word).toUpperCase() === 'TEAM'))
+    return nothing("Vibe could not read the Team plan's usage. Its admin can see it.")
+  return { error: UNREAD }
 }
 
-/** The plan's limits, from the shared read. */
+/** The plan's limits, from the shared read. A read that gave an error is
+ *  not shared on: whoever asks next (the page's Retry) reads again. */
 export async function readVibeLimits(
-  read: () => Promise<VibeFacts> = vibeFacts
+  read: () => Promise<VibeFacts> = vibeFacts,
+  forget: () => void = resetVibeFacts
 ): Promise<UsageLimits | UsageError> {
   try {
     const { account } = await read()
-    if (account === undefined) return { error: UNREACHED }
-    return normalizeVibeLimits(account)
+    const limits = account === undefined ? { error: UNREACHED } : normalizeVibeLimits(account)
+    if ('error' in limits) forget()
+    return limits
   } catch (error) {
     if (error instanceof VibeReadError && error.kind !== 'failed') return { error: error.message }
     return { error: UNREACHED }

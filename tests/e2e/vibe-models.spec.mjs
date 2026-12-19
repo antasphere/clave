@@ -49,7 +49,7 @@ const MODEL_ROWS = ['Default', 'Stand-in Large', 'Stand-in Small']
 /** The longest a part may take before it fails and the next one runs. */
 const PART_MS = 4 * 60_000
 const SIGN_IN = 'Sign in to Vibe to see its usage: run vibe --setup in a terminal.'
-const API_KEY = 'Vibe is using an API key. Plan limits do not apply.'
+const API_KEY = 'Vibe is using an API key, billed per use. Plan limits do not apply.'
 
 const quote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`
 
@@ -590,6 +590,31 @@ async function runMode(t, server) {
 
     await part('4. the context meter', async () => {
       const id = await openChat('meter', {}, 'Vibe meter')
+      // A chat opened with no model named starts on the model and the level
+      // last picked in a Vibe chat (part 3: Stand-in Small, High), and says
+      // both on the tab.
+      const sid = await sessionOf(id)
+      const picked = await until(
+        async () =>
+          (await chipText(modelChip(id))).includes('Stand-in Small') &&
+          (await chipText(levelChip(id))) === 'High'
+            ? true
+            : null,
+        { tries: 60 }
+      )
+      check('a new chat opens on the model and the level last picked, and says both', !!picked, {
+        model: await chipText(modelChip(id)),
+        level: await chipText(levelChip(id))
+      })
+      equal(
+        'the new session was set to them: stand-in-small, then high',
+        JSON.stringify(
+          frames()
+            .filter((f) => isSet(f, sid, 'model') || isSet(f, sid, 'thinking'))
+            .map((f) => `${f.params?.configId}=${f.params?.value}`)
+        ),
+        JSON.stringify(['model=stand-in-small', 'thinking=high'])
+      )
       const count = chat(id).locator('.chat-context-count')
       const start = await until(async () => {
         const text = (await count.innerText().catch(() => '')).trim()
@@ -953,11 +978,19 @@ async function runMode(t, server) {
     // in some runs, on the separate server (one run in four on 19 December
     // 2026). It is the rejection a tab moved back to its chat leaves
     // (PRDCT-6781): set apart by its shape and by the parts that relaunch,
-    // one at most for each; any other page error is a gate.
-    const tabNotHeld = (error) =>
-      /^(5\. a resumed chat keeps its model and level|6\. the usage page signed out|6\. the usage page on an API key)[^:]*: \{ "id": "[0-9a-f-]+" \}$/.test(
-        String(error).split('\n')[0]
-      )
+    // one at most for each of them; any other page error is a gate.
+    const RELAUNCHES = [
+      '5. a resumed chat keeps its model and level',
+      '6. the usage page signed out',
+      '6. the usage page on an API key'
+    ]
+    const relaunchOf = (error) => {
+      const first = String(error).split('\n')[0]
+      const part = RELAUNCHES.find((name) => first.startsWith(name))
+      const rest = part ? first.slice(part.length).replace(/^ \(relaunched\)/, '') : ''
+      return part && /^: \{ "id": "[0-9a-f-]+" \}$/.test(rest) ? part : null
+    }
+    const tabNotHeld = (error) => relaunchOf(error) !== null
     check(
       'no page error',
       errors.filter((error) => !serverNotUp(error) && !tabNotHeld(error)).length === 0,
@@ -970,7 +1003,7 @@ async function runMode(t, server) {
     )
     check(
       'at most one page error for a restored tab the server does not hold yet at each relaunch',
-      errors.filter(tabNotHeld).length <= 3,
+      RELAUNCHES.every((part) => errors.filter((error) => relaunchOf(error) === part).length <= 1),
       { errors: errors.filter(tabNotHeld) }
     )
   } finally {
