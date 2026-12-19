@@ -114,7 +114,12 @@ import {
   type RequestInputArgs
 } from './request-input'
 import { antigravityLaunchModels } from '../../shared/antigravity'
-import { ANTIGRAVITY_LISTING_BUDGET_MS, withinBudget } from '../../shared/within-budget'
+import { vibeLaunchModels } from '../../shared/vibe'
+import {
+  ANTIGRAVITY_LISTING_BUDGET_MS,
+  VIBE_LISTING_BUDGET_MS,
+  withinBudget
+} from '../../shared/within-budget'
 import {
   ATTACH_SESSION_ARGS,
   ATTACH_SESSION_DESCRIPTION,
@@ -503,7 +508,9 @@ function launchProfileRowsOf(family: LauncherFamily): LaunchProfile[] {
 
 /** The models the launcher offers on a harness's row (`SessionLauncher.tsx`'s
  *  `modelsFor`), read on this Mac: Claude's from the table, Codex's from its
- *  adapter (unavailable when the list fails or is empty). Pi's and OpenCode's
+ *  adapter (unavailable when the list fails or is empty), Antigravity's and
+ *  Vibe's from their own CLI within a budget, after a `Default` row
+ *  (unavailable when the list fails, is empty or is late). Pi's and OpenCode's
  *  are the served road's own (`provider-launch-listing.ts`, over the shell's
  *  `catalog` and stored connections); any other harness, none. */
 async function macModels(harness: HarnessId): Promise<readonly LaunchModel[] | 'unavailable'> {
@@ -526,6 +533,14 @@ async function macModels(harness: HarnessId): Promise<readonly LaunchModel[] | '
       []
     )
     return models.length > 0 ? antigravityLaunchModels(models) : 'unavailable'
+  }
+  if (harness === 'vibe') {
+    const models = await withinBudget(
+      providerModels('vibe-chat', os.homedir()),
+      VIBE_LISTING_BUDGET_MS,
+      []
+    )
+    return models.length > 0 ? vibeLaunchModels(models) : 'unavailable'
   }
   return []
 }

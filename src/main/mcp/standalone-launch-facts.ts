@@ -50,7 +50,12 @@ import { openProfileIdFor, type LaunchFacts } from '../routines/launch'
 import type { AccountProvider, AccountSwitchMode, ServedAccount } from './served-core'
 import { connectionOfWorkspace } from './served-accounts'
 import { antigravityLaunchModels } from '../../shared/antigravity'
-import { ANTIGRAVITY_LISTING_BUDGET_MS, withinBudget } from '../../shared/within-budget'
+import { vibeLaunchModels } from '../../shared/vibe'
+import {
+  ANTIGRAVITY_LISTING_BUDGET_MS,
+  VIBE_LISTING_BUDGET_MS,
+  withinBudget
+} from '../../shared/within-budget'
 import { writingStylesView } from '../writing-styles/source'
 
 export interface StandaloneLaunchFacts extends LaunchFacts {
@@ -91,6 +96,8 @@ export interface StandaloneLaunchDeps extends ProviderListingDeps {
   readonly codexModels: (cwd: string) => Promise<ModelOption[]>
   /** Antigravity's (`providerModels('antigravity-chat', cwd)`); absent, unread. */
   readonly antigravityModels?: (cwd: string) => Promise<ModelOption[]>
+  /** Vibe's (`providerModels('vibe-chat', cwd)`); absent, unread. */
+  readonly vibeModels?: (cwd: string) => Promise<ModelOption[]>
   readonly homeDir: string
   /** `launchProfileManager.resolve(family)`: the family's default profile; may throw. */
   readonly defaultProfile: (family: HarnessId) => { id: string }
@@ -159,6 +166,12 @@ export function standaloneLaunchFacts(deps: StandaloneLaunchDeps): StandaloneLau
             )
           : []
         return listed.length > 0 ? antigravityLaunchModels(listed) : 'unavailable'
+      }
+      if (harness === 'vibe') {
+        const listed = deps.vibeModels
+          ? await withinBudget(deps.vibeModels(deps.homeDir), VIBE_LISTING_BUDGET_MS, [])
+          : []
+        return listed.length > 0 ? vibeLaunchModels(listed) : 'unavailable'
       }
       if (harness === 'pi' || harness === 'opencode')
         // The launcher menu's list (PRDCT-4496), the Mac's served road's too.

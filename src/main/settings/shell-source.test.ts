@@ -30,7 +30,9 @@ vi.mock('../claude-accounts', () => ({ claudeAccountsManager: {} }))
 vi.mock('../codex-accounts', () => ({ codexAccountsManager: {} }))
 vi.mock('../usage-manager', () => ({ usageManager: {} }))
 vi.mock('../codex-usage', () => ({ codexUsageManager: {} }))
-vi.mock('../antigravity-cli', () => ({ antigravityUsageManager: {} }))
+const cliUsage = vi.hoisted(() => ({ antigravity: { cli: 'agy' }, vibe: { cli: 'vibe' } }))
+vi.mock('../antigravity-cli', () => ({ antigravityUsageManager: cliUsage.antigravity }))
+vi.mock('../vibe-facts', () => ({ vibeUsageManager: cliUsage.vibe }))
 vi.mock('../pi-usage', () => ({ piUsageManager: {} }))
 vi.mock('../launch-profile-manager', () => ({ launchProfileManager: {} }))
 vi.mock('../preferences-manager', () => ({ preferencesManager: {} }))
@@ -72,6 +74,19 @@ describe('the shell builds an Antasphere account manager only for the in-process
     expect(m.shellAntasphereAccount).toBeNull()
     expect('antasphere' in m.shellSettingsSource.managers).toBe(false)
   })
+})
+
+describe('the shell hands each agent CLI’s own usage manager to the source', () => {
+  it.each(['in-process', 'separate', 'attached'] as const)(
+    '%s: Antigravity’s and Vibe’s, each under its own key',
+    async (mode) => {
+      const m = (await load(mode)) as unknown as {
+        shellSettingsSource: { managers: { antigravityUsage?: unknown; vibeUsage?: unknown } }
+      }
+      expect(m.shellSettingsSource.managers.antigravityUsage).toBe(cliUsage.antigravity)
+      expect(m.shellSettingsSource.managers.vibeUsage).toBe(cliUsage.vibe)
+    }
+  )
 })
 
 /**

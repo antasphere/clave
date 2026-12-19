@@ -90,6 +90,7 @@ import { workspaceClaudeAccountLabel } from '../../lib/workspace-account'
 import { matchWorkspaceAccount } from '../../../../shared/workspace-types'
 import { ServerIcon } from '@heroicons/react/24/outline'
 import { antigravityLaunchModels } from '../../../../shared/antigravity'
+import { vibeLaunchModels } from '../../../../shared/vibe'
 
 /** What the caret's remote entries hand back to the sidebar, which owns the
  *  remote directory picker (remote launches never touch the local cwd rules). */
@@ -207,6 +208,9 @@ export const SessionLauncher = memo(function SessionLauncher({
   const [antigravityModels, setAntigravityModels] = useState<ModelOption[] | 'failed' | undefined>(
     undefined
   )
+  /** Vibe's models, asked of `vibe-acp` the same way (a session that runs no
+   *  turn): the list is the account's, so it is read, never written here. */
+  const [vibeModels, setVibeModels] = useState<ModelOption[] | 'failed' | undefined>(undefined)
   /** Claude's models, asked of its CLI when the menu first opens, so a
    *  version that ships shows without a Clave release; the table stands in
    *  until the answer, and when it could not be read. */
@@ -433,6 +437,8 @@ export const SessionLauncher = memo(function SessionLauncher({
       if (open) {
         const cwd = getWorkspaceById(activeWorkspaceId)?.rootDir ?? '/'
         const read = window.electronAPI?.adaptersModels?.('antigravity-chat', cwd)
+        // Asked beside Antigravity's, never after it: neither waits on the other.
+        const vibeRead = window.electronAPI?.adaptersModels?.('vibe-chat', cwd)
         const keep = (current: ModelOption[] | 'failed' | undefined): ModelOption[] | 'failed' =>
           Array.isArray(current) ? current : 'failed'
         if (!read) setAntigravityModels(keep)
@@ -440,6 +446,11 @@ export const SessionLauncher = memo(function SessionLauncher({
           void read
             .then((models) => setAntigravityModels(models.length > 0 ? models : keep))
             .catch(() => setAntigravityModels(keep))
+        if (!vibeRead) setVibeModels(keep)
+        else
+          void vibeRead
+            .then((models) => setVibeModels(models.length > 0 ? models : keep))
+            .catch(() => setVibeModels(keep))
       }
       setMenuOpen(open)
     },
@@ -552,6 +563,12 @@ export const SessionLauncher = memo(function SessionLauncher({
       return antigravityModels === 'failed'
         ? [DEFAULT_MODEL]
         : antigravityLaunchModels(antigravityModels).map((m) => ({ ...m, id: m.id ?? undefined }))
+    }
+    if (harness.id === 'vibe') {
+      if (vibeModels === undefined) return 'loading'
+      return vibeModels === 'failed'
+        ? [DEFAULT_MODEL]
+        : vibeLaunchModels(vibeModels).map((m) => ({ ...m, id: m.id ?? undefined }))
     }
     if (harness.id !== 'pi' && harness.id !== 'opencode') return [DEFAULT_MODEL]
     // Pi and OpenCode (PRDCT-4496): the default, the harness's own login;

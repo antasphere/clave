@@ -23,6 +23,13 @@ const h = vi.hoisted(() => ({
    *  models served (every model when `models` is null), none when empty. */
   connections: { claude: ['*'], codex: ['*'] } as Record<string, string[]>,
   openedSettings: [] as string[],
+  /** What a harness's CLI listing answers, by adapter (unset: the real hook,
+   *  which never reads in a static render), and who asked. */
+  cliModels: {} as Record<
+    string,
+    { models: { id: string; label: string }[] | null; failed: boolean }
+  >,
+  cliAsked: [] as { adapterId: string; enabled: boolean }[],
   selects: [] as {
     testId?: string
     value: string
@@ -87,6 +94,19 @@ vi.mock('./connection-companies', () => ({
 vi.mock('../../store/workspace-store', () => ({
   useWorkspaceStore: { getState: () => ({ workspaces: [], activeWorkspaceId: null }) }
 }))
+vi.mock('./connection-models', async (original) => {
+  const real = await original<typeof import('./connection-models')>()
+  return {
+    ...real,
+    useCliModels: (
+      adapterId: 'codex-chat' | 'antigravity-chat' | 'vibe-chat',
+      enabled: boolean
+    ) => {
+      h.cliAsked.push({ adapterId, enabled })
+      return h.cliModels[adapterId] ?? real.useCliModels(adapterId, enabled)
+    }
+  }
+})
 vi.mock('./AgentsSettings', () => ({ LaunchProfilesFamily: () => null }))
 vi.mock('../../store/keymap-store', () => ({
   useShortcutLabel: (id: string | null) => (id ? `⌘${id}` : null)
@@ -154,6 +174,8 @@ beforeEach(() => {
   h.agents = []
   h.harnesses = {}
   h.setHarness.mockClear()
+  h.cliModels = {}
+  h.cliAsked = []
 })
 
 describe('a missing harness', () => {
@@ -341,14 +363,73 @@ describe('Mistral Vibe', () => {
     expect(card(html)).toContain('One launch can still skip every prompt')
   })
 
-  it('has no model listing: a sentence, no select, no call to its CLI', () => {
-    const models = window.electronAPI.adaptersModels as ReturnType<typeof vi.fn>
-    models.mockClear()
+  it("asks Vibe's chat adapter for its models, for Vibe's row alone", () => {
+    h.agents = ['antigravity', 'vibe'].map((id) => agent(id, true))
+    render()
+    expect(h.cliAsked).toContainEqual({ adapterId: 'vibe-chat', enabled: true })
+    expect(h.cliAsked).toContainEqual({ adapterId: 'vibe-chat', enabled: false })
+    expect(h.cliAsked).toContainEqual({ adapterId: 'antigravity-chat', enabled: true })
+  })
+
+  it('says loading while Vibe lists its models, with no select', () => {
     h.agents = [agent('vibe', true)]
     const html = render()
-    expect(card(html)).toContain('Mistral Vibe runs the model its own configuration names')
-    expect(card(html)).not.toContain('data-harness-models-loading')
+    expect(card(html)).toContain('data-harness-models-loading')
     expect(select('harness-model-vibe')).toBeUndefined()
-    expect(models).not.toHaveBeenCalled()
+  })
+
+  it('says the launcher offers its default when Vibe could not list its models', () => {
+    h.cliModels = { 'vibe-chat': { models: null, failed: true } }
+    h.agents = [agent('vibe', true)]
+    const html = render()
+    expect(card(html)).toContain(
+      'Vibe could not list its models from here; the launcher offers its default.'
+    )
+    expect(select('harness-model-vibe')).toBeUndefined()
+  })
+
+  it('offers Default and each model Vibe lists, and writes the pick by alias, null for Default', () => {
+    h.cliModels = {
+      'vibe-chat': {
+        models: [
+          { id: 'devstral-2', label: 'Devstral 2' },
+          { id: 'mistral-medium-3', label: 'Mistral Medium 3' }
+        ],
+        failed: false
+      }
+    }
+    h.agents = [agent('vibe', true)]
+    render()
+    const model = select('harness-model-vibe')!
+    expect(model.value).toBe('__default__')
+    expect(model.options).toEqual([
+      { value: '__default__', label: 'Default', hint: "The harness's own" },
+      { value: 'devstral-2', label: 'Devstral 2', hint: 'devstral-2' },
+      { value: 'mistral-medium-3', label: 'Mistral Medium 3', hint: 'mistral-medium-3' }
+    ])
+    model.onChange('devstral-2')
+    expect(h.setHarness).toHaveBeenLastCalledWith('vibe', { preferredModel: 'devstral-2' })
+    model.onChange('__default__')
+    expect(h.setHarness).toHaveBeenLastCalledWith('vibe', { preferredModel: null })
+  })
+
+  it('keeps a saved model Vibe no longer lists as its own row, selected', () => {
+    h.cliModels = {
+      'vibe-chat': { models: [{ id: 'devstral-2', label: 'Devstral 2' }], failed: false }
+    }
+    h.harnesses = { vibe: { preferredModel: 'codestral-old' } }
+    h.agents = [agent('vibe', true)]
+    render()
+    const model = select('harness-model-vibe')!
+    expect(model.value).toBe('codestral-old')
+    expect(model.options.at(-1)).toEqual({ value: 'codestral-old', label: 'codestral-old' })
+  })
+
+  it("leaves Antigravity's row as it was: its own sentence when it could not list", () => {
+    h.cliModels = { 'antigravity-chat': { models: null, failed: true } }
+    h.agents = [agent('antigravity', true)]
+    expect(render()).toContain(
+      'Antigravity could not list its models from here; the launcher offers its default.'
+    )
   })
 })

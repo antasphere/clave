@@ -63,7 +63,21 @@ const g = vi.hoisted(() => {
       severity: 'critical'
     }
   ]
-  return { modelChanged, windows }
+  /** Vibe's read: its one monthly window, unless a test sets others. */
+  const vibe = {
+    windows: [
+      {
+        key: 'vibe-monthly',
+        label: 'Monthly · Pro',
+        kind: 'monthly',
+        scope: null as string | null,
+        usedPercentage: 42,
+        resetsAt: Date.now() + 9 * 86_400_000,
+        severity: null
+      }
+    ]
+  }
+  return { modelChanged, windows, vibe }
 })
 
 vi.mock('../../store/usage-store', async (original) => {
@@ -90,7 +104,8 @@ vi.mock('../../store/usage-store', async (original) => {
           severity: null
         }))
       }
-    })
+    }),
+    useVibeUsageStore: () => ({ ...read, data: { windows: g.vibe.windows } })
   }
 })
 // The usage per connection (PRDCT-4551), read live as the session store is.
@@ -294,4 +309,51 @@ it('an Antigravity tab shows the group of models its model draws on', () => {
   }
   expect(on('gemini-4-neon')).toBe('Gemini')
   expect(on('claude-opus-5-5')).toBe('Claude/GPT')
+})
+
+it("a Vibe tab shows the headroom of Vibe's monthly window, named Vibe", () => {
+  useSessionStore.setState({
+    sessions: [
+      {
+        id: 'tab',
+        cwd: '/repo',
+        sessionType: 'local',
+        vibeMode: true,
+        model: 'devstral-2'
+      } as never
+    ],
+    focusedSessionId: 'tab'
+  })
+  const html = renderToStaticMarkup(<SidebarFooter />)
+  const line = /<button[^>]*data-usage-provider="vibe"[^>]*>.*?<\/button>/.exec(html)?.[0]
+  expect(line).toContain('data-usage-cap="Monthly · Pro"')
+  expect(line).toContain('58% left')
+  expect(line).toContain('· Vibe · Monthly · Pro')
+  // Never Claude's caps for a Vibe tab.
+  expect(html).not.toContain('data-usage-provider="claude"')
+})
+
+it('a Vibe tab reads every window Vibe reports, whatever model the tab is on', () => {
+  const before = g.vibe.windows
+  g.vibe.windows = [
+    { ...before[0], usedPercentage: 10 },
+    { ...before[0], key: 'vibe-other', label: 'Other', scope: 'Other', usedPercentage: 90 }
+  ]
+  try {
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'tab',
+          cwd: '/repo',
+          sessionType: 'local',
+          vibeMode: true,
+          model: 'devstral-2'
+        } as never
+      ],
+      focusedSessionId: 'tab'
+    })
+    expect(capShown()).toBe('Other')
+  } finally {
+    g.vibe.windows = before
+  }
 })

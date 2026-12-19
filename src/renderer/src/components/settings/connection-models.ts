@@ -32,7 +32,7 @@ export function useCodexModels(enabled: boolean): {
 
 /** A harness's models, asked of its CLI once when `enabled` first holds. */
 export function useCliModels(
-  adapterId: 'codex-chat' | 'antigravity-chat',
+  adapterId: 'codex-chat' | 'antigravity-chat' | 'vibe-chat',
   enabled: boolean
 ): {
   models: ModelOption[] | null

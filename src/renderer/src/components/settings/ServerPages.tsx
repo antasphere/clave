@@ -373,7 +373,7 @@ export function ServerUsageSettings({ serverId }: { serverId: string }): ReactEl
   const { settings, name } = page
   const picked = useUsageNavigation((s) => s.provider) ?? 'claude'
   const setTool = useUsageNavigation((s) => s.select)
-  // A server answers for Claude and Codex; a Pi or Antigravity pick made on
+  // A server answers for Claude and Codex; a Pi, Antigravity or Vibe pick made on
   // this Mac's page falls to Claude here.
   const tool: ServerUsageProvider = picked === 'codex' ? 'codex' : 'claude'
   const accounts =

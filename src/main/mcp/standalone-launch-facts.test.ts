@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionRecord } from '@clave/contract/sessions'
 import type {
   CatalogModelView,
@@ -139,6 +139,88 @@ describe('standaloneLaunchFacts', () => {
     expect(await standaloneLaunchFacts(deps({ codexModels: async () => [] })).models('codex')).toBe(
       'unavailable'
     )
+  })
+  describe('Antigravity and Vibe, each from its own CLI within a budget', () => {
+    const VIBE = [
+      {
+        id: 'devstral-2',
+        label: 'Devstral 2',
+        efforts: [
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' },
+          { id: 'max', label: 'Max' }
+        ]
+      },
+      {
+        id: 'mistral-medium',
+        label: 'Mistral Medium',
+        efforts: [
+          { id: 'off', label: 'Off' },
+          { id: 'high', label: 'High' }
+        ]
+      }
+    ]
+    const AGY = [{ id: 'gemini-4-pro', label: 'Gemini 4 Pro' }]
+    const settlesIn = <T>(ms: number, value: T): Promise<T> =>
+      new Promise((resolve) => setTimeout(() => resolve(value), ms))
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('offers Vibe’s Default, then each model it lists by its alias', async () => {
+      const vibeModels = vi.fn(async () => VIBE)
+      expect(await standaloneLaunchFacts(deps({ vibeModels })).models('vibe')).toEqual([
+        { id: null, label: 'Default', family: 'Default' },
+        { id: 'devstral-2', label: 'Devstral 2', family: 'Devstral 2' },
+        { id: 'mistral-medium', label: 'Mistral Medium', family: 'Mistral Medium' }
+      ])
+      expect(vibeModels).toHaveBeenCalledWith('/home/me')
+    })
+
+    it('says Vibe’s models are unavailable when the server reads none, the read fails or lists nothing', async () => {
+      expect(await standaloneLaunchFacts(deps()).models('vibe')).toBe('unavailable')
+      const failing = deps({ vibeModels: async () => Promise.reject(new Error('signed out')) })
+      expect(await standaloneLaunchFacts(failing).models('vibe')).toBe('unavailable')
+      expect(await standaloneLaunchFacts(deps({ vibeModels: async () => [] })).models('vibe')).toBe(
+        'unavailable'
+      )
+    })
+
+    it('waits six seconds for Vibe’s list and three for Antigravity’s, then says unavailable', async () => {
+      vi.useFakeTimers()
+      const both = (ms: number): StandaloneLaunchDeps =>
+        deps({
+          vibeModels: () => settlesIn(ms, VIBE),
+          antigravityModels: () => settlesIn(ms, AGY)
+        })
+      // At four seconds Vibe's list is in time and Antigravity's is not.
+      const four = standaloneLaunchFacts(both(4_000))
+      const vibeAtFour = four.models('vibe')
+      const agyAtFour = four.models('antigravity')
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(await agyAtFour).toBe('unavailable')
+      expect(await vibeAtFour).toHaveLength(3)
+      // Past six seconds Vibe's is late too.
+      const vibeAtSeven = standaloneLaunchFacts(both(7_000)).models('vibe')
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(await vibeAtSeven).toBe('unavailable')
+    })
+
+    it('keeps Antigravity’s row on its own list, whatever Vibe lists', async () => {
+      const vibeModels = vi.fn(async () => VIBE)
+      const antigravityModels = vi.fn(async () => AGY)
+      const launch = standaloneLaunchFacts(deps({ vibeModels, antigravityModels }))
+      expect(await launch.models('antigravity')).toEqual([
+        { id: null, label: 'Default', family: 'Default' },
+        { id: 'gemini-4-pro', label: 'Gemini 4 Pro', family: 'Gemini 4 Pro' }
+      ])
+      expect(vibeModels).not.toHaveBeenCalled()
+      await launch.models('vibe')
+      expect(antigravityModels).toHaveBeenCalledTimes(1)
+      expect(await standaloneLaunchFacts(deps({ vibeModels })).models('antigravity')).toBe(
+        'unavailable'
+      )
+    })
   })
   it('answers Pi’s Default and the distinct models its profiles pin', async () => {
     expect(await standaloneLaunchFacts(deps()).models('pi')).toEqual([

@@ -153,6 +153,7 @@ const UNREADABLE_NO_PLACE = new Set([
   'antasphereAccountDismiss',
   'getCodexUsageLimits',
   'getAntigravityUsageLimits',
+  'getVibeUsageLimits',
   'getCodexUsageSnapshot',
   'getPiUsage',
   // ── Lane B (harness wave): provider connections ──

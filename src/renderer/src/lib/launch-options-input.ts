@@ -51,6 +51,7 @@ import {
   type AccountSources
 } from './session-accounts'
 import { antigravityLaunchModels } from '../../../shared/antigravity'
+import { vibeLaunchModels } from '../../../shared/vibe'
 import type { WritingStylesView } from '../../../shared/writing-styles'
 
 /** The launcher's DEFAULT_MODEL: the harness's own default, no flag passed. */
@@ -68,6 +69,8 @@ export interface WindowLaunchFacts {
   readonly codexModels: CodexModels
   /** Antigravity's, as `agy models` lists them; absent, unread. */
   readonly antigravityModels?: CodexModels
+  /** Vibe's, as a session of `vibe-acp` that never runs lists them; absent, unread. */
+  readonly vibeModels?: CodexModels
   /** What the machine's Pi and OpenCode tabs used today, per connection
    *  (PRDCT-4551); absent when it could not be read. */
   readonly harnessUsage?: Pick<HarnessUsageView, 'rows'> | null
@@ -86,7 +89,8 @@ export function launchModelsOf(
   source: Pick<LaunchSource, 'profilesFor' | 'catalog' | 'providerConnections'>,
   harness: HarnessId,
   codexModels: CodexModels,
-  antigravityModels: CodexModels = 'unavailable'
+  antigravityModels: CodexModels = 'unavailable',
+  vibeModels: CodexModels = 'unavailable'
 ): readonly LaunchModel[] | 'unavailable' {
   if (harness === 'claude')
     return CLAUDE_MODELS.map((model) => ({
@@ -102,6 +106,10 @@ export function launchModelsOf(
     return antigravityModels === 'unavailable' || antigravityModels.length === 0
       ? 'unavailable'
       : antigravityLaunchModels(antigravityModels)
+  if (harness === 'vibe')
+    return vibeModels === 'unavailable' || vibeModels.length === 0
+      ? 'unavailable'
+      : vibeLaunchModels(vibeModels)
   if (harness === 'pi' || harness === 'opencode') {
     const pinned =
       harness === 'pi'
@@ -219,7 +227,7 @@ export function serverLaunchOptionsInput(
         ? source.chatProfileId(family)
         : source.selectedProfileId(family),
     models: (harness) =>
-      launchModelsOf(source, harness, facts.codexModels, facts.antigravityModels),
+      launchModelsOf(source, harness, facts.codexModels, facts.antigravityModels, facts.vibeModels),
     harnessSettings: facts.harnessSettings,
     interactionMode: facts.interactionMode,
     connections: (pool, harness) => poolConnections(sources, serverId, pool, harness),
@@ -277,7 +285,7 @@ export function localLaunchOptionsInput(
     defaultProfileId: (family) => source.selectedProfileId(family),
     openProfileId,
     models: (harness) =>
-      launchModelsOf(source, harness, facts.codexModels, facts.antigravityModels),
+      launchModelsOf(source, harness, facts.codexModels, facts.antigravityModels, facts.vibeModels),
     harnessSettings: facts.harnessSettings,
     interactionMode: facts.interactionMode,
     connections: (pool, harness) => poolConnections(sources, LOCAL_SERVER_ID, pool, harness),

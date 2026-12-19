@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usageManager } from '../usage-manager'
 import { codexUsageManager } from '../codex-usage'
+import { vibeUsageManager } from '../vibe-facts'
 import { resetSettingsPorts } from '../ports'
 import { tempDataDir } from '../ports/testing'
 import { standaloneSettingsSource } from './standalone-source'
@@ -88,6 +89,22 @@ describe('the decisions on the standalone server (PRDCT-5179)', () => {
     } finally {
       shutdown()
       setDecisionConfigSource()
+    }
+  })
+})
+
+describe('Vibe’s plan usage on the standalone server', () => {
+  it('reads it from the Vibe CLI’s own manager, never refused', async () => {
+    const READ = { windows: [], fetchedAt: 1 }
+    // Stood in: the real read starts vibe-acp.
+    const getLimits = vi.spyOn(vibeUsageManager, 'getLimits').mockResolvedValue(READ)
+    const dir = tempDataDir('clave-standalone-vibe-')
+    const { settings, shutdown } = standaloneSettingsSource(dir, {})
+    try {
+      expect(await settings.usage.readVibe(true)).toEqual(READ)
+      expect(getLimits).toHaveBeenLastCalledWith(undefined, { force: true })
+    } finally {
+      shutdown()
     }
   })
 })

@@ -21,6 +21,7 @@ import {
   refreshAllUsage,
   summarize,
   useAntigravityUsageStore,
+  useVibeUsageStore,
   tightestWindow,
   isWeeklyWindow,
   formatResetAt,
@@ -36,17 +37,19 @@ import {
   type ClaudeProfile
 } from '../../store/claude-profile-store'
 import { ClaudeLogo, CodexLogo, AntigravityLogo, PiLogo, OpenCodeLogo } from '../icons/cli-logos'
+import { MistralLogo } from '../icons/provider-logos'
 import { useCodexAccountStore, describeCodexAccountAuth } from '../../store/codex-account-store'
 import { SettingsCallout, SettingsRow, SettingsSection } from '../settings/primitives'
 import { UsageColumn } from './UsageColumn'
 import { useNow } from '../../lib/use-now'
 
-export type Tool = 'claude' | 'codex' | 'antigravity' | 'pi' | 'opencode'
+export type Tool = 'claude' | 'codex' | 'antigravity' | 'vibe' | 'pi' | 'opencode'
 
 const TOOLS: { key: Tool; label: string; Logo: (p: { className?: string }) => ReactElement }[] = [
   { key: 'claude', label: 'Claude Code', Logo: ClaudeLogo },
   { key: 'codex', label: 'Codex', Logo: CodexLogo },
   { key: 'antigravity', label: 'Antigravity', Logo: AntigravityLogo },
+  { key: 'vibe', label: 'Vibe', Logo: MistralLogo },
   { key: 'pi', label: 'Pi', Logo: PiLogo },
   // PRDCT-4551: OpenCode's usage, per connection, as Pi's.
   { key: 'opencode', label: 'OpenCode', Logo: OpenCodeLogo }
@@ -98,7 +101,25 @@ export function ToolToggle({
 // and the 5-hour session block (a second, smaller chart). The accounts sit in
 // the same order in both charts: the soonest weekly reset first.
 
-export type QuotaProvider = 'claude' | 'codex' | 'antigravity'
+export type QuotaProvider = 'claude' | 'codex' | 'antigravity' | 'vibe'
+
+/** The cap that decides a provider's period: the week for most, the month for
+ *  Vibe, whose plan meters one monthly allowance. */
+type Period = 'weekly' | 'monthly'
+const PERIOD_WORDS: Record<Period, { title: string; description: string }> = {
+  weekly: {
+    title: 'Weekly limits',
+    description: 'The caps that decide your week, per account. Soonest reset first.'
+  },
+  monthly: {
+    title: 'Monthly limit',
+    description: "The plan's allowance for the month."
+  }
+}
+/** Whether a window is the cap of `period`, by the service's own kind. */
+function ofPeriod(period: Period): (w: UsageWindow) => boolean {
+  return period === 'weekly' ? isWeeklyWindow : (w) => w.kind === 'monthly'
+}
 
 /** One account as the overview needs it: who it is and what its read says. */
 interface AccountRead {
@@ -121,10 +142,10 @@ function sessionOf(account: AccountRead): UsageWindow[] {
   return windowsOf(account).filter((w) => w.kind === 'session')
 }
 
-/** The soonest reset among an account's weekly caps, or Infinity. */
-function nextWeeklyReset(account: AccountRead): number {
+/** The soonest reset among an account's caps of `period`, or Infinity. */
+function nextPeriodReset(account: AccountRead, period: Period): number {
   const resets = weeklyOf(account)
-    .filter(isWeeklyWindow)
+    .filter(ofPeriod(period))
     .map((w) => w.resetsAt)
     .filter((at): at is number => at != null)
   return resets.length > 0 ? Math.min(...resets) : Number.POSITIVE_INFINITY
@@ -133,15 +154,15 @@ function nextWeeklyReset(account: AccountRead): number {
 /** The accounts in the order both charts draw them: the next weekly reset
  *  first, an account that could not be read last, the Connections page's order
  *  breaking ties. */
-function orderAccounts(accounts: AccountRead[]): AccountRead[] {
+function orderAccounts(accounts: AccountRead[], period: Period): AccountRead[] {
   return accounts
     .map((account, index) => ({ account, index }))
     .sort((a, b) => {
       const failedA = a.account.summary?.status === 'error' ? 1 : 0
       const failedB = b.account.summary?.status === 'error' ? 1 : 0
       if (failedA !== failedB) return failedA - failedB
-      const resetA = nextWeeklyReset(a.account)
-      const resetB = nextWeeklyReset(b.account)
+      const resetA = nextPeriodReset(a.account, period)
+      const resetB = nextPeriodReset(b.account, period)
       if (resetA !== resetB) return resetA < resetB ? -1 : 1
       return a.index - b.index
     })
@@ -154,12 +175,14 @@ function AccountGroup({
   account,
   windows,
   now,
-  primary
+  primary,
+  period
 }: {
   provider: QuotaProvider
   account: AccountRead
   windows: UsageWindow[]
   now: number
+  period: Period
   /** The weekly chart: the group that stands for the account in the tests
    *  and carries its credential. */
   primary: boolean
@@ -170,10 +193,12 @@ function AccountGroup({
       ? { 'data-claude-account-usage': account.id }
       : provider === 'codex'
         ? { 'data-codex-account-usage': account.id }
-        : { 'data-antigravity-account-usage': account.id }
+        : provider === 'vibe'
+          ? { 'data-vibe-account-usage': account.id }
+          : { 'data-antigravity-account-usage': account.id }
     : {}
   const soonest = windows
-    .filter(isWeeklyWindow)
+    .filter(ofPeriod(period))
     .map((w) => w.resetsAt)
     .filter((at): at is number => at != null)
   const resetAt = primary && soonest.length > 0 ? formatResetAt(Math.min(...soonest)) : null
@@ -215,14 +240,16 @@ function UsageChart({
   pick,
   primary,
   kind,
-  now
+  now,
+  period
 }: {
   provider: QuotaProvider
   accounts: AccountRead[]
   pick: (account: AccountRead) => UsageWindow[]
   primary: boolean
-  kind: 'weekly' | 'session'
+  kind: Period | 'session'
   now: number
+  period: Period
 }): ReactElement {
   return (
     <div className="settings-card usage-chart" data-usage-chart={kind}>
@@ -235,6 +262,7 @@ function UsageChart({
             windows={pick(account)}
             now={now}
             primary={primary}
+            period={period}
           />
         ))}
       </div>
@@ -278,10 +306,18 @@ export function StatTile({
 
 /** The two questions first: which weekly limit resets next, and which cap
  *  is closest to stopping you. */
-function QuotaHeadlines({ accounts, now }: { accounts: AccountRead[]; now: number }): ReactElement {
+function QuotaHeadlines({
+  accounts,
+  now,
+  period
+}: {
+  accounts: AccountRead[]
+  now: number
+  period: Period
+}): ReactElement {
   const weekly = accounts.flatMap((account) =>
     weeklyOf(account)
-      .filter(isWeeklyWindow)
+      .filter(ofPeriod(period))
       .map((w) => ({ account, w }))
   )
   const next = weekly
@@ -295,12 +331,12 @@ function QuotaHeadlines({ accounts, now }: { accounts: AccountRead[]; now: numbe
   return (
     <div className="usage-tiles" data-usage-headlines>
       <StatTile
-        label="Next weekly reset"
+        label={`Next ${period} reset`}
         value={next ? (formatResetIn(next.w.resetsAt, now) ?? '—') : '—'}
         detail={
           next
             ? `${next.account.label} · ${columnLabel(next.w)} · ${formatResetAt(next.w.resetsAt)}`
-            : 'No weekly limit read yet'
+            : `No ${period} limit read yet`
         }
       />
       <StatTile
@@ -331,7 +367,8 @@ export function QuotaOverview({
   accounts: listed,
   byAccount,
   load,
-  onRetry
+  onRetry,
+  period = 'weekly'
 }: {
   provider: QuotaProvider
   accounts: { id: string; label: string; auth: string }[]
@@ -339,6 +376,8 @@ export function QuotaOverview({
   /** Ask for an account's read once (the cache when fresh, never forced). */
   load: (accountId: string) => void
   onRetry: () => void
+  /** The cap the page leads with and dates its resets by. */
+  period?: Period
 }): ReactElement {
   const now = useNow()
 
@@ -350,24 +389,28 @@ export function QuotaOverview({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the id list
   }, [provider, ids])
 
-  const accounts = orderAccounts(listed.map((a) => ({ ...a, summary: byAccount[a.id] })))
+  const accounts = orderAccounts(
+    listed.map((a) => ({ ...a, summary: byAccount[a.id] })),
+    period
+  )
   const failed = accounts.filter((a) => a.summary?.status === 'error')
   const anySession = accounts.some((a) => sessionOf(a).length > 0)
 
   return (
     <div className="space-y-8">
-      <QuotaHeadlines accounts={accounts} now={now} />
+      <QuotaHeadlines accounts={accounts} now={now} period={period} />
       <SettingsSection
-        title="Weekly limits"
-        description="The caps that decide your week, per account. Soonest reset first."
+        title={PERIOD_WORDS[period].title}
+        description={PERIOD_WORDS[period].description}
       >
         <UsageChart
           provider={provider}
           accounts={accounts}
           pick={weeklyOf}
           primary
-          kind="weekly"
+          kind={period}
           now={now}
+          period={period}
         />
       </SettingsSection>
       {anySession && (
@@ -382,6 +425,7 @@ export function QuotaOverview({
             primary={false}
             kind="session"
             now={now}
+            period={period}
           />
         </SettingsSection>
       )}
@@ -426,6 +470,7 @@ function useCodexAccountList(): { id: string; label: string; auth: string }[] {
 }
 
 const ANTIGRAVITY_ACCOUNTS = [{ id: 'default', label: 'Antigravity', auth: 'CLI sign-in' }]
+const VIBE_ACCOUNTS = [{ id: 'default', label: 'Vibe', auth: 'CLI sign-in' }]
 
 /** The page's one Refresh, in its header: every account of the provider on
  *  screen read live, and whatever else has already been read (another
@@ -439,6 +484,7 @@ export function UsageRefresh(): ReactElement {
   const claudeUsage = useClaudeAccountsUsage((s) => s.byAccount)
   const codexUsage = useCodexAccountsUsage((s) => s.byAccount)
   const antigravity = useAntigravityUsageStore()
+  const vibe = useVibeUsageStore()
   const [busy, setBusy] = useState(false)
   const now = useNow(15_000)
 
@@ -449,7 +495,8 @@ export function UsageRefresh(): ReactElement {
     void refreshAllUsage(
       claude.map((p) => p.id).filter((id) => tool === 'claude' || seen(claudeUsage, id)),
       codex.map((a) => a.id).filter((id) => tool === 'codex' || seen(codexUsage, id)),
-      tool === 'antigravity' || antigravity.status !== 'idle'
+      tool === 'antigravity' || antigravity.status !== 'idle',
+      tool === 'vibe' || vibe.status !== 'idle'
     ).finally(() => setBusy(false))
   }
 
@@ -460,7 +507,9 @@ export function UsageRefresh(): ReactElement {
         ? codex.map((a) => codexUsage[a.id])
         : tool === 'antigravity'
           ? [summarize(antigravity)]
-          : []
+          : tool === 'vibe'
+            ? [summarize(vibe)]
+            : []
   const reads = visible
     .map((s) => s?.fetchedAt)
     .filter((at): at is number => typeof at === 'number')
@@ -624,9 +673,14 @@ export function UsagePanel(): ReactElement {
   const claudeByAccount = useClaudeAccountsUsage((s) => s.byAccount)
   const codexByAccount = useCodexAccountsUsage((s) => s.byAccount)
   const antigravity = useAntigravityUsageStore()
+  const vibe = useVibeUsageStore()
   const retry = (provider: QuotaProvider): void => {
     if (provider === 'antigravity') {
       void antigravity.load({ force: true })
+      return
+    }
+    if (provider === 'vibe') {
+      void vibe.load({ force: true })
       return
     }
     void refreshAllUsage(
@@ -661,6 +715,15 @@ export function UsagePanel(): ReactElement {
           byAccount={{ default: summarize(antigravity) }}
           load={() => void antigravity.load()}
           onRetry={() => retry('antigravity')}
+        />
+      ) : tool === 'vibe' ? (
+        <QuotaOverview
+          provider="vibe"
+          accounts={VIBE_ACCOUNTS}
+          byAccount={{ default: summarize(vibe) }}
+          load={() => void vibe.load()}
+          onRetry={() => retry('vibe')}
+          period="monthly"
         />
       ) : (
         <div className="settings-card">

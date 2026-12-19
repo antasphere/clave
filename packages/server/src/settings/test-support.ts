@@ -298,6 +298,10 @@ export class FakeSettingsSource implements SettingsSourceService {
       this.record('usage.readAntigravity', force)
       return read(12)
     },
+    readVibe: async (force) => {
+      this.record('usage.readVibe', force)
+      return read(40)
+    },
     readPi: (range) => {
       this.record('usage.readPi', range)
       return {

@@ -110,7 +110,11 @@ import {
   buildCheckpointProvenance,
   buildProvenanceHeader
 } from '../../../shared/exchange-provenance'
-import { ANTIGRAVITY_LISTING_BUDGET_MS, withinBudget } from '../../../shared/within-budget'
+import {
+  ANTIGRAVITY_LISTING_BUDGET_MS,
+  VIBE_LISTING_BUDGET_MS,
+  withinBudget
+} from '../../../shared/within-budget'
 import { antigravitySettingField } from './antigravity-setting-field'
 
 /**
@@ -2266,7 +2270,8 @@ async function handleLaunchOptions(payload: {
   // The launcher's own read (SessionLauncher.tsx): the active workspace's root, else '/'.
   const cwd = getWorkspaceById(useWorkspaceStore.getState().activeWorkspaceId)?.rootDir ?? '/'
   const read = window.electronAPI?.adaptersModels?.('codex-chat', cwd)
-  // Beside Codex's, never after it, and on a budget: this tool has ten seconds.
+  // Antigravity's and Vibe's beside Codex's, never after it, each on a
+  // budget: this tool has ten seconds.
   const antigravityRead = window.electronAPI?.adaptersModels?.('antigravity-chat', cwd)
   const antigravityListing: Promise<CodexModels> = antigravityRead
     ? withinBudget(
@@ -2275,10 +2280,19 @@ async function handleLaunchOptions(payload: {
         'unavailable' as const
       )
     : Promise.resolve('unavailable' as const)
+  const vibeRead = window.electronAPI?.adaptersModels?.('vibe-chat', cwd)
+  const vibeListing: Promise<CodexModels> = vibeRead
+    ? withinBudget(
+        vibeRead.then((models) => models as CodexModels),
+        VIBE_LISTING_BUDGET_MS,
+        'unavailable' as const
+      )
+    : Promise.resolve('unavailable' as const)
   const codexModels: CodexModels = read
     ? await read.then((models) => models as CodexModels).catch(() => 'unavailable' as const)
     : 'unavailable'
   const antigravityModels = await antigravityListing
+  const vibeModels = await vibeListing
   const { harnesses, interactionMode } = useLaunchSettingsStore.getState()
   // What each connection's Pi and OpenCode tabs used today (PRDCT-4551), on
   // the machine that runs them, as the launcher's rows say it.
@@ -2295,6 +2309,7 @@ async function handleLaunchOptions(payload: {
     interactionMode,
     codexModels,
     antigravityModels,
+    vibeModels,
     harnessUsage: harnessUsage ?? null,
     writingStyles,
     now: Date.now()

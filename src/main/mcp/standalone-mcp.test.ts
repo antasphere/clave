@@ -61,7 +61,7 @@ import type { InteractionMode } from '../../shared/harness'
 import type { PoolUsageWindow } from '../../shared/account-pool'
 import { usageSummaryOf } from '../../shared/usage-summary'
 import type { ServedPoolAccount } from './served-core'
-import { standaloneLaunchFacts } from './standalone-launch-facts'
+import { standaloneLaunchFacts, type StandaloneLaunchDeps } from './standalone-launch-facts'
 
 const closes: Array<() => Promise<unknown> | void> = []
 afterEach(async () => {
@@ -340,7 +340,9 @@ const STATUSES = [
 function launchFake(
   state: LaunchState,
   /** The machine's workspaces naming a Claude account, by id (PRDCT-6183). */
-  workspaces: Readonly<Record<string, { name: string; claudeAccount: string }>> = {}
+  workspaces: Readonly<Record<string, { name: string; claudeAccount: string }>> = {},
+  /** The lists read from Antigravity's and Vibe's own CLI; absent, unread. */
+  cliModels: Pick<StandaloneLaunchDeps, 'antigravityModels' | 'vibeModels'> = {}
 ): ReturnType<typeof standaloneLaunchFacts> {
   return standaloneLaunchFacts({
     facts: {
@@ -366,7 +368,8 @@ function launchFake(
     codexModels: async () => [{ id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }],
     homeDir: '/home/me',
     defaultProfile: (family) => (family === 'codex' ? { id: 'yolo' } : { id: `builtin-${family}` }),
-    now: () => NOW
+    now: () => NOW,
+    ...cliModels
   })
 }
 
@@ -2069,6 +2072,77 @@ describe('standalone MCP: the launcher’s choices (PRDCT-4485)', () => {
       claudeProfileId: suggested
     })
     expect(asked.every((id) => id === 'claude-chat')).toBe(true)
+  }, 15_000)
+
+  it('clave_launch_options offers Vibe’s Default then the models Vibe lists, and Antigravity’s own beside them', async () => {
+    const state: LaunchState = {
+      interactionMode: 'chat',
+      switchMode: 'automatic',
+      detectFails: null
+    }
+    const { client } = await sessionFixture({
+      options: {
+        launch: launchFake(state, undefined, {
+          antigravityModels: async () => [{ id: 'gemini-4-pro', label: 'Gemini 4 Pro' }],
+          vibeModels: async () => [
+            {
+              id: 'devstral-2',
+              label: 'Devstral 2',
+              efforts: [
+                { id: 'low', label: 'Low' },
+                { id: 'high', label: 'High' },
+                { id: 'max', label: 'Max' }
+              ]
+            },
+            {
+              id: 'mistral-medium',
+              label: 'Mistral Medium',
+              efforts: [
+                { id: 'off', label: 'Off' },
+                { id: 'high', label: 'High' }
+              ]
+            }
+          ]
+        })
+      }
+    })
+    const options = payload(await call(client, 'clave_launch_options', {}))
+    const harnesses = options.harnesses as Array<Record<string, unknown>>
+    const rows = (id: string): Array<Record<string, unknown>> =>
+      harnesses.find((h) => h.id === id)!.models as Array<Record<string, unknown>>
+    expect(rows('vibe').map((m) => [m.id, m.label, m.served])).toEqual([
+      [null, 'Default', true],
+      ['devstral-2', 'Devstral 2', true],
+      ['mistral-medium', 'Mistral Medium', true]
+    ])
+    // Antigravity is not installed in this fixture, so it is absent from the
+    // harnesses listed; the facts underneath still answer its own list.
+    const launch = launchFake(state, undefined, {
+      antigravityModels: async () => [{ id: 'gemini-4-pro', label: 'Gemini 4 Pro' }],
+      vibeModels: async () => [{ id: 'devstral-2', label: 'Devstral 2' }]
+    })
+    expect(await launch.models('antigravity')).toEqual([
+      { id: null, label: 'Default', family: 'Default' },
+      { id: 'gemini-4-pro', label: 'Gemini 4 Pro', family: 'Gemini 4 Pro' }
+    ])
+  }, 15_000)
+
+  it('clave_launch_options offers Vibe only its Default when Vibe lists no model', async () => {
+    const state: LaunchState = {
+      interactionMode: 'chat',
+      switchMode: 'automatic',
+      detectFails: null
+    }
+    const { client } = await sessionFixture({
+      options: {
+        launch: launchFake(state, undefined, {
+          vibeModels: async () => Promise.reject(new Error('signed out'))
+        })
+      }
+    })
+    const options = payload(await call(client, 'clave_launch_options', {}))
+    const vibe = (options.harnesses as Array<Record<string, unknown>>).find((h) => h.id === 'vibe')!
+    expect((vibe.models as Array<Record<string, unknown>>).map((m) => m.id)).toEqual([null])
   }, 15_000)
 
   it('clave_launch_options lists every harness, presence unknown, when the detection fails, and says why', async () => {
