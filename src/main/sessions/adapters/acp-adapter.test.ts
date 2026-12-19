@@ -1300,6 +1300,43 @@ describe("Antigravity's mode, fail closed", () => {
       ).toBe(true)
     }
   })
+  it("never takes the agent's own move to a looser mode as the pick", async () => {
+    const s = await agy({ mode: 'plan', pickedMode: 'plan' })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'plan then auto' })
+    await expect.poll(() => done(s.events)).toBe(true)
+    expect(modes(s.events).at(-1)).toBe('auto')
+    expect(s.adapter.chosenMode(s.handle.id)).toBe('plan')
+  })
+
+  describe('an agy that offers no mode option at all', () => {
+    const errors = (events: SessionEvent[]): string[] =>
+      events.flatMap((e) => (e.type === 'error' ? [e.message] : []))
+    const bare = { ACP_STAND_IN_NO_MODE_OPTION: '1' }
+
+    it('says nothing of a mode that asks no more than its Ask, and sends the message', async () => {
+      const s = await open(
+        { mode: 'accept-edits' },
+        { agent, env: { ACP_STAND_IN_AGY: '1', ...bare }, initialPrompt: 'go' }
+      )
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(errors(s.events)).toEqual([])
+      expect(frames(s.state).some((f) => f.method === 'session/prompt')).toBe(true)
+      expect(s.exits).toEqual([])
+    })
+
+    it('says it has no plan, then ends before any prompt', async () => {
+      const s = await open(
+        { mode: 'plan' },
+        { agent, env: { ACP_STAND_IN_AGY: '1', ...bare }, initialPrompt: 'go' }
+      )
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual([
+        'Antigravity has no mode plan; the session starts in its own',
+        'Antigravity could not start in plan, so nothing was sent: the chat will not run in a mode that asks less'
+      ])
+      expect(frames(s.state).some((f) => f.method === 'session/prompt')).toBe(false)
+    })
+  })
 })
 
 describe("Antigravity's switches, one after another", () => {
@@ -2108,6 +2145,35 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
     })
   })
 
+  describe('a Vibe that offers no mode option at all, counted as its loosest', () => {
+    const bare = { ACP_STAND_IN_NO_MODE_OPTION: '1' }
+
+    it('says it has no ask, then ends before any prompt', async () => {
+      const s = await vibe({ mode: 'ask' }, { env: bare, initialPrompt: 'go' })
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual([
+        'Vibe has no mode ask; the session starts in its own',
+        'Vibe could not start in ask, so nothing was sent: the chat will not run in a mode that asks less'
+      ])
+      expect(sent(s.state)).toBe(false)
+    })
+
+    it('says nothing of auto-approve, and sends the message', async () => {
+      const s = await vibe({ mode: 'auto-approve' }, { env: bare, initialPrompt: 'go' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(errors(s.events)).toEqual([])
+      expect(sent(s.state)).toBe(true)
+      expect(s.exits).toEqual([])
+    })
+
+    it('says nothing when nothing was named, and sends the message', async () => {
+      const s = await vibe({}, { env: bare, initialPrompt: 'go' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(errors(s.events)).toEqual([])
+      expect(sent(s.state)).toBe(true)
+    })
+  })
+
   describe('a conversation loaded back', () => {
     it('is loaded on the mode Vibe kept, with its history, and needs no set', async () => {
       const state = tmp()
@@ -2249,6 +2315,17 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
       expect(said(s.events, 'permission: reject_once')).toBe(true)
     })
 
+    it('keeps the kind of a call whose input came in an update naming none', async () => {
+      const s = await vibe({ mode: 'ask' })
+      s.adapter.write(s.handle, { type: 'user_message', text: 'ask late input' })
+      await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+      expect(s.events.find((e) => e.type === 'permission_request')).toMatchObject({
+        description: 'Write notes.md',
+        toolName: 'edit',
+        input: { path: 'notes.md', content: 'hi' }
+      })
+    })
+
     it('never comes on auto-approve', async () => {
       const s = await vibe({ mode: 'auto-approve' })
       await turn(s, 'ask permission')
@@ -2308,6 +2385,37 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
       expect(errors(s.events)).toEqual([
         'Vibe could not start a session: Sign in to Mistral to continue. Run vibe --setup in a terminal to sign in, then open the chat again.'
       ])
+    })
+
+    it('says the hint of a sign-in refusal even when Vibe lists no sign-in method', async () => {
+      const s = await vibe(
+        {},
+        { env: { ACP_STAND_IN_REFUSE: 'auth', ACP_STAND_IN_NO_AUTH_METHODS: '1' } }
+      )
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual([
+        'Vibe could not start a session: Sign in to Mistral to continue. Run vibe --setup in a terminal to sign in, then open the chat again.'
+      ])
+    })
+
+    it('says a refusal that is no sign-in alone, with no hint', async () => {
+      const s = await vibe({}, { env: { ACP_STAND_IN_REFUSE: 'config' } })
+      await expect.poll(() => s.exits).toEqual([1])
+      expect(errors(s.events)).toEqual(['Vibe could not start a session: Configuration error'])
+    })
+
+    it("says the agent's own method beside any refusal where the agent gives no hint, and the error alone when it lists none", async () => {
+      const config = await open({}, { env: { ACP_STAND_IN_REFUSE: 'config' } })
+      await expect.poll(() => config.exits).toEqual([1])
+      expect(errors(config.events)).toEqual([
+        'OpenCode could not start a session: Configuration error. Run `stand-in login` in the terminal'
+      ])
+      const none = await open(
+        {},
+        { env: { ACP_STAND_IN_REFUSE: 'auth', ACP_STAND_IN_NO_AUTH_METHODS: '1' } }
+      )
+      await expect.poll(() => none.exits).toEqual([1])
+      expect(errors(none.events)).toEqual(['OpenCode could not start a session: Not signed in'])
     })
 
     it("says the agent's own sign-in method where the agent gives no hint", async () => {

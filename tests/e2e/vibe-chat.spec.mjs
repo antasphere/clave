@@ -883,7 +883,10 @@ async function runMode(t, server) {
     // The move back to the chat is told apart: on the separate server it
     // leaves one rejection uncaught for every chat on this protocol,
     // OpenCode's included (PRDCT-6781, `known-failures.json`).
-    const onTheMove = (error) => String(error).startsWith('6. back to the chat')
+    // Only that one error is set apart, by its shape (the server's word that
+    // it does not hold the tab): any other page error of the move is a gate.
+    const onTheMove = (error) =>
+      /^6\. back to the chat: \{ "id": "[0-9a-f-]+" \}$/.test(String(error).split('\n')[0])
     // The relaunch of part 4 too: a window that asks its server while the
     // server is not up yet raises one uncaught "Clave's server at <url> did
     // not answer", in some runs, a defect older than this spec and filed as

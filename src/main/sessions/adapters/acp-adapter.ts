@@ -26,6 +26,7 @@ import type {
 } from '../adapter'
 import {
   AcpConnection,
+  AcpRpcError,
   JSON_RPC_METHOD_NOT_FOUND,
   object,
   type RpcId,
@@ -542,6 +543,9 @@ export function permissionCall(
   }
 }
 
+/** The protocol's code for a request refused for lack of a sign-in. */
+const ACP_AUTH_REQUIRED = -32000
+
 /** The name of the retry notice: the latest stands for the ones before. */
 const RETRY_NOTICE = 'retry'
 
@@ -1046,9 +1050,18 @@ export class AcpAdapter implements SessionAdapter {
    *  the session ends with code 1. */
   private refuse(state: HandleState, error: unknown): void {
     const auth = state.authMethods.find((method) => method.description)
-    // The way to sign in: the agent's own method, or the hint of an agent
-    // whose method Clave does not start (`signInHint`).
-    const way = auth ? (this.signInHint ?? auth.description) : ''
+    // The way to sign in. An agent whose sign-in Clave does not start says
+    // its own hint (`signInHint`), and only of a refusal for lack of a
+    // sign-in (the protocol's -32000), whether or not the agent lists a
+    // method: a configuration error is not answered with "sign in", and a
+    // provider with no sign-in method of its own still is. Any other agent
+    // says its own method beside whatever it refused with, as before.
+    const way =
+      this.signInHint !== undefined
+        ? error instanceof AcpRpcError && error.code === ACP_AUTH_REQUIRED
+          ? this.signInHint
+          : ''
+        : (auth?.description ?? '')
     this.notice(
       state,
       `${this.label} could not start a session: ${errorMessage(error).replace(/\.+$/, '')}${way ? `. ${way}` : ''}`

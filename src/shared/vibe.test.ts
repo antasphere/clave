@@ -260,6 +260,18 @@ describe('what a Vibe chat says of a folder Vibe does not trust', () => {
     ).toBeNull()
   })
 
+  it('says nothing of a folder Vibe trusts, even with details naming files', () => {
+    for (const status of ['trusted', 'session'])
+      expect(
+        vibeTrustNotice({
+          workspace_trust: {
+            status,
+            details: { detectedFiles: ['AGENTS.md'], settingsPath: '/home/a/.vibe/trusted.toml' }
+          }
+        })
+      ).toBeNull()
+  })
+
   it('names the files and where the choice is kept, as vibe-acp 3.2.7 writes them', () => {
     expect(
       vibeTrustNotice(
