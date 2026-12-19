@@ -709,7 +709,14 @@ async function runMode(t, server) {
     })
     const enc = opened14?.sessionId
     check('Vibe in Enclave: the open answered a session', !!enc, opened14)
-    await callMcp(app, 'focus', { sessionId: enc })
+    // The window learns of a tab an agent opened a moment after the open
+    // answers: under load the focus came first, once, and found no such tab.
+    await until(() =>
+      callMcp(app, 'focus', { sessionId: enc }).then(
+        () => true,
+        () => null
+      )
+    )
     const enclave = pane(enc).locator('[data-testid="terminal-view"]').first()
     const drawn14 = await enclave
       .waitFor({ timeout: 20_000 })
