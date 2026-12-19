@@ -17,12 +17,16 @@ export function useFitRow(row: RefObject<HTMLElement | null>): void {
     const el = row.current
     if (!el) return
     const fit = (): void => {
+      const width = el.clientWidth
+      if (width === 0) return
       const items = [...el.querySelectorAll<HTMLElement>(':scope > [data-fit-drop]')].sort(
         (a, b) => Number(b.dataset.fitDrop) - Number(a.dataset.fitDrop)
       )
-      for (const item of items) item.removeAttribute('data-fit-hidden')
       for (const item of items) {
-        if (el.scrollWidth <= el.clientWidth) break
+        if (item.hasAttribute('data-fit-hidden')) item.removeAttribute('data-fit-hidden')
+      }
+      for (const item of items) {
+        if (el.scrollWidth <= width) break
         item.setAttribute('data-fit-hidden', '')
       }
     }

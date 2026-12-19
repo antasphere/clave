@@ -94,9 +94,9 @@ export async function run(t) {
       .locator('section[data-harness]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-harness')))
     t.equal(
-      'settings exposes all five harnesses as first-class sections',
+      'settings exposes all six harnesses as first-class sections',
       harnessIds.join(','),
-      'claude,codex,antigravity,pi,opencode'
+      'claude,codex,antigravity,pi,opencode,vibe'
     )
 
     const piSection = win.locator('section[data-harness="pi"]')
@@ -167,7 +167,8 @@ export async function run(t) {
         ['codex', 'Codex'],
         ['antigravity', 'Antigravity'],
         ['pi', 'Pi'],
-        ['opencode', 'OpenCode']
+        ['opencode', 'OpenCode'],
+        ['vibe', 'Mistral Vibe']
       ])
     )
     const menuText = (await win.locator('[role="menu"]').allTextContents()).join(' ')

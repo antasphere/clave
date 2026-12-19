@@ -25,7 +25,15 @@ import { useAccountPolicyStore } from './account-policy-store'
 import { useWorkspaceStore } from './workspace-store'
 import { useClaudeProfileStore } from './claude-profile-store'
 
-const KINDS: AgentKind[] = ['claude', 'claude-agents', 'antigravity', 'codex']
+const KINDS: AgentKind[] = [
+  'claude',
+  'claude-agents',
+  'antigravity',
+  'codex',
+  'pi',
+  'opencode',
+  'vibe'
+]
 
 describe('agentSetupToModes', () => {
   it('sets exactly one boolean, whichever kind it is', () => {
@@ -45,6 +53,7 @@ describe('agentSetupToModes', () => {
       true
     )
     expect(agentSetupToModes({ kind: 'codex', dangerousMode: false }).codexMode).toBe(true)
+    expect(agentSetupToModes({ kind: 'vibe', dangerousMode: false }).vibeMode).toBe(true)
   })
 
   it('never sets claudeMode alongside another provider', () => {
@@ -81,6 +90,14 @@ describe('parseSetup — what a persisted preference file is allowed to say', ()
     expect(parseSetup({ kind: 'codex', dangerousMode: true })).toEqual({
       kind: 'codex',
       dangerousMode: true
+    })
+  })
+
+  it('accepts a Mistral Vibe setup', () => {
+    expect(parseSetup({ kind: 'vibe', dangerousMode: true, model: 'devstral-2' })).toEqual({
+      kind: 'vibe',
+      dangerousMode: true,
+      model: 'devstral-2'
     })
   })
 
@@ -127,6 +144,7 @@ describe('parseSetup — what a persisted preference file is allowed to say', ()
     ).toMatchObject({ connectionId: 'c1', connectionLabel: 'DeepSeek' })
     expect(parseSetup({ kind: 'opencode', connectionId: 'c1' })?.connectionId).toBe('c1')
     expect(parseSetup({ kind: 'claude', connectionId: 'c1' })?.connectionId).toBeUndefined()
+    expect(parseSetup({ kind: 'vibe', connectionId: 'c1' })?.connectionId).toBeUndefined()
     expect(parseSetup({ kind: 'pi', connectionId: 7 })?.connectionId).toBeUndefined()
   })
 })

@@ -39,26 +39,53 @@ function copyTree(tree: Root): Root {
   const pending: Array<{ from: object; to: object }> = [{ from: tree, to: result }]
   while (pending.length) {
     const { from, to } = pending.pop()!
-    for (const key of Object.keys(from)) {
-      const value: unknown = (from as Record<string, unknown>)[key]
+    if (Array.isArray(from)) {
+      const target = to as unknown[]
+      for (let i = 0; i < from.length; i++) {
+        const value: unknown = from[i]
+        if (value !== null && typeof value === 'object') {
+          const child: object = Array.isArray(value)
+            ? new Array(value.length)
+            : Object.create(Object.getPrototypeOf(value))
+          target[i] = child
+          pending.push({ from: value, to: child })
+        } else {
+          target[i] = value
+        }
+      }
+      continue
+    }
+    const src = from as Record<string, unknown>
+    const dst = to as Record<string, unknown>
+    const keys = Object.keys(src)
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]
+      const value = src[key]
       if (value !== null && typeof value === 'object') {
         const child: object = Array.isArray(value)
-          ? []
+          ? new Array(value.length)
           : Object.create(Object.getPrototypeOf(value))
-        Object.defineProperty(to, key, {
-          value: child,
-          enumerable: true,
-          writable: true,
-          configurable: true
-        })
+        if (key === '__proto__') {
+          Object.defineProperty(dst, key, {
+            value: child,
+            enumerable: true,
+            writable: true,
+            configurable: true
+          })
+        } else {
+          dst[key] = child
+        }
         pending.push({ from: value, to: child })
-      } else
-        Object.defineProperty(to, key, {
+      } else if (key === '__proto__') {
+        Object.defineProperty(dst, key, {
           value,
           enumerable: true,
           writable: true,
           configurable: true
         })
+      } else {
+        dst[key] = value
+      }
     }
   }
   return result

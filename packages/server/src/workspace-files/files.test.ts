@@ -133,6 +133,7 @@ describe('reading', () => {
             antigravityMode: true,
             codexMode: true,
             piMode: true,
+            vibeMode: true,
             claudeAgentsMode: true,
             dangerousMode: true,
             prompt: 'S',
@@ -364,6 +365,45 @@ describe('writing', () => {
     const back = await files.read(file, { rootDir: root })
     expect(back?.type === 'single' && back.prompt).toBe('AUTHORED brief')
     expect(back?.type === 'single' && back.sessions[0].cwd).toBe(join(root, 'proj', 'lib'))
+  })
+
+  it('reads and writes a Mistral Vibe tab, the flag written only when on', async () => {
+    const file = join(root, 'vibe.clave')
+    const tab = {
+      cwd: root,
+      name: 'v',
+      claudeMode: false,
+      antigravityMode: false,
+      codexMode: false,
+      dangerousMode: false
+    }
+    files.write(
+      file,
+      {
+        name: 'Vibe',
+        cwd: root,
+        color: null,
+        sessions: [
+          { ...tab, vibeMode: true },
+          { ...tab, name: 'c', claudeMode: true, vibeMode: false }
+        ],
+        terminals: []
+      },
+      root
+    )
+    const raw = JSON.parse(readFileSync(file, 'utf-8'))
+    expect(raw.sessions[0].vibeMode).toBe(true)
+    expect(raw.sessions[1]).not.toHaveProperty('vibeMode')
+    const back = await files.read(file, { rootDir: root })
+    if (back?.type !== 'single') throw new Error('expected single')
+    expect(back.sessions.map((s) => s.vibeMode)).toEqual([true, false])
+    // Only a true makes a Vibe tab.
+    writeFileSync(
+      file,
+      single({ sessions: [{ cwd: '.', name: 't', vibeMode: 'yes', dangerousMode: false }] })
+    )
+    const odd = await files.read(file)
+    expect(odd?.type === 'single' && odd.sessions[0].vibeMode).toBe(false)
   })
 
   it('writes a multi-group file from `groups`', () => {

@@ -75,6 +75,8 @@ export const PROVIDER_LABELS: Record<string, string> = {
   opencode: 'OpenCode',
   pi: 'Pi',
   antigravity: 'Antigravity',
+  // Mistral Vibe's agent speaks as Vibe (`HARNESS_BY_ID.vibe.agentName`).
+  vibe: 'Vibe',
   echo: 'Echo'
 }
 export const providerLabel = (provider: string): string => PROVIDER_LABELS[provider] ?? provider

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
+import { findById } from '../../lib/by-id'
 import { questionKey } from '../../lib/question-identity'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ServerIcon, ArrowPathIcon } from '@heroicons/react/24/outline'
@@ -58,8 +59,11 @@ function FleetDialog({
 const answeredInPane = (request: PendingRequest, docked: ReadonlySet<string>): boolean =>
   request.providerRequestId !== undefined && docked.has(request.sessionId)
 
-export function FleetRequestHost(): React.JSX.Element | null {
-  const requests = useFleetStore((s) => s.requests)
+function FleetRequestHostActive({
+  requests
+}: {
+  requests: Record<string, readonly PendingRequest[]>
+}): React.JSX.Element | null {
   const docked = useDockPaneIds()
   const pending = Object.values(requests)
     .flat()
@@ -83,6 +87,13 @@ export function FleetRequestHost(): React.JSX.Element | null {
     </>
   )
 }
+
+export const FleetRequestHost = memo(function FleetRequestHost(): React.JSX.Element | null {
+  const requests = useFleetStore((s) => s.requests)
+  const hasAny = Object.values(requests).some((list) => list.length > 0)
+  if (!hasAny) return null
+  return <FleetRequestHostActive requests={requests} />
+})
 function FleetRequestForm({
   request,
   close
@@ -98,7 +109,7 @@ function FleetRequestForm({
     (s) => s.connections.find((c) => c.id === ownerOf(request.id))?.name ?? 'Server'
   )
   const sessionName = useSessionStore(
-    (s) => s.sessions.find((session) => session.id === request.sessionId)?.name ?? 'Session'
+    (s) => findById(s.sessions, request.sessionId)?.name ?? 'Session'
   )
   const resolve = async (response: RequestResponse): Promise<void> => {
     setBusy(true)

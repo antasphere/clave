@@ -371,7 +371,7 @@ describe('sendToTarget', () => {
     expect(io.capture).toHaveBeenCalledWith(expect.objectContaining({ delivered: false }))
     expect(answer).toMatchObject({ delivered: false })
   })
-  it('no capture when the submit did not land, a Pi tab is on either side, or the host keeps none', async () => {
+  it('no capture when the submit did not land, or a Pi tab is on either side', async () => {
     const notSubmitted = fakeIo({
       type: vi.fn(async () => ({ submitted: false, draftHandling: 'x' }))
     })
@@ -394,7 +394,28 @@ describe('sendToTarget', () => {
       piSender
     )
     expect(piSender.capture).not.toHaveBeenCalled()
+  })
+  it('delivers to and from a Vibe tab and captures neither, as for Pi', async () => {
+    const vibeTarget = fakeIo()
+    const answer = await sendToTarget(
+      fakeHost({ ...world(), modes: { kid: 'vibe' } }),
+      { ref: 'kid', message: 'x' },
+      vibeTarget
+    )
+    expect(answer).toMatchObject({ delivered: true, mode: 'vibe' })
+    expect(vibeTarget.type).toHaveBeenCalled()
+    expect(vibeTarget.capture).not.toHaveBeenCalled()
 
+    const vibeSender = fakeIo()
+    await sendToTarget(
+      fakeHost({ ...world(), modes: { me: 'vibe' } }),
+      { ref: 'kid', message: 'x' },
+      vibeSender
+    )
+    expect(vibeSender.type).toHaveBeenCalled()
+    expect(vibeSender.capture).not.toHaveBeenCalled()
+  })
+  it('a host that keeps no capture still delivers', async () => {
     const noCapture: SendIo = { ...fakeIo(), capture: undefined }
     await expect(
       sendToTarget(fakeHost(world()), { ref: 'kid', message: 'x' }, noCapture)

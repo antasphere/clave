@@ -70,13 +70,14 @@ reads it), and where the harness cannot take one. A style the launch names and
 the machine does not have ends the launch with a sentence that lists the
 machine's styles.
 
-| Harness     | Terminal tab                                                                         | Chat tab                                               | Checked (25 Nov 2026)             |
-| ----------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------ | --------------------------------- |
-| Claude Code | `--append-system-prompt`, and `outputStyle: default` in the `--settings` it is given | the same                                               | real model, 2.1.332               |
-| Pi          | `--append-system-prompt`                                                             | the same, in its rpc mode                              | real model, 1.6.1                 |
-| OpenCode    | an instruction file named in `OPENCODE_CONFIG_CONTENT`, the TUI run `--standalone`   | the same variable on `opencode acp`                    | real model, 2.4.1                 |
-| Codex       | `-c developer_instructions=…`                                                        | `developerInstructions` on `thread/start` and `resume` | read in its source, 0.53.0 onward |
-| Antigravity | nothing: the CLI takes no instructions at launch                                     | sent with the conversation's first message             | read in its documentation         |
+| Harness      | Terminal tab                                                                          | Chat tab                                               | Checked (25 Nov 2026)             |
+| ------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------- |
+| Claude Code  | `--append-system-prompt`, and `outputStyle: default` in the `--settings` it is given  | the same                                               | real model, 2.1.332               |
+| Pi           | `--append-system-prompt`                                                              | the same, in its rpc mode                              | real model, 1.6.1                 |
+| OpenCode     | an instruction file named in `OPENCODE_CONFIG_CONTENT`, the TUI run `--standalone`    | the same variable on `opencode acp`                    | real model, 2.4.1                 |
+| Codex        | `-c developer_instructions=…`                                                         | `developerInstructions` on `thread/start` and `resume` | read in its source, 0.53.0 onward |
+| Antigravity  | nothing: the CLI takes no instructions at launch                                      | sent with the conversation's first message             | read in its documentation         |
+| Mistral Vibe | nothing: `--system-prompt-file` replaces its instructions, and in a headless run only |                                                        | `vibe --help`, 3.2.7              |
 
 `STYLE_SUPPORT` (`src/shared/writing-styles.ts`) is the table the spawn, the
 record and the Settings page read; a tab's record never names a style its
@@ -85,9 +86,9 @@ Clave's. `scripts/replay-writing-style.ts` asks the real CLIs one question
 under a style, started with the flags a tab starts them with, and reads their
 answers with the app's own reader: run it when a harness releases a version.
 
-**A tab that cannot take a style**: an Antigravity terminal, and a terminal tab
-on Windows (the shell there cannot carry the text). The machine's default
-simply does not apply to it, in silence. A style its launch NAMES is refused
+**A tab that cannot take a style**: an Antigravity terminal, a Mistral Vibe
+terminal, and a terminal tab on Windows (the shell there cannot carry the
+text). The machine's default simply does not apply to it, in silence. A style its launch NAMES is refused
 with a sentence that says why and the way out ("Antigravity takes no writing
 style in a terminal tab: open it as a chat, or name no style."), never
 dropped: an agent that asked for a style is told it did not get one.

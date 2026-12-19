@@ -3685,6 +3685,7 @@ button.extension-card:hover {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  contain: style;
   background-color: var(--surface-0);
   --chat-column: var(--container-3xl);
   --chat-code-size: calc(var(--text-sm) - var(--spacing) / 4);
@@ -3818,6 +3819,12 @@ button.extension-card:hover {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+/* Full-pane transcripts have an explicit flex-bounded box, so size containment
+   isolates streaming reflows without collapsing auto-sized peek popovers
+   (.term-peek-scroll.chat-scroll). */
+.chat-transcript > .chat-scroll {
+  contain: layout style size;
 }
 /* The transcript runs right down to the composer and fades out over its
    last stretch instead of stopping on a hard edge: the ground's own colour
@@ -4342,6 +4349,199 @@ button.chat-turn-from:focus-visible {
   color: var(--text-secondary);
   font-weight: var(--font-weight-medium);
 }
+/* Images in assistant markdown (ChatMarkdown.tsx): framed to the column, never
+   overflowing, and clickable to open the full-size preview dialog. */
+.chat-prose img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(var(--spacing) * 110);
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--radius-lg);
+  border: thin solid var(--border-subtle-color);
+  background-color: var(--surface-50);
+}
+.chat-image-wrap {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.chat-image-btn {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+  border-radius: var(--radius-lg);
+  transition: opacity var(--default-transition-duration);
+}
+.chat-image-btn:hover {
+  opacity: 0.92;
+}
+.chat-image-btn:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
+}
+.chat-image-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--control-gap);
+  max-width: 100%;
+  padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2.5);
+  border-radius: var(--radius-lg);
+  border: thin solid var(--border-subtle-color);
+  background-color: var(--surface-50);
+  color: var(--text-secondary);
+  font-size: var(--chat-code-size);
+}
+.chat-image-fallback svg {
+  flex: none;
+  width: var(--control-icon);
+  height: var(--control-icon);
+  color: var(--text-tertiary);
+}
+.chat-image-fallback-text {
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-image-fallback-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+/* Safe HTML elements rendered inside assistant prose (rehype-safe-html.ts):
+   disclosure blocks, keycaps, figures, definitions and highlights. */
+.chat-prose details {
+  padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
+  border-radius: var(--radius-lg);
+  border: thin solid var(--border-subtle-color);
+  background-color: var(--surface-50);
+}
+.chat-prose details > * + * {
+  margin-top: calc(var(--spacing) * 2);
+}
+.chat-prose summary {
+  cursor: pointer;
+  font-weight: var(--font-weight-medium);
+  color: var(--text-primary);
+  list-style-position: inside;
+}
+.chat-prose kbd {
+  display: inline-block;
+  padding: 0.05em calc(var(--spacing) * 1.5);
+  border-radius: var(--radius-sm);
+  border: thin solid var(--color-border);
+  background-color: var(--surface-100);
+  font-family: var(--font-mono);
+  font-size: var(--chat-code-size);
+  line-height: 1.35;
+}
+.chat-prose figure {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--spacing) * 1.5);
+  margin: 0;
+}
+.chat-prose figcaption {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+.chat-prose mark {
+  padding: 0 0.2em;
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-200);
+  color: var(--text-primary);
+}
+.chat-prose sub,
+.chat-prose sup {
+  font-size: 0.78em;
+  line-height: 0;
+}
+.chat-prose dl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing);
+}
+.chat-prose dt {
+  font-weight: var(--font-weight-medium);
+  color: var(--text-primary);
+}
+.chat-prose dd {
+  margin-left: calc(var(--spacing) * 4);
+  color: var(--text-secondary);
+}
+/* Fenced HTML blocks in chat (code.tsx): a header bar with Preview / Code
+   toggles over an inert sandboxed iframe. */
+.chat-html-block {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  border: thin solid var(--border-subtle-color);
+  background-color: var(--surface-50);
+  overflow: hidden;
+}
+.chat-html-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--control-gap);
+  padding: var(--spacing) calc(var(--spacing) * 2.5);
+  border-bottom: thin solid var(--border-subtle-color);
+  background-color: var(--surface-100);
+}
+.chat-html-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-secondary);
+}
+.chat-html-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--spacing) / 2);
+}
+.chat-html-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing);
+  padding: calc(var(--spacing) / 2) var(--control-px);
+  border: none;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    background-color var(--default-transition-duration),
+    color var(--default-transition-duration);
+}
+.chat-html-tab svg {
+  width: calc(var(--spacing) * 3.5);
+  height: calc(var(--spacing) * 3.5);
+}
+.chat-html-tab:hover {
+  background-color: var(--surface-200);
+  color: var(--text-primary);
+}
+.chat-html-tab[data-active='true'] {
+  background-color: var(--surface-0);
+  color: var(--text-primary);
+}
+.chat-html-frame {
+  display: block;
+  width: 100%;
+  height: calc(var(--spacing) * 72);
+  border: none;
+  background-color: var(--surface-0);
+}
+.chat-html-block pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+}
 
 /* Tool rows, the way Codex draws them: every external call is a line of muted
    text led by an icon of its kind, with no frame. A chevron shows on approach
@@ -4582,6 +4782,21 @@ details[open] > .chat-tool-row .chat-tool-chevron,
 }
 .chat-tool-section pre code {
   font-size: inherit;
+}
+.chat-tool-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--spacing) * 2);
+}
+.chat-tool-images img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(var(--spacing) * 60);
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  border: thin solid var(--border-subtle-color);
+  background-color: var(--surface-0);
 }
 .chat-tool-prompt {
   color: var(--text-tertiary);

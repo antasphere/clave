@@ -80,6 +80,7 @@ describe('SessionLedger', () => {
     expect(normalizeLedgerRow(extra)).toEqual(row({}))
     expect(normalizeLedgerRow({ ...row({}), kind: 'moved' })).toBeNull()
     expect(normalizeLedgerRow({ ...row({}), mode: 'gemini' })).toBeNull()
+    expect(normalizeLedgerRow({ ...row({}), mode: 'vibe' })?.mode).toBe('vibe')
     expect(normalizeLedgerRow({ ...row({}), ts: 'yesterday' })).toBeNull()
     expect(normalizeLedgerRow({ ...row({}), sessionId: undefined })).toBeNull()
     expect(normalizeLedgerRow(null)).toBeNull()

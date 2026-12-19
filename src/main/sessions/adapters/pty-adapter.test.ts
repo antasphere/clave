@@ -100,6 +100,20 @@ describe('PTY adapter compatibility', () => {
     adapter.kill(adapter.prepare('/project'))
     expect(backend.kill).toHaveBeenLastCalledWith(id)
   })
+  it('accepts a Vibe terminal and hands the backend its flag, and no other harness', async () => {
+    await new PtyAdapter().spawn({ ...spec, provider: 'vibe' })
+    expect(backend.spawn).toHaveBeenCalledTimes(1)
+    expect(backend.spawn).toHaveBeenCalledWith(
+      '/project',
+      expect.objectContaining({
+        vibeMode: true,
+        claudeMode: false,
+        opencodeMode: false,
+        piMode: false,
+        adoptSessionId: id
+      })
+    )
+  })
   it('rejects an unsupported provider before creating any process or record', async () => {
     await expect(new PtyAdapter().spawn({ ...spec, provider: 'unknown' })).rejects.toThrow(
       'Unsupported PTY provider'

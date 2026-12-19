@@ -8,8 +8,8 @@
   {
     "id": "sessions",
     "title": "Sessions",
-    "subtitle": "Claude, Pi, Codex, Antigravity, terminal, and remote sessions",
-    "keywords": ["claude", "pi", "codex", "terminal", "dangerous", "antigravity", "agy", "gemini", "create", "close", "kill", "remote", "agent"]
+    "subtitle": "Claude, Pi, Codex, Antigravity, Mistral Vibe, terminal, and remote sessions",
+    "keywords": ["claude", "pi", "codex", "terminal", "dangerous", "antigravity", "agy", "gemini", "vibe", "mistral", "create", "close", "kill", "remote", "agent"]
   },
   {
     "id": "git",

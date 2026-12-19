@@ -31,6 +31,11 @@ describe('focused session usage provider', () => {
     expect(usageProviderForSession({ ...local, claudeMode: true, piMode: true })).toBe('pi')
     expect(usageProviderForSession({ ...local, antigravityMode: true })).toBe('antigravity')
   })
+  it('gives a Mistral Vibe tab no usage provider, never Claude’s', () => {
+    expect(usageProviderForSession({ ...local, vibeMode: true })).toBeNull()
+    // A record that also carries the Claude flag is still a Vibe tab.
+    expect(usageProviderForSession({ ...local, claudeMode: true, vibeMode: true })).toBeNull()
+  })
   it('never assigns local account limits to terminal, file, or remote sessions', () => {
     expect(usageProviderForSession(local)).toBeNull()
     expect(usageProviderForSession(undefined)).toBeNull()

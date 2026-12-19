@@ -4,6 +4,7 @@ import {
   CodexLogo,
   PiLogo
 } from '../../../src/renderer/src/components/icons/cli-logos'
+import { MistralLogo } from '../../../src/renderer/src/components/icons/provider-logos'
 
 type Logo = (props: { className?: string }) => React.JSX.Element
 
@@ -13,5 +14,12 @@ type Logo = (props: { className?: string }) => React.JSX.Element
  *  name is an adapter's own string. */
 export const PROVIDER_LOGOS: Readonly<Record<string, Logo | undefined>> = Object.assign(
   Object.create(null),
-  { claude: ClaudeLogo, codex: CodexLogo, antigravity: AntigravityLogo, pi: PiLogo }
+  {
+    claude: ClaudeLogo,
+    codex: CodexLogo,
+    antigravity: AntigravityLogo,
+    pi: PiLogo,
+    // Mistral Vibe draws the Mistral mark the stored connections use.
+    vibe: MistralLogo
+  }
 )

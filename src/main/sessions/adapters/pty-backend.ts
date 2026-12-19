@@ -516,6 +516,7 @@ function getTmuxConfigPath(): string {
 function agentModeTag(options?: PtySpawnOptions): string {
   if (options?.piMode) return 'pi'
   if (options?.opencodeMode) return 'opencode'
+  if (options?.vibeMode) return 'vibe'
   if (options?.antigravityMode) return 'antigravity'
   if (options?.codexMode) return 'codex'
   if (options?.claudeAgentsMode) return 'agents'
@@ -602,6 +603,8 @@ export interface SessionRecord {
   piMode: boolean
   /** Optional: a record written before OpenCode has none. */
   opencodeMode?: boolean
+  /** Optional: a record written before Mistral Vibe has none. */
+  vibeMode?: boolean
   claudeAgentsMode: boolean
   dangerousMode: boolean
   /** Model the session was launched on (claude/codex), so a dead-sidecar
@@ -653,6 +656,9 @@ export interface SessionRecord {
    *  `agy --conversation` takes in a terminal; from the chat's first
    *  `session_meta`, or the one a terminal resumed. */
   antigravitySessionId?: string
+  /** The Vibe session the tab runs, named by Clave at its start: the id
+   *  `vibe --session-id` started and `vibe --resume` takes. */
+  vibeSessionId?: string
   /** When the process was first started, carried across adoption: what a
    *  Codex terminal's thread is found by (the rollout it wrote after this). */
   startedAt?: number
@@ -1015,10 +1021,14 @@ export interface PtySpawnOptions {
   codexMode?: boolean
   piMode?: boolean
   opencodeMode?: boolean
+  vibeMode?: boolean
   claudeAgentsMode?: boolean
   resumeSessionId?: string
   claudeSessionId?: string
   piSessionId?: string
+  /** The id a new Vibe session starts under (`--session-id`), main's alone:
+   *  the one a tab asked to resume when Vibe never wrote it. */
+  vibeSessionId?: string
   launchProfileId?: string
   /** The Mac's definition, sanitized by the manager, wins over this server's
    * resolution. Server-resolved profiles are never put here. */
@@ -1322,30 +1332,35 @@ export class PtyBackend {
     const useCodexMode = options?.codexMode === true
     const usePiMode = options?.piMode === true
     const useOpencodeMode = options?.opencodeMode === true && !usePiMode
+    const useVibeMode = options?.vibeMode === true && !usePiMode && !useOpencodeMode
     const useClaudeMode =
       options?.claudeMode !== false &&
       !useAntigravityMode &&
       !useCodexMode &&
       !useAgentsMode &&
       !usePiMode &&
-      !useOpencodeMode
+      !useOpencodeMode &&
+      !useVibeMode
 
     let claudeSessionId: string | undefined
     let piSessionId: string | undefined
     let opencodeSessionId: string | undefined
+    let vibeSessionId: string | undefined
     const kind: AgentKind | null = usePiMode
       ? 'pi'
       : useOpencodeMode
         ? 'opencode'
-        : useAntigravityMode
-          ? 'antigravity'
-          : useCodexMode
-            ? 'codex'
-            : useAgentsMode
-              ? 'claude-agents'
-              : useClaudeMode
-                ? 'claude'
-                : null
+        : useVibeMode
+          ? 'vibe'
+          : useAntigravityMode
+            ? 'antigravity'
+            : useCodexMode
+              ? 'codex'
+              : useAgentsMode
+                ? 'claude-agents'
+                : useClaudeMode
+                  ? 'claude'
+                  : null
     const launchProfile: LaunchProfile | undefined = kind
       ? (options?.launchProfile ??
         launchProfileManager.resolve(
@@ -1406,6 +1421,8 @@ export class PtyBackend {
         throw new Error('Pi sessions are supported on macOS only')
       } else if (useOpencodeMode) {
         throw new Error('OpenCode sessions are supported on macOS only')
+      } else if (useVibeMode) {
+        throw new Error('Mistral Vibe sessions are not supported on Windows yet')
       } else if (useAntigravityMode) {
         // The conversation a chat moved here carries, as on macOS, checked
         // against the safe alphabet before it reaches cmd.exe.
@@ -1464,7 +1481,11 @@ export class PtyBackend {
       if (kind) {
         const profile = launchProfile!
         if (
-          (kind === 'claude' || kind === 'pi' || kind === 'codex' || kind === 'antigravity') &&
+          (kind === 'claude' ||
+            kind === 'pi' ||
+            kind === 'codex' ||
+            kind === 'antigravity' ||
+            kind === 'vibe') &&
           options?.resumeSessionId &&
           !isValidClaudeSessionId(options.resumeSessionId)
         ) {
@@ -1490,6 +1511,15 @@ export class PtyBackend {
             options?.resumeSessionId ??
             (options?.piSessionId && isValidClaudeSessionId(options.piSessionId)
               ? options.piSessionId
+              : randomUUID())
+        }
+        // A Vibe terminal's session is named by Clave too (`--session-id`), so
+        // its Resume finds the one it ran.
+        if (kind === 'vibe') {
+          vibeSessionId =
+            options?.resumeSessionId ??
+            (options?.vibeSessionId && UUID_RE.test(options.vibeSessionId)
+              ? options.vibeSessionId
               : randomUUID())
         }
         // PRDCT-4551: an OpenCode terminal's session is named by Clave at its
@@ -1536,7 +1566,13 @@ export class PtyBackend {
           kind,
           profile,
           sessionId:
-            kind === 'pi' ? piSessionId : kind === 'opencode' ? opencodeSessionId : claudeSessionId,
+            kind === 'pi'
+              ? piSessionId
+              : kind === 'opencode'
+                ? opencodeSessionId
+                : kind === 'vibe'
+                  ? vibeSessionId
+                  : claudeSessionId,
           resumeSessionId: options?.resumeSessionId,
           dangerousMode: options?.dangerousMode,
           model,
@@ -1567,7 +1603,7 @@ export class PtyBackend {
           developerInstructions: kind === 'codex' ? styleText : undefined,
           opencodeStandalone: options?.opencodeStandalone
         })
-        styleApplied = !!styleText && kind !== 'antigravity'
+        styleApplied = !!styleText && kind !== 'antigravity' && kind !== 'vibe'
         const assignments = [`CLAVE_SESSION_ID=${shellSingleQuote(id)}`]
         if (kind === 'pi')
           assignments.push(`CLAVE_AGENT_STATE_FILE=${shellSingleQuote(stateFilePath(id))}`)
@@ -1654,6 +1690,7 @@ export class PtyBackend {
       codexMode: useCodexMode,
       piMode: usePiMode,
       opencodeMode: useOpencodeMode,
+      vibeMode: useVibeMode,
       // Lane D (PRDCT-4427): the OpenCode session the terminal resumed, kept for its next Resume.
       // A fresh terminal's Clave-named session (PRDCT-4551) is on its command
       // line and the ledger alone: until it ran a turn it is no conversation
@@ -1670,6 +1707,13 @@ export class PtyBackend {
         ? (options.resumeSessionId ??
           (options.adoptTmuxName ? previous?.antigravitySessionId : undefined))
         : undefined,
+      // The Vibe session this start ran on; a live tmux session taken back
+      // keeps the one its record held.
+      vibeSessionId: useVibeMode
+        ? options?.adoptTmuxName
+          ? (previous?.vibeSessionId ?? vibeSessionId)
+          : vibeSessionId
+        : undefined,
       claudeAgentsMode: useAgentsMode,
       dangerousMode: options?.dangerousMode === true,
       model,
@@ -1679,6 +1723,14 @@ export class PtyBackend {
         ? {
             permissionMode: options?.permissionMode ?? previous?.permissionMode,
             permissionDefault: options?.permissionDefault ?? previous?.permissionDefault,
+            effort: options?.effort ?? previous?.effort
+          }
+        : {}),
+      // A Vibe terminal too: a tab brought back on a session Vibe never wrote
+      // starts a new one, in the mode that was said, never in Vibe's default.
+      ...(useVibeMode
+        ? {
+            permissionMode: options?.permissionMode ?? previous?.permissionMode,
             effort: options?.effort ?? previous?.effort
           }
         : {}),
@@ -2455,6 +2507,7 @@ export class PtyBackend {
         meta.codexMode ??= false
         meta.piMode ??= false
         meta.opencodeMode ??= false
+        meta.vibeMode ??= false
         meta.claudeAgentsMode ??= false
         meta.dangerousMode ??= false
       }

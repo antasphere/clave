@@ -1392,6 +1392,7 @@ describe('opening a session', () => {
           codexMode: false,
           piMode: false,
           opencodeMode: false,
+          vibeMode: false,
           dangerousMode: true,
           model: 'opus',
           launchProfileId: 'claude-chat',
@@ -1684,6 +1685,43 @@ describe('opening a session', () => {
     await run(h, 'openSession', { cwd: '/proj', mode: 'antigravity', permissionMode: 'plan' })
     expect(options(3)).toMatchObject({ permissionMode: 'plan' })
   })
+  it('opens a Mistral Vibe terminal, its named policy in its own word', async () => {
+    const h = setup(world())
+    const options = (n: number): Record<string, unknown> =>
+      (h.argsOf('sessions.start')[n] as { options: Record<string, unknown> }).options
+    await run(h, 'openSession', {
+      cwd: '/proj',
+      mode: 'vibe',
+      permissionMode: 'smart-approve',
+      effort: 'high',
+      model: 'devstral-2'
+    })
+    expect(options(0)).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      permissionMode: 'smart-approve',
+      effort: 'high',
+      model: 'devstral-2',
+      dangerousMode: false
+    })
+    // A word Vibe does not know asks, never Vibe's own default.
+    await run(h, 'openSession', { cwd: '/proj', mode: 'vibe', permissionMode: 'plan' })
+    expect(options(1)).toMatchObject({ vibeMode: true, permissionMode: 'ask' })
+    // The skip flag is its auto-approve, with no mode beside it.
+    await run(h, 'openSession', {
+      cwd: '/proj',
+      mode: 'vibe',
+      dangerous: true,
+      permissionMode: 'ask'
+    })
+    expect(options(2)).toMatchObject({ vibeMode: true, dangerousMode: true })
+    expect(options(2)).not.toHaveProperty('permissionMode')
+    // No connection pool: an account is refused before anything starts.
+    await expect(run(h, 'openSession', { cwd: '/p', mode: 'vibe', account: 'x' })).rejects.toThrow(
+      'Mistral Vibe runs on the login inside the harness.'
+    )
+    expect(h.argsOf('sessions.start')).toHaveLength(3)
+  })
   it('with no window to mount a pane, kicks the process at a plain size', async () => {
     const h = setup({ ...world(), windows: [] })
     await run(h, 'openSession', { cwd: '/p', mode: 'terminal' })
@@ -1792,6 +1830,25 @@ describe('launching a pinned group', () => {
       groupId: 'g-new',
       status: 'launched'
     })
+  })
+  it('starts a pinned Vibe tab as Vibe, never as Claude', async () => {
+    const vibeTab = {
+      cwd: '/root/proj',
+      name: 'Vibe',
+      claudeMode: true,
+      antigravityMode: false,
+      codexMode: false,
+      dangerousMode: false,
+      vibeMode: true
+    }
+    const h = setup({
+      ...world(),
+      pins: [pin('V', { sessions: [vibeTab], terminals: [] })],
+      windows: []
+    })
+    await run(h, 'launchGroup', { group: 'V' })
+    const [started] = h.argsOf('sessions.start') as { options: Record<string, unknown> }[]
+    expect(started.options).toMatchObject({ claudeMode: false, vibeMode: true })
   })
   it('starts every session as the file says (root, prompt tokens, account by label), names them, makes the group, tells the windows', async () => {
     const h = setup({ ...world(), windows: [] })

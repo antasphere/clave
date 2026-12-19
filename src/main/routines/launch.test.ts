@@ -268,6 +268,24 @@ describe('resolveLaunch', () => {
     })
   })
 
+  it('resolves a Vibe run as a terminal on its own flag, the skip flag its auto-approve', () => {
+    const vibe = resolveLaunch(
+      routine({ agent: 'vibe', dangerousMode: true, model: 'devstral-2' }),
+      facts()
+    )
+    expect(vibe.ok && vibe).toMatchObject({
+      form: 'terminal',
+      spawn: { vibeMode: true, claudeMode: false, dangerousMode: true, model: 'devstral-2' }
+    })
+    // Its options stay Claude's and Codex's: a mode or an effort is refused.
+    const moded = resolveLaunch(routine({ agent: 'vibe', permissionMode: 'plan' }), facts())
+    expect(moded.ok ? '' : moded.reason).toBe('permissionMode is for claude; vibe takes none')
+    const effort = resolveLaunch(routine({ agent: 'vibe', effort: 'high' }), facts())
+    expect(effort.ok ? '' : effort.reason).toBe(
+      'effort is for claude and codex; vibe takes none here'
+    )
+  })
+
   it('passes a model to Antigravity, which takes one', () => {
     const launch = resolveLaunch(routine({ agent: 'antigravity', model: 'gemini-4-neon' }), facts())
     expect(launch.ok).toBe(true)
@@ -288,9 +306,9 @@ describe('resolveLaunch', () => {
     ]
     for (const r of reasons) expect(r.ok).toBe(false)
     expect(reasons.map((r) => (r.ok ? '' : r.reason))).toEqual([
-      'agent "gemini" is not one of claude, codex, antigravity, pi, opencode',
+      'agent "gemini" is not one of claude, codex, antigravity, pi, opencode, vibe',
       'form "window" is not chat or terminal',
-      'dangerousMode is for Claude Code, Codex, OpenCode; pi has no such flag',
+      'dangerousMode is for Claude Code, Codex, OpenCode, Mistral Vibe; pi has no such flag',
       'permissionMode is for claude; codex takes none',
       'effort "Very High" is not a level Claude knows',
       'thinking "ultra" is not one of off, minimal, low, medium, high, xhigh, max',
@@ -417,6 +435,10 @@ describe('why a routine cannot report on an agent (PRDCT-4507)', () => {
     )
     expect(cannotReportReason('antigravity')).toBe(
       'this agent cannot report: Antigravity has no Clave tools'
+    )
+    expect(REPORTING_AGENTS.has('vibe')).toBe(false)
+    expect(cannotReportReason('vibe')).toBe(
+      'this agent cannot report: Mistral Vibe has no Clave tools'
     )
   })
 })

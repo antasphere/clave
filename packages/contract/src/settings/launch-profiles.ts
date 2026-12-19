@@ -16,7 +16,14 @@ import { SettingsRefused } from './failures'
 // Views
 // ---------------------------------------------------------------------------
 
-export const LauncherFamily = Schema.Literal('claude', 'antigravity', 'codex', 'pi', 'opencode')
+export const LauncherFamily = Schema.Literal(
+  'claude',
+  'antigravity',
+  'codex',
+  'pi',
+  'opencode',
+  'vibe'
+)
 
 export const PiThinkingLevel = Schema.Literal(
   'off',
@@ -53,7 +60,8 @@ export const FamilyDefaultsView = Schema.partial(
     antigravity: Schema.String,
     codex: Schema.String,
     pi: Schema.String,
-    opencode: Schema.String
+    opencode: Schema.String,
+    vibe: Schema.String
   })
 )
 

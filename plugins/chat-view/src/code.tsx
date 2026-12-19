@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { isValidElement, useEffect, useState, type ComponentPropsWithoutRef } from 'react'
+import { CodeBracketIcon, EyeIcon } from '@heroicons/react/24/outline'
 import {
   createHighlighter,
   createJavaScriptRegexEngine,
@@ -6,7 +7,8 @@ import {
   type BundledLanguage,
   type ThemedToken
 } from 'shiki'
-import type { ComponentPropsWithoutRef } from 'react'
+import { buildHtmlPreviewDoc } from './chat-markdown-helpers'
+
 let highlighter: Promise<Highlighter> | undefined
 function getHighlighter(): Promise<Highlighter> {
   return (highlighter ??= createHighlighter({
@@ -15,6 +17,7 @@ function getHighlighter(): Promise<Highlighter> {
     engine: createJavaScriptRegexEngine()
   }))
 }
+
 export function ChatCode({
   className,
   children,
@@ -71,5 +74,74 @@ export function ChatCode({
           ))
         : children}
     </code>
+  )
+}
+
+const HTML_TAG_RE = /<[a-z][\s\S]*>/i
+
+function extractHtmlFence(children: React.ReactNode): string | null {
+  if (!isValidElement<{ className?: string; children?: React.ReactNode }>(children)) return null
+  const match = /language-([^\s]+)/.exec(children.props.className ?? '')
+  const lang = match?.[1]?.toLowerCase()
+  if (lang !== 'html' && lang !== 'htm') return null
+  const raw = String(children.props.children ?? '')
+  return HTML_TAG_RE.test(raw) ? raw : null
+}
+
+/** Fenced code block wrapper: renders non-streaming `html` fences with a
+ *  Preview / Code toggle over an inert `sandbox=""` iframe, and keeps every
+ *  other language as a regular `<pre>`. */
+export function ChatPre({
+  streaming = false,
+  children,
+  ...props
+}: ComponentPropsWithoutRef<'pre'> & { streaming?: boolean }): React.JSX.Element {
+  const html = streaming ? null : extractHtmlFence(children)
+  const [mode, setMode] = useState<'preview' | 'code'>('preview')
+
+  if (!html) {
+    return <pre {...props}>{children}</pre>
+  }
+
+  return (
+    <div className="chat-html-block" data-mode={mode}>
+      <div className="chat-html-bar">
+        <span className="chat-html-label">HTML</span>
+        <div className="chat-html-tabs" role="tablist" aria-label="HTML block view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'preview'}
+            className="chat-html-tab"
+            data-active={mode === 'preview' ? 'true' : undefined}
+            onClick={() => setMode('preview')}
+          >
+            <EyeIcon aria-hidden="true" />
+            Preview
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'code'}
+            className="chat-html-tab"
+            data-active={mode === 'code' ? 'true' : undefined}
+            onClick={() => setMode('code')}
+          >
+            <CodeBracketIcon aria-hidden="true" />
+            Code
+          </button>
+        </div>
+      </div>
+      {mode === 'preview' ? (
+        <iframe
+          className="chat-html-frame"
+          sandbox=""
+          srcDoc={buildHtmlPreviewDoc(html)}
+          title="HTML preview"
+        />
+      ) : (
+        <pre {...props}>{children}</pre>
+      )}
+    </div>
   )
 }

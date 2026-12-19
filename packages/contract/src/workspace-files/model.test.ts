@@ -41,7 +41,8 @@ describe('the .clave wire shape', () => {
         'opencodeMode',
         'piMode',
         'prompt',
-        'rootSession'
+        'rootSession',
+        'vibeMode'
       ].sort()
     )
     expect(Object.keys(ClaveTerminal.fields).sort()).toEqual(

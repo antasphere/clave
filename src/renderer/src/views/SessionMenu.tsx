@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@clave/ui/primitives/dropdown-menu'
 import {
   ArrowDownTrayIcon,
@@ -11,6 +11,7 @@ import {
   FolderIcon
 } from '@heroicons/react/24/outline'
 import { isRemoteKey } from '../lib/fleet-identity'
+import { findById } from '../lib/by-id'
 import { useRegistry } from './store'
 import { useViewSessionStore } from './session-store'
 import { chatViewsFor, type AvailableView } from './resolution'
@@ -46,7 +47,7 @@ const basename = (path: string): string => path.replace(/\/+$/, '').split('/').p
  * search keeps its own button beside the title, since what it searches is
  * this session.
  */
-export function SessionMenu({
+export const SessionMenu = memo(function SessionMenu({
   sessionId,
   views,
   active,
@@ -67,12 +68,12 @@ export function SessionMenu({
   const exporter: TranscriptExporter | undefined = useTranscriptExport(
     (s) => s.exporters[sessionId]
   )
-  const record = useViewSessionStore((s) => s.sessions.find((r) => r.id === sessionId))
+  const record = useViewSessionStore((s) => findById(s.sessions, sessionId))
   const remote = isRemoteKey(sessionId)
   // « View as » (lane D, PRDCT-4427): the views of the chat the tab is, and
   // the other transport of its harness (the terminal of a chat, the chat views
   // of a terminal), each a restart under the same id on the same conversation.
-  const session = useRegistry((s) => s.sessions.find((r) => r.id === sessionId))
+  const session = useRegistry((s) => findById(s.sessions, sessionId))
   const plugins = useRegistry((s) => s.plugins)
   const tiles: Tile[] = session
     ? transportTiles(
@@ -354,4 +355,4 @@ export function SessionMenu({
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   )
-}
+})

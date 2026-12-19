@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useAgentStore } from '../../store/agent-store'
 import { useLocationStore } from '../../store/location-store'
 import { useClaudeProfileStore } from '../../store/claude-profile-store'
@@ -68,6 +68,7 @@ import {
 } from '@heroicons/react/24/outline'
 import { AgentPickerPopover } from '../agents/AgentPickerPopover'
 import { ClaudeLogo, AntigravityLogo, CodexLogo, PiLogo, OpenCodeLogo } from '../icons/cli-logos'
+import { MistralLogo } from '../icons/provider-logos'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -110,7 +111,8 @@ const AGENT_LOGOS: Record<AgentKind, typeof ClaudeLogo> = {
   antigravity: AntigravityLogo,
   codex: CodexLogo,
   pi: PiLogo,
-  opencode: OpenCodeLogo
+  opencode: OpenCodeLogo,
+  vibe: MistralLogo
 }
 
 const AGENT_LABELS: Record<AgentKind, string> = {
@@ -119,7 +121,8 @@ const AGENT_LABELS: Record<AgentKind, string> = {
   antigravity: 'Antigravity',
   codex: 'Codex',
   pi: 'Pi',
-  opencode: 'OpenCode'
+  opencode: 'OpenCode',
+  vibe: 'Mistral Vibe'
 }
 
 /** The caret's menu drops straight DOWN from the panel — the chevron says so —
@@ -186,7 +189,9 @@ function describeSetup(setup: AgentSetup, connectionLabel?: string): string {
  * border and surface, whose top edge the sidebar aligns with the first content
  * card. The sidebar's own top spacer owns that alignment, not this component.
  */
-export function SessionLauncher({ onRemoteLaunch }: SessionLauncherProps): React.JSX.Element {
+export const SessionLauncher = memo(function SessionLauncher({
+  onRemoteLaunch
+}: SessionLauncherProps): React.JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false)
   const [agentPickerOpen, setAgentPickerOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -253,12 +258,14 @@ export function SessionLauncher({ onRemoteLaunch }: SessionLauncherProps): React
   const codexShortcut = useShortcutLabel('newCodex')
   const piShortcut = useShortcutLabel('newPi')
   const opencodeShortcut = useShortcutLabel('newOpencode')
+  const vibeShortcut = useShortcutLabel('newVibe')
   const HARNESS_SHORTCUTS: Record<HarnessId, string | null> = {
     claude: claudeShortcut,
     codex: codexShortcut,
     antigravity: antigravityShortcut,
     pi: piShortcut,
-    opencode: opencodeShortcut
+    opencode: opencodeShortcut,
+    vibe: vibeShortcut
   }
   // The shortcuts that start one tab without permission prompts (PRDCT-4659).
   const skipClaudeShortcut = useShortcutLabel(SKIP_PERMISSIONS_ACTIONS.claude ?? null)
@@ -1213,4 +1220,4 @@ export function SessionLauncher({ onRemoteLaunch }: SessionLauncherProps): React
       )}
     </div>
   )
-}
+})

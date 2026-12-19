@@ -215,6 +215,10 @@ export function readStatusCard(text: string): { body: string; card: StatusCard |
  *  delivers it. Every fence `fenceOf` takes for the block's is held: three
  *  backticks or more, tildes, a space before the tag. */
 function mayOpenStatus(line: string): boolean {
+  let i = 0
+  while (i < 3 && line.charCodeAt(i) === 32) i++
+  const ch = line.charCodeAt(i)
+  if (ch !== 96 && ch !== 126) return false
   const match = /^ {0,3}(?:`{3,}|~{3,})(.*)$/.exec(line)
   if (!match) return false
   return STATUS_FENCE.startsWith(match[1].trimStart().toLowerCase())

@@ -15,6 +15,7 @@ Clave is a desktop app for managing multiple Claude Code terminal sessions side 
 - **Dangerous Mode** (Cmd+D): Claude Code with `--dangerously-skip-permissions` (skips approval prompts)
 - **Codex YOLO** (Cmd+Y): Codex with `--yolo` (bypasses its sandbox and approval prompts)
 - **Antigravity CLI** (Cmd+I): An Antigravity CLI coding session
+- **Mistral Vibe** (no default shortcut): A Mistral Vibe coding session, started from the launcher
 
 ## What Else Can Clave Do?
 

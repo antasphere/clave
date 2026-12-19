@@ -334,6 +334,7 @@ export function resolveLaunch(routine: LaunchRequest, facts: LaunchFacts): Resol
       codexMode: modes.codexMode,
       piMode: modes.piMode,
       opencodeMode: modes.opencodeMode,
+      vibeMode: modes.vibeMode,
       dangerousMode: modes.dangerousMode,
       ...(modes.model !== undefined ? { model: modes.model } : {}),
       ...(launchProfileId !== undefined ? { launchProfileId } : {}),

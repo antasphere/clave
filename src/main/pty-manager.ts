@@ -102,6 +102,7 @@ import {
 } from './sessions/provider-switch'
 import { codexRoot, findCodexThreadForSession, hasCodexRollout } from './session-history/codex'
 import { findPiSession } from './session-history/pi'
+import { vibeSessionWritten } from './vibe-cli'
 import { ptyAdapter } from './sessions/adapters/pty-adapter'
 import { ClaudeAdapter, findTranscript } from './sessions/adapters/claude-adapter'
 import { CodexAdapter } from './sessions/adapters/codex-adapter'
@@ -168,6 +169,7 @@ const antigravityChatAdapter = new AcpAdapter({
   id: 'antigravity-chat',
   provider: 'antigravity',
   label: 'Antigravity',
+  claveTools: 'acp-http',
   sessionOptions: true
 })
 sessionManager.registerAdapter(antigravityChatAdapter)
@@ -334,13 +336,15 @@ class PtyManager {
       ? 'pi'
       : options?.opencodeMode
         ? 'opencode'
-        : options?.antigravityMode
-          ? 'antigravity'
-          : options?.codexMode
-            ? 'codex'
-            : options?.claudeAgentsMode || options?.claudeMode !== false
-              ? 'claude'
-              : null
+        : options?.vibeMode
+          ? 'vibe'
+          : options?.antigravityMode
+            ? 'antigravity'
+            : options?.codexMode
+              ? 'codex'
+              : options?.claudeAgentsMode || options?.claudeMode !== false
+                ? 'claude'
+                : null
     const carried =
       family && options?.launchProfile
         ? sanitizeCarriedLaunchProfile(options.launchProfile)
@@ -428,6 +432,16 @@ class PtyManager {
           permissionMode: rung as PtySpawnOptions['permissionMode']
         }
     }
+    // A routine's run on Vibe that nothing above gave a policy asks: nobody
+    // is at the keyboard, and Vibe's own default may be auto-approve.
+    if (
+      family === 'vibe' &&
+      options.link?.kind === 'routine' &&
+      !options.dangerousMode &&
+      !options.permissionMode &&
+      !(ownProfile && profileSetsPermissions(ownProfile))
+    )
+      options = { ...options, permissionMode: 'ask' as PtySpawnOptions['permissionMode'] }
     const profileId =
       carried?.id ??
       options?.launchProfileId ??
@@ -491,6 +505,17 @@ class PtyManager {
       !piSessionWritten(options.resumeSessionId, cwd, piSessionLookupEnv(options.connectionId))
     )
       options = { ...options, piSessionId: options.resumeSessionId, resumeSessionId: undefined }
+    // A Vibe terminal the same way: Vibe keeps no session for a tab that never
+    // ran a turn, and `vibe --resume <id>` then says "Session not found" and
+    // exits. It starts fresh under the same id.
+    if (
+      !isEvents &&
+      family === 'vibe' &&
+      options?.resumeSessionId &&
+      UUID_RE.test(options.resumeSessionId) &&
+      !vibeSessionWritten(options.resumeSessionId, getLoginShellEnv(), cwd)
+    )
+      options = { ...options, vibeSessionId: options.resumeSessionId, resumeSessionId: undefined }
     // A fresh chat that names no model starts on the one its profile names,
     // else the one last picked in a chat composer (#423, PRDCT-5505: the
     // last pick, passed as the CLI's own flag, overrode a profile's model).
@@ -589,15 +614,17 @@ class PtyManager {
           ? 'pi'
           : options?.opencodeMode
             ? 'opencode'
-            : options?.codexMode
-              ? 'codex'
-              : options?.antigravityMode
-                ? 'antigravity'
-                : options?.claudeAgentsMode
-                  ? 'claude-agents'
-                  : options?.claudeMode === false
-                    ? 'terminal'
-                    : 'claude',
+            : options?.vibeMode
+              ? 'vibe'
+              : options?.codexMode
+                ? 'codex'
+                : options?.antigravityMode
+                  ? 'antigravity'
+                  : options?.claudeAgentsMode
+                    ? 'claude-agents'
+                    : options?.claudeMode === false
+                      ? 'terminal'
+                      : 'claude',
       transport: isEvents ? 'events' : 'pty',
       adapterId: adapter.id,
       windowKey: options?.windowKey ?? '',
@@ -1239,6 +1266,8 @@ class PtyManager {
     if (family === 'pi')
       return piSessionWritten(conversationId, cwd, piSessionLookupEnv(connectionId))
     if (family === 'codex') return hasCodexRollout(conversationId, codexRoot(getLoginShellEnv()))
+    // Vibe's session folder, written at the first turn (`shared/vibe.ts`).
+    if (family === 'vibe') return vibeSessionWritten(conversationId, getLoginShellEnv(), cwd)
     // OpenCode and Antigravity find a session by its id in their own
     // storage: no file of theirs to check.
     return family === 'opencode' || family === 'antigravity'
@@ -1309,6 +1338,10 @@ class PtyManager {
       return (
         spawn.options.resumeSessionId ?? ptyBackend.getSessionRecord(id)?.opencodeSessionId ?? null
       )
+    // A Vibe terminal's session: the one its record says it runs on (Clave
+    // named it at the start), else the one it was asked to resume.
+    if (spawn?.options?.vibeMode)
+      return ptyBackend.getSessionRecord(id)?.vibeSessionId ?? spawn.options.resumeSessionId ?? null
     if (spawn?.options?.codexMode && session.startedAt) {
       return findCodexThreadForSession(
         session.cwd,

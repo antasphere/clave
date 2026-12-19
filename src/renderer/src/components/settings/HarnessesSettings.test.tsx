@@ -172,7 +172,7 @@ describe('a missing harness', () => {
   })
 
   it('shows neither the model nor the permissions until it is there, but keeps the launch profiles fold', () => {
-    h.agents = ['claude', 'codex', 'antigravity', 'pi'].map((id) => agent(id, false))
+    h.agents = ['claude', 'codex', 'antigravity', 'pi', 'vibe'].map((id) => agent(id, false))
     const html = render()
     expect(h.selects).toEqual([])
     expect(tagWith(html, 'data-harness-advanced="pi"')).not.toBeNull()
@@ -301,5 +301,54 @@ describe('the default model comes from the connections', () => {
     const html = render()
     expect(html).toContain('runs the model its own configuration names')
     expect(html).not.toContain('data-harness-model-input')
+  })
+})
+
+describe('Mistral Vibe', () => {
+  const card = (html: string): string => {
+    const at = html.indexOf('data-harness="vibe"')
+    return html.slice(at, html.indexOf('</section>', at))
+  }
+
+  it('offers its install line when it is missing', () => {
+    h.agents = [agent('vibe', false)]
+    const html = render()
+    const button = tagWith(html, 'data-harness-install="vibe"')
+    expect(button).not.toBeNull()
+    expect(button).toContain(`title="${HARNESS_BY_ID.vibe.install}"`)
+    expect(select('harness-permission-vibe')).toBeUndefined()
+  })
+
+  it('lists its four policies after a Default that names none', () => {
+    h.agents = [agent('vibe', true)]
+    render()
+    const permission = select('harness-permission-vibe')!
+    expect(permission.options.map((o) => o.value)).toEqual([
+      '__default__',
+      'ask',
+      'accept-edits',
+      'smart-approve',
+      'auto-approve'
+    ])
+    expect(permission.options[0].hint).toBe("The harness's own")
+    permission.onChange('smart-approve')
+    expect(h.setHarness).toHaveBeenLastCalledWith('vibe', { permissionDefault: 'smart-approve' })
+  })
+
+  it('names its skip-approvals road once, as a harness with a bypass rung', () => {
+    h.agents = [agent('vibe', true)]
+    const html = render()
+    expect(card(html)).toContain('One launch can still skip every prompt')
+  })
+
+  it('has no model listing: a sentence, no select, no call to its CLI', () => {
+    const models = window.electronAPI.adaptersModels as ReturnType<typeof vi.fn>
+    models.mockClear()
+    h.agents = [agent('vibe', true)]
+    const html = render()
+    expect(card(html)).toContain('Mistral Vibe runs the model its own configuration names')
+    expect(card(html)).not.toContain('data-harness-models-loading')
+    expect(select('harness-model-vibe')).toBeUndefined()
+    expect(models).not.toHaveBeenCalled()
   })
 })

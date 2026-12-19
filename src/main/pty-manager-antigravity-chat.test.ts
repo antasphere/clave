@@ -259,6 +259,7 @@ describe('the Antigravity chat adapter is registered', () => {
       id: 'antigravity-chat',
       provider: 'antigravity',
       label: 'Antigravity',
+      claveTools: 'acp-http',
       sessionOptions: true
     })
     expect(registeredAtImport).toContain(mocks.antigravity)

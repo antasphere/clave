@@ -17,11 +17,14 @@ export function modeOf(record: SessionRecord | undefined, provider: string): str
     if (record.codexMode) return 'codex'
     if (record.piMode) return 'pi'
     if (record.opencodeMode) return 'opencode'
+    if (record.vibeMode) return 'vibe'
     if (record.claudeAgentsMode) return 'claude-agents'
     if (record.claudeMode) return 'claude'
     return 'terminal'
   }
-  return ['claude', 'codex', 'antigravity', 'pi', 'opencode', 'claude-agents'].includes(provider)
+  return ['claude', 'codex', 'antigravity', 'pi', 'opencode', 'vibe', 'claude-agents'].includes(
+    provider
+  )
     ? provider
     : 'terminal'
 }

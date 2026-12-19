@@ -21,6 +21,7 @@ import { AccountMenuHeader } from '../layout/AccountMenuHeader'
 import { useMarkPack } from '../plugins/native-marks'
 import { tokenColor } from '../../lib/marks'
 import { NestToggle } from './NestToggle'
+import { runsAgent } from '../../lib/harness-flags'
 
 /** The event a session row's menu opens from: the row's own (a right-click,
  *  or the keyboard's menu key turned into the same three fields). */
@@ -85,17 +86,7 @@ function getClaudeVariant(session: Session): 'agents' | null {
  *  page's agent mark pack draws on. Never a plain terminal, never an OpenClaw
  *  remote agent; a remote provider session counts, as its logo once did. */
 function isProviderRow(session: Session): boolean {
-  return (
-    session.sessionType !== 'agent' &&
-    !!(
-      session.antigravityMode ||
-      session.codexMode ||
-      session.piMode ||
-      session.opencodeMode ||
-      session.claudeMode ||
-      session.claudeAgentsMode
-    )
-  )
+  return session.sessionType !== 'agent' && runsAgent(session)
 }
 
 const GLYPHS: Record<Exclude<TabGlyph, 'spinner'>, typeof CheckCircleIcon> = {

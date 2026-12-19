@@ -36,6 +36,7 @@ import { SessionPagePanel } from './SessionPagePanel'
 import { SlotDivider } from './SlotDivider'
 import { usePluginMainPanelOpen } from '../plugins/plugin-ui-store'
 import { settleOnReveal } from '../../lib/settle-on-reveal'
+import { findById } from '../../lib/by-id'
 import { nextKept, sameList, type KeptArtefacts } from '../../lib/kept-artefacts'
 
 /**
@@ -139,7 +140,7 @@ export function TerminalGrid(): React.JSX.Element {
   const sessions = useSessionStore((s) => s.sessions)
   /** What the slot beside a tab shows of its page and its artefact (panelOf). */
   const panelFor = (id: string): PanelFront | null => {
-    const page = sessions.find((s) => s.id === id)?.view?.url ?? null
+    const page = findById(sessions, id)?.view?.url ?? null
     return panelOf({
       page,
       artefact: !!artefacts[id],
@@ -264,28 +265,46 @@ export function TerminalGrid(): React.JSX.Element {
   }, [sessions, groups, displayOrder])
 
   // Separate selected items into sessions, file tabs, and agent sessions
-  const agentSessionIds = new Set(
-    sessions.filter((s) => s.sessionType === 'agent').map((s) => s.id)
+  const selectedSessionSet = useMemo(() => new Set(selectedSessionIds), [selectedSessionIds])
+  const agentSessionIds = useMemo(
+    () => new Set(sessions.filter((s) => s.sessionType === 'agent').map((s) => s.id)),
+    [sessions]
   )
-  const selectedFileTabIds = selectedSessionIds.filter(
-    (id) =>
-      isFileTabId(id) &&
-      fileTabs.some((f) => f.id === id && inActiveWorkspace(f, activeWorkspaceId))
+  const selectedFileTabIds = useMemo(
+    () =>
+      selectedSessionIds.filter((id) => {
+        if (!isFileTabId(id)) return false
+        const file = findById(fileTabs, id)
+        return !!file && inActiveWorkspace(file, activeWorkspaceId)
+      }),
+    [selectedSessionIds, fileTabs, activeWorkspaceId]
   )
+  const selectedFileTabSet = useMemo(() => new Set(selectedFileTabIds), [selectedFileTabIds])
   // A dormant chat wakes the first time it is shown, and stays mounted after.
   useEffect(() => {
-    const woken = sessions.filter(
-      (s) => s.dormant && !s.restoring && selectedSessionIds.includes(s.id)
-    )
-    if (woken.length === 0) return
-    const ids = new Set(woken.map((s) => s.id))
+    let anyDormant = false
+    for (let i = 0; i < sessions.length; i++) {
+      const s = sessions[i]
+      if (s.dormant && !s.restoring && selectedSessionSet.has(s.id)) {
+        anyDormant = true
+        break
+      }
+    }
+    if (!anyDormant) return
+    const ids = new Set<string>()
+    for (let i = 0; i < sessions.length; i++) {
+      const s = sessions[i]
+      if (s.dormant && !s.restoring && selectedSessionSet.has(s.id)) ids.add(s.id)
+    }
     useSessionStore.setState((state) => ({
       sessions: state.sessions.map((s) => (ids.has(s.id) ? { ...s, dormant: false } : s))
     }))
-  }, [sessions, selectedSessionIds])
-  const selectedTerminalIds = selectedSessionIds.filter(
-    (id) => !isFileTabId(id) && !agentSessionIds.has(id)
+  }, [sessions, selectedSessionSet])
+  const selectedTerminalIds = useMemo(
+    () => selectedSessionIds.filter((id) => !isFileTabId(id) && !agentSessionIds.has(id)),
+    [selectedSessionIds, agentSessionIds]
   )
+  const selectedTerminalSet = useMemo(() => new Set(selectedTerminalIds), [selectedTerminalIds])
 
   const alone = selectedSessionIds.length === 1 && !layerUp ? selectedSessionIds[0] : undefined
   const linkedActive = alone ? linked.find((d) => d.sessionId === alone && !d.hidden) : undefined
@@ -293,8 +312,7 @@ export function TerminalGrid(): React.JSX.Element {
   // slot a linked document takes first.
   const alonePanel = alone && !linkedActive ? panelFor(alone) : null
   const artefactActive = alone && alonePanel === 'artefact' ? artefacts[alone] : undefined
-  const pageActive =
-    alone && alonePanel === 'page' ? sessions.find((s) => s.id === alone) : undefined
+  const pageActive = alone && alonePanel === 'page' ? findById(sessions, alone) : undefined
   // The share of the pane the session keeps beside its card, and whether one shows.
   const cardSplit = linkedActive
     ? linkedActive.split
@@ -512,7 +530,7 @@ export function TerminalGrid(): React.JSX.Element {
         {orderedSessions.map((session) => {
           // Agent sessions use AgentChatPanel via activeView, skip entirely
           if (session.sessionType === 'agent') return null
-          const isSelected = selectedTerminalIds.includes(session.id)
+          const isSelected = selectedTerminalSet.has(session.id)
           // A restored chat nobody has opened yet keeps its tile and no pane
           // (`Session.dormant`, PRDCT-3527): mounting the view starts the agent.
           // Nor does a tab whose process the restore is still reattaching
@@ -615,7 +633,7 @@ export function TerminalGrid(): React.JSX.Element {
             the box the `visibility` choice is there to keep. */}
         {fileTabs.map((fileTab) => {
           const isSelected =
-            selectedFileTabIds.includes(fileTab.id) && inActiveWorkspace(fileTab, activeWorkspaceId)
+            selectedFileTabSet.has(fileTab.id) && inActiveWorkspace(fileTab, activeWorkspaceId)
           return (
             <div
               key={fileTab.id}

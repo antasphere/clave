@@ -298,6 +298,7 @@ interface RawSession {
   codexMode?: boolean
   piMode?: boolean
   opencodeMode?: boolean
+  vibeMode?: boolean
   claudeAgentsMode?: boolean
   dangerousMode?: boolean
   prompt?: string
@@ -489,6 +490,7 @@ export function resolveGroup(raw: RawGroup, dir: string, fallbackName: string): 
       codexMode: s.codexMode ?? false,
       piMode: s.piMode ?? false,
       opencodeMode: s.opencodeMode ?? false,
+      vibeMode: s.vibeMode === true,
       claudeAgentsMode: s.claudeAgentsMode ?? false,
       dangerousMode: s.dangerousMode ?? false,
       // Free text, auto-submitted to the agent on launch: the raw template.
@@ -589,6 +591,8 @@ export function serializeGroup(g: ClaveFileWriteGroup, dir: string): RawGroup {
       codexMode: s.codexMode,
       piMode: s.piMode,
       opencodeMode: s.opencodeMode,
+      // Written only when on: a file without it opens in an older Clave as before.
+      ...(s.vibeMode === true ? { vibeMode: true } : {}),
       claudeAgentsMode: s.claudeAgentsMode,
       dangerousMode: s.dangerousMode,
       ...(s.prompt ? { prompt: s.prompt } : {}),

@@ -17,6 +17,7 @@ import {
   sectionLanguage,
   toolGroupSummary,
   toolHint,
+  toolImages,
   toolPreview,
   toolVerb,
   safeJson,
@@ -27,11 +28,28 @@ import {
   type ToolGroup as Group
 } from './tools'
 import { ChatCode } from './code'
+import { ChatImage } from './ChatMarkdown'
 import { useDisclosure } from './disclosure'
 import { KIND_ICONS } from './tool-icons'
 import { useMarkPack } from '../../../src/renderer/src/components/plugins/native-marks'
 
-const stringify = (value: unknown): string => (typeof value === 'string' ? value : safeJson(value))
+const stringify = (value: unknown): string => {
+  if (typeof value === 'string') return value
+  try {
+    return (
+      JSON.stringify(
+        value,
+        (key, entry: unknown) =>
+          key === 'data' && typeof entry === 'string' && entry.length > 256
+            ? `[base64 data, ${entry.length} chars]`
+            : entry,
+        2
+      ) ?? ''
+    )
+  } catch {
+    return safeJson(value)
+  }
+}
 
 /** The glyph a row opens with: what kind of call it was, until something is
  *  still running (a spinner) or failed (the warning), which the reader needs
@@ -153,6 +171,7 @@ export function ToolPanel({ tool }: { tool: ToolEntry }): React.JSX.Element {
     kind === 'command'
       ? description.sections.filter((s) => s.label !== 'Command')
       : description.sections
+  const images = tool.complete ? toolImages(tool.output) : []
   const copyText = [kind === 'command' ? `$ ${target}` : '', ...sections.map((s) => s.text)]
     .filter(Boolean)
     .join('\n\n')
@@ -169,7 +188,14 @@ export function ToolPanel({ tool }: { tool: ToolEntry }): React.JSX.Element {
       {sections.map((section, index) => (
         <Preview key={index} section={section} language={sectionLanguage(kind, section, target)} />
       ))}
-      {!sections.length && (
+      {images.length > 0 && (
+        <div className="chat-tool-images">
+          {images.map((img, index) => (
+            <ChatImage key={`${index}-${img.src.slice(0, 64)}`} src={img.src} alt={img.alt} />
+          ))}
+        </div>
+      )}
+      {!sections.length && !images.length && (
         <div className="chat-tool-detail">
           {tool.complete ? 'No output returned.' : 'Waiting for output…'}
         </div>

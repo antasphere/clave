@@ -1,5 +1,6 @@
 import { isRemoteKey, ownerOf } from '../../lib/fleet-identity'
-import { useEffect } from 'react'
+import { findById } from '../../lib/by-id'
+import { memo, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Cog6ToothIcon,
@@ -268,7 +269,8 @@ function UsageLine({
 function useRefreshUsageOnTurnEnd(): void {
   useEffect(() => {
     const working = new Set<string>()
-    return useSessionStore.subscribe((state) => {
+    return useSessionStore.subscribe((state, prev) => {
+      if (state.sessions === prev.sessions) return
       for (const session of state.sessions) {
         const antigravity = session.antigravityMode && !isRemoteKey(session.id)
         if (!session.piMode && !session.opencodeMode && !antigravity) continue
@@ -326,7 +328,7 @@ function WorkLine(): React.ReactElement {
  * in the app's grey, which over a coloured ground reads as dirt (see
  * .sidebar-footer in main.css, and `Palette.accent` in lib/brand-field).
  */
-export function SidebarFooter(): React.ReactElement {
+export const SidebarFooter = memo(function SidebarFooter(): React.ReactElement {
   const name = useUserStore((s) => s.name)
   const avatarIcon = useUserStore((s) => s.avatarIcon)
   const avatarField = useUserStore((s) => s.avatarField)
@@ -345,7 +347,7 @@ export function SidebarFooter(): React.ReactElement {
       ? 'claude'
       : isRemoteKey(s.focusedSessionId)
         ? null
-        : usageProviderForSession(s.sessions.find((session) => session.id === s.focusedSessionId))
+        : usageProviderForSession(findById(s.sessions, s.focusedSessionId))
   )
   // The foot follows the focused tab's ACCOUNT and MODEL, not just its
   // provider: a tab on the second subscription reads that subscription's
@@ -356,9 +358,7 @@ export function SidebarFooter(): React.ReactElement {
   useClaudeProfileStore((s) => s.selectedProfileId)
   const profiles = useClaudeProfileStore((s) => s.profiles)
   const focusedSession = useSessionStore((s) =>
-    s.focusedSessionId === null
-      ? null
-      : (s.sessions.find((session) => session.id === s.focusedSessionId) ?? null)
+    s.focusedSessionId === null ? null : (findById(s.sessions, s.focusedSessionId) ?? null)
   )
   // A Pi or OpenCode tab's stored connection, named where a Claude tab's
   // account is (PRDCT-4427).
@@ -663,4 +663,4 @@ export function SidebarFooter(): React.ReactElement {
       )}
     </div>
   )
-}
+})

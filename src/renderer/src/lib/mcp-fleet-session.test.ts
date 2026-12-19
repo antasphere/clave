@@ -59,6 +59,37 @@ describe('MCP fleet session launch', () => {
     })
     expect(api.fleetStart.mock.calls.at(-1)![2]).toMatchObject({ permissionMode: 'plan' })
   })
+  it('opens a Mistral Vibe tab on a server: its policy mapped, an unknown word asking, dangerous kept', async () => {
+    const api = setup()
+    const sent = (): Record<string, unknown> => api.fleetStart.mock.calls.at(-1)![2]
+    await openFleetSession('server', 'ws', undefined, {
+      cwd: '/srv/repo',
+      mode: 'vibe',
+      permissionMode: 'acceptEdits',
+      effort: 'medium'
+    })
+    expect(sent()).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      permissionMode: 'accept-edits',
+      effort: 'medium'
+    })
+    expect(sent()).not.toHaveProperty('permissionDefault')
+    await openFleetSession('server', 'ws', undefined, {
+      cwd: '/srv/repo',
+      mode: 'vibe',
+      permissionMode: 'bypassPermissions'
+    })
+    expect(sent()).toMatchObject({ vibeMode: true, permissionMode: 'ask' })
+    await openFleetSession('server', 'ws', undefined, {
+      cwd: '/srv/repo',
+      mode: 'vibe',
+      dangerous: true,
+      permissionMode: 'ask'
+    })
+    expect(sent()).toMatchObject({ vibeMode: true, dangerousMode: true })
+    expect(sent()).not.toHaveProperty('permissionMode')
+  })
   it('uses the destination profile, account and flags and awaits visible inventory', async () => {
     const api = setup()
     expect(

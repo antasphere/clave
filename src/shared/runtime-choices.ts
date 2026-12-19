@@ -12,15 +12,22 @@
  * (PRDCT-4236, the launch the ledger remembers). Pure, shared by main and
  * the renderer.
  */
+import { VIBE_BYPASS_MODE, vibeMode } from './vibe'
 
 /** The `--permission-mode` values a spawn may name short of bypass, which is
  *  `dangerousMode` (`@clave/contract/sessions` `SpawnOptions.permissionMode`). */
 export const SPAWN_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk'] as const
 const SPAWN_MODES: ReadonlySet<string> = new Set(SPAWN_PERMISSION_MODES)
-/** The modes a record brings back: a spawn's, and Antigravity's one rung
- *  spelled its own way (the others share Claude's words). Never one
+/** The modes a record brings back: a spawn's, Antigravity's one rung spelled
+ *  its own way (the others share Claude's words), and Vibe's policies short
+ *  of auto-approve, which is its bypass (`shared/vibe.ts`). Never one
  *  `launchModeFields` takes: that road names a mode for Claude alone. */
-const RECORDED_MODES: ReadonlySet<string> = new Set([...SPAWN_PERMISSION_MODES, 'accept-edits'])
+const RECORDED_MODES: ReadonlySet<string> = new Set([
+  ...SPAWN_PERMISSION_MODES,
+  'accept-edits',
+  'ask',
+  'smart-approve'
+])
 /** A level as a provider spells it (`src/shared/effort.ts`). */
 export const EFFORT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/
 const EFFORT = EFFORT_PATTERN
@@ -41,6 +48,8 @@ export function spawnEffort(value: unknown): string | undefined {
 }
 
 export interface RuntimeRecord {
+  /** A Vibe tab's record: a mode it names is never dropped (below). */
+  readonly vibeMode?: boolean | undefined
   readonly model?: string | undefined
   readonly dangerousMode?: boolean | undefined
   readonly permissionMode?: string | undefined
@@ -65,12 +74,20 @@ export function runtimeChoices(record: RuntimeRecord): RuntimeChoices {
   const mode = record.permissionMode
   const out: RuntimeChoices = { dangerousMode: record.dangerousMode === true }
   if (record.model) out.model = record.model
-  if (mode === 'bypassPermissions') out.dangerousMode = true
+  // Claude's bypass and Vibe's (`auto-approve`): the dangerous flag. Claude's
+  // word on a Vibe record is none of Vibe's, and asks (below).
+  if ((mode === 'bypassPermissions' && record.vibeMode !== true) || mode === VIBE_BYPASS_MODE)
+    out.dangerousMode = true
   else if (mode && RECORDED_MODES.has(mode)) {
     out.dangerousMode = false
     out.permissionMode = mode as RuntimeChoices['permissionMode']
     // The person left bypass for this mode: the way back stays open.
     if (record.dangerousMode === true) out.allowDangerous = true
+  } else if (record.vibeMode === true && mode) {
+    // A Vibe record that names a mode this does not know asks: with nothing
+    // said Vibe runs on its own default, which may be auto-approve.
+    out.dangerousMode = false
+    out.permissionMode = 'ask' as RuntimeChoices['permissionMode']
   }
   if (record.effort && EFFORT.test(record.effort)) out.effort = record.effort
   return out
@@ -98,6 +115,10 @@ export function launchModeFields(input: {
    *  not share to Ask (`shared/antigravity-mode.ts`), so none is dropped
    *  into its Auto default. */
   antigravityMode?: boolean
+  /** A Vibe tab takes a mode too, in its own words: a word it does not know
+   *  asks (`shared/vibe.ts`), so none is dropped into a default that may be
+   *  auto-approve. Its thinking level travels as the effort. */
+  vibeMode?: boolean
   dangerousMode: boolean
   permissionMode: unknown
   effort: unknown
@@ -114,7 +135,9 @@ export function launchModeFields(input: {
     out.permissionMode = (
       input.permissionMode === 'acceptEdits' ? 'accept-edits' : input.permissionMode
     ) as SpawnPermissionMode
-  if ((input.claudeMode || input.codexMode) && effort) out.effort = effort
+  if (input.vibeMode && !input.dangerousMode && typeof input.permissionMode === 'string')
+    out.permissionMode = vibeMode(input.permissionMode) as SpawnPermissionMode
+  if ((input.claudeMode || input.codexMode || input.vibeMode) && effort) out.effort = effort
   return out
 }
 
@@ -128,6 +151,7 @@ export function conversationIdOf(record: {
   readonly piSessionId?: string | null | undefined
   readonly opencodeSessionId?: string | null | undefined
   readonly antigravitySessionId?: string | null | undefined
+  readonly vibeSessionId?: string | null | undefined
 }): string | undefined {
   return (
     record.codexThreadId ??
@@ -135,6 +159,7 @@ export function conversationIdOf(record: {
     record.piSessionId ??
     record.opencodeSessionId ??
     record.antigravitySessionId ??
+    record.vibeSessionId ??
     undefined
   )
 }

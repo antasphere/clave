@@ -204,6 +204,8 @@ describe('serverConversations: the ledger of what the tabs ran', () => {
 
   it.each<[string, Partial<SessionRecord>]>([
     ['a Codex record', { codexMode: true }],
+    // A Vibe tab with claudeMode left on and a stray id: still no Claude conversation.
+    ['a Mistral Vibe record', { vibeMode: true }],
     ['a Claude agents record', { claudeAgentsMode: true }],
     ['a routine run', { link: { kind: 'routine', routineKey: 'nightly', runId: 'run-1' } }],
     ['a group terminal', { link: { kind: 'group-terminal', groupId: 'g1', terminalId: 't1' } }],

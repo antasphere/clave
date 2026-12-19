@@ -268,8 +268,9 @@ export async function sendToTarget(
   const after = await host.get(target.id)
   const stillAlive = after !== null && after.state !== 'ended'
   // Transport capture (observability): once the submit landed, with the
-  // delivery as it stood; a Pi or OpenCode tab on either side is not captured.
-  const uncaptured = (m: string): boolean => m === 'pi' || m === 'opencode'
+  // delivery as it stood; a Pi, OpenCode or Vibe tab on either side is not
+  // captured.
+  const uncaptured = (m: string): boolean => m === 'pi' || m === 'opencode' || m === 'vibe'
   if (
     io.capture &&
     sender &&

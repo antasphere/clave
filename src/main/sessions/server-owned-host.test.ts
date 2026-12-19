@@ -241,6 +241,20 @@ describe('server-owned stopped recovery', () => {
     expect(stoppedSession(cleared)).not.toHaveProperty('workspaceId')
   })
 
+  it('names a stopped Vibe terminal by its own provider, never a terminal or Claude', () => {
+    const vibe: SessionRecord = {
+      ...record,
+      adapterId: 'pty',
+      transport: 'pty',
+      codexMode: false,
+      claudeMode: false,
+      vibeMode: true
+    }
+    expect(stoppedSession(vibe).provider).toBe('vibe')
+    // A record written before the flag existed stays what it was.
+    expect(stoppedSession({ ...vibe, vibeMode: undefined }).provider).toBe('terminal')
+  })
+
   it('lists and subscribes to restored stopped sessions without spawning or making them ready', () => {
     const f = fixture()
     expect(f.host.list('another-mac')[0]).toMatchObject({

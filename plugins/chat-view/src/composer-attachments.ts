@@ -85,6 +85,7 @@ export function agentLabel(session: Session): string {
   if (session.antigravityMode) return 'Antigravity'
   if (session.codexMode) return 'Codex'
   if (session.piMode) return 'Pi'
+  if (session.vibeMode) return 'Vibe'
   if (session.claudeMode || session.claudeAgentsMode) return 'Claude Code'
   return 'Terminal'
 }

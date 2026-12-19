@@ -2,6 +2,7 @@ import { hasLanding, openGroupLanding } from '../../store/page-store'
 import { FleetRequestHost } from '../fleet/FleetControls'
 import { closeTab } from '../../lib/close-tab'
 import { ownerOf, isRemoteKey } from '../../lib/fleet-identity'
+import { findById } from '../../lib/by-id'
 import { requestGroupDissolve } from '../../lib/group-dissolve'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -121,6 +122,8 @@ import {
   ArrowTurnDownRightIcon
 } from '@heroicons/react/24/outline'
 import { antigravitySettingField } from '../../lib/antigravity-setting-field'
+import { duplicateLaunch } from '../../lib/duplicate-mode'
+import { runsNonClaudeHarness } from '../../lib/harness-flags'
 import { groupTabsByPerson } from '../../lib/group-projects'
 
 // The height of a tab menu's account header with its usage bars, its
@@ -878,20 +881,21 @@ export function Sidebar(): React.JSX.Element {
   // agents its own way. Empty when it has none.
   const nestedRowsOf = (id: string): Session[] | undefined =>
     work.entryByAnchor.has(id) ? undefined : subagents.descendants.get(id)
+  const selectedSessionSet = useMemo(() => new Set(selectedSessionIds), [selectedSessionIds])
   const representedSelection = (id: string): boolean => {
-    if (selectedSessionIds.includes(id)) return true
+    if (selectedSessionSet.has(id)) return true
     // A folded nest lights its parent for a selected tab inside it; an open
     // one shows that tab's own row selected, and the parent only for itself.
     if (
       !(expandedNests[id] && nestedRowsOf(id)) &&
-      subagents.descendants.get(id)?.some((s) => selectedSessionIds.includes(s.id))
+      subagents.descendants.get(id)?.some((s) => selectedSessionSet.has(s.id))
     )
       return true
     const entry = work.entryByAnchor.get(id)
     return (
       !!entry &&
-      (entry.members.some((m) => selectedSessionIds.includes(m)) ||
-        entry.agents.some((a) => selectedSessionIds.includes(a.id)))
+      (entry.members.some((m) => selectedSessionSet.has(m)) ||
+        entry.agents.some((a) => selectedSessionSet.has(a.id)))
     )
   }
 
@@ -1238,6 +1242,10 @@ export function Sidebar(): React.JSX.Element {
             setTimeout(() => {
               window.electronAPI.sshShellWrite(shellId, 'codex\r')
             }, 500)
+          } else if (session.vibeMode) {
+            setTimeout(() => {
+              window.electronAPI.sshShellWrite(shellId, 'vibe\r')
+            }, 500)
           } else if (session.claudeMode) {
             setTimeout(() => {
               window.electronAPI.sshShellWrite(shellId, 'claude\r')
@@ -1255,6 +1263,7 @@ export function Sidebar(): React.JSX.Element {
             claudeMode: session.claudeMode,
             antigravityMode: session.antigravityMode,
             codexMode: session.codexMode,
+            vibeMode: session.vibeMode,
             dangerousMode: false,
             claudeSessionId: null,
             locationId: session.locationId,
@@ -1267,38 +1276,26 @@ export function Sidebar(): React.JSX.Element {
       } else {
         // Local session
         try {
-          const dupOtherProvider =
-            session.antigravityMode ||
-            session.codexMode ||
-            session.piMode ||
-            session.opencodeMode ||
-            session.claudeAgentsMode
           // A Claude account belongs to a Claude session of either kind:
           // `claude agents` takes the token like `claude` does (round 2 of
           // verification found the clone of an agents tab on the machine login).
-          const dupClaudeKind = !(
-            session.antigravityMode ||
-            session.codexMode ||
-            session.piMode ||
-            session.opencodeMode
-          )
+          const dupClaudeKind = !runsNonClaudeHarness(session)
           // Re-prime the clone with the same one-shot prompt (agent modes only;
           // `claude agents` rejects a positional prompt). Undefined for a normal
           // (un-primed) session → same as today.
           const initialPrompt = session.claudeAgentsMode
             ? undefined
             : session.initialPrompt || undefined
+          // The copy's harness and its approval mode: a Vibe tab's is its
+          // source's, read off the source's record (`duplicate-mode.ts`).
+          const launch = await duplicateLaunch(session, (ids) =>
+            window.electronAPI.listSessionRecords({ ids })
+          )
           const sessionInfo = await window.electronAPI.fleetStart(
             ownerOf(session.id),
             session.cwd,
             {
-              claudeMode: dupOtherProvider ? false : session.claudeMode,
-              antigravityMode: session.antigravityMode,
-              codexMode: session.codexMode,
-              piMode: session.piMode,
-              opencodeMode: session.opencodeMode,
-              claudeAgentsMode: session.claudeAgentsMode,
-              dangerousMode: session.dangerousMode,
+              ...launch,
               model: session.model,
               ...antigravitySettingField(session.antigravityMode),
               launchProfileId: session.launchProfileId,
@@ -1324,13 +1321,14 @@ export function Sidebar(): React.JSX.Element {
             alive: sessionInfo.alive,
             activityStatus: 'idle',
             promptWaiting: null,
-            claudeMode: dupOtherProvider ? false : session.claudeMode,
-            antigravityMode: session.antigravityMode,
-            codexMode: session.codexMode,
-            piMode: session.piMode,
-            opencodeMode: session.opencodeMode,
-            claudeAgentsMode: session.claudeAgentsMode,
-            dangerousMode: session.dangerousMode,
+            claudeMode: launch.claudeMode,
+            antigravityMode: launch.antigravityMode,
+            codexMode: launch.codexMode,
+            piMode: launch.piMode,
+            opencodeMode: launch.opencodeMode,
+            vibeMode: launch.vibeMode,
+            claudeAgentsMode: launch.claudeAgentsMode,
+            dangerousMode: launch.dangerousMode,
             model: sessionInfo.model,
             workspaceId: session.workspaceId,
             claudeSessionId: sessionInfo.claudeSessionId,
@@ -2334,15 +2332,15 @@ export function Sidebar(): React.JSX.Element {
                         isDragging && shouldShowGapBefore(dropIndicator, itemId, prevItemId)
 
                       if (item.type === 'fileTab') {
-                        const fileTab = fileTabs.find((f) => f.id === item.fileTabId)
+                        const fileTab = findById(fileTabs, item.fileTabId)
                         if (!fileTab) return null
                         return (
                           <div key={fileTab.id}>
                             <DropGap active={gapBefore} />
                             <FileTabItem
                               fileTab={fileTab}
-                              isSelected={selectedSessionIds.includes(fileTab.id)}
-                              dimmed={hasSelection && !selectedSessionIds.includes(fileTab.id)}
+                              isSelected={selectedSessionSet.has(fileTab.id)}
+                              dimmed={hasSelection && !selectedSessionSet.has(fileTab.id)}
                               onClick={(modifiers) => handleSessionClick(fileTab.id, modifiers)}
                               onContextMenu={(e) => handleFileTabContextMenu(e, fileTab.id)}
                               forceEditing={renamingId === fileTab.id}
@@ -2363,7 +2361,7 @@ export function Sidebar(): React.JSX.Element {
                           </div>
                         )
                       } else if (item.type === 'session') {
-                        const session = sessions.find((s) => s.id === item.sessionId)
+                        const session = sessionsById.get(item.sessionId)
                         if (!session) return null
                         const entry = work.entryByAnchor.get(session.id)
                         return (
@@ -2398,11 +2396,11 @@ export function Sidebar(): React.JSX.Element {
                           </div>
                         )
                       } else {
-                        const group = groups.find((g) => g.id === item.groupId)
+                        const group = findById(groups, item.groupId)
                         if (!group) return null
                         const allGroupSelected =
                           group.sessionIds.length > 0 &&
-                          group.sessionIds.every((id) => selectedSessionIds.includes(id))
+                          group.sessionIds.every((id) => selectedSessionSet.has(id))
                         const groupColorHex = resolveColorHex(group.color)
                         const rowIds = group.sessionIds.filter(
                           (id) =>

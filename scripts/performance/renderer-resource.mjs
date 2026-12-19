@@ -204,7 +204,7 @@ export function validateOwnershipRunner(realUid, effectiveUid, fixtureBound) {
 // Exact reviewed fixture/spawn sources: these paths must enter the NEW freeze.
 // Source inheritance is conditional on this fixed echo fixture, never child EUID proof.
 export const OWNERSHIP_FIXTURE_SOURCES = Object.freeze({
-  'tests/e2e/harness.mjs': '612b9dfa840bacaa1e45b492a2cc234f9a0472940175cfe78acc83d4e8d9d1cc',
+  'tests/e2e/harness.mjs': '155486b7828480e578d40c5d62c0e9d230afa767332fc393f2a9c0c7c10c45ce',
   'tests/e2e/renderer-resource-workload.mjs':
     '7375b8e899c59e91a4f183b4ceac35d2560f2a190fd76e68555c0ef8ff62504f',
   'tests/e2e/renderer-resource-fixture.mjs':
@@ -212,9 +212,9 @@ export const OWNERSHIP_FIXTURE_SOURCES = Object.freeze({
   'src/main/sessions/adapters/echo-adapter.ts':
     '5761c7077f7667ba7efa45675ec173af416e8502c576d45c3316f893fa97cb8b',
   'src/main/sessions/session-manager.ts':
-    'f8aef0f5f714569ae330280c716df7d7dda1396054fa2592983e576ae2b5a7fc',
+    'f89f7dc296a7aa4060f6cb0cbfbc7d110aa05df72f68c407707fecc7ba68359d',
   'src/main/server-child.ts': 'a52bcbe2fbac42a3a145b6eb7481eade568346dd71b8bbf3f4628f7de1f5a246',
-  'src/main/server-entry.ts': '387926207510e220c4a1f8cf3c301f81277dd5dba7dd52303dd18a695048bd87',
+  'src/main/server-entry.ts': 'e66f069a07af490c817d815775387e2a4d71ed3cd9af3f6896f6e480218e399d',
   'src/main/terminal-process/supervisor.ts':
     '91638099f61e11cee25ffcc4da233574cb96f4af85b3ce1d21b30fe7c0880ed7',
   'src/main/terminal-process/announcing.ts':

@@ -82,7 +82,7 @@ describe('harness detection on a Clave server', () => {
     expect(codex.installed).toBe(false)
     expect(codex.currentVersion).toBeNull()
     expect(agents.map((a) => a.id).sort()).toEqual(
-      ['antigravity', 'claude', 'codex', 'opencode', 'pi'].sort()
+      ['antigravity', 'claude', 'codex', 'opencode', 'pi', 'vibe'].sort()
     )
   })
 

@@ -10,6 +10,7 @@ import {
   groupKind,
   sectionLanguage,
   toolHint,
+  toolImages,
   toolVerb,
   groupStatus,
   PREVIEW_CHARS,
@@ -582,5 +583,36 @@ describe('runTitle', () => {
         tool({ id: 'b', name: 'TodoWrite', input: {} })
       ])
     ).toBe('Used 2 tools')
+  })
+})
+
+describe('toolImages and image-aware content extraction', () => {
+  it('extracts ACP/MCP image blocks, Claude base64 image blocks, and URI images', () => {
+    const output = [
+      { type: 'text', text: 'Screenshot taken' },
+      { type: 'image', mimeType: 'image/png', data: 'AQID', alt: 'ACP shot' },
+      { type: 'image', mimeType: 'image/webp', uri: 'file:///tmp/shot.webp', alt: 'URI shot' },
+      {
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/jpeg', data: 'BAUG' },
+        alt: 'Claude shot'
+      },
+      { type: 'content', content: { type: 'image', mimeType: 'image/gif', data: 'Bwg=' } }
+    ]
+    expect(toolImages(output)).toEqual([
+      { src: 'data:image/png;base64,AQID', alt: 'ACP shot', mimeType: 'image/png' },
+      { src: 'file:///tmp/shot.webp', alt: 'URI shot', mimeType: 'image/webp' },
+      { src: 'data:image/jpeg;base64,BAUG', alt: 'Claude shot', mimeType: 'image/jpeg' },
+      { src: 'data:image/gif;base64,Bwg=', alt: undefined, mimeType: 'image/gif' }
+    ])
+    // content() strips image payloads and keeps only the sibling text.
+    expect(content(output)).toBe('Screenshot taken')
+  })
+
+  it('ignores unsupported mime types and handles cyclic payloads without throwing', () => {
+    expect(toolImages([{ type: 'image', mimeType: 'text/html', data: 'PHNjcmlwdD4=' }])).toEqual([])
+    const cyclic: Record<string, unknown> = { type: 'wrapper' }
+    cyclic.content = cyclic
+    expect(toolImages(cyclic)).toEqual([])
   })
 })

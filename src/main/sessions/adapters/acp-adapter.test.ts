@@ -1,11 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AcpAdapter,
   acpModelOptions,
+  blockToMarkdown,
   retryNotice,
+  toolOutput,
   type AcpAgentSpec,
   type AcpSpawnOptions
 } from './acp-adapter'
@@ -13,6 +15,7 @@ import type { SessionAdapter, SessionHandle } from '../adapter'
 import { SessionManager } from '../session-manager'
 import type { SessionEvent } from '../../../shared/session-model'
 import { styleAsFirstMessage } from '../../../shared/writing-styles'
+import { installTerminalPorts, resetTerminalPorts } from '../../ports/terminals'
 
 const STAND_IN = resolve(__dirname, '../../../../tests/e2e/fixtures/acp-agent.mjs')
 
@@ -1513,5 +1516,448 @@ describe('a writing style on the first message (PRDCT-5166)', () => {
     const s = await open({}, { styleText: STYLE })
     await turn(s, 'hello')
     expect(sent(s.state)).toEqual(['hello'])
+  })
+})
+
+describe('ACP elicitation (ask_question & form confirmations)', () => {
+  const agyAgent: AcpAgentSpec = {
+    id: 'antigravity-chat',
+    provider: 'antigravity',
+    label: 'Antigravity',
+    sessionOptions: true
+  }
+
+  it('advertises clientCapabilities.elicitation.form in initialize', async () => {
+    const s = await open({}, { agent: agyAgent, env: { ACP_STAND_IN_AGY: '1' } })
+    const init = frames(s.state).find((f) => f.method === 'initialize')
+    expect(init?.params).toMatchObject({
+      clientCapabilities: { elicitation: { form: {} } }
+    })
+  })
+
+  it('emits a question card for single-select elicitation/create and responds with option.const', async () => {
+    const s = await open({}, { agent: agyAgent, env: { ACP_STAND_IN_AGY: '1' } })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'ask question' })
+    await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+    const req = s.events.find((e) => e.type === 'permission_request')!
+    expect(req).toMatchObject({
+      type: 'permission_request',
+      description: 'Which language?',
+      toolName: 'elicitation/create',
+      questions: [
+        {
+          id: 'q1',
+          question: 'Which language?',
+          options: [{ label: 'TypeScript' }, { label: 'Rust' }]
+        }
+      ],
+      options: [
+        { id: 'answer', label: 'Submit' },
+        { id: 'deny', label: 'Skip' }
+      ]
+    })
+    expect(states(s.events)).toEqual(['working', 'blocked'])
+
+    s.adapter.write(s.handle, {
+      type: 'permission_response',
+      id: (req as { id: string }).id,
+      optionId: 'answer',
+      answers: { q1: 'Rust' }
+    })
+    await expect.poll(() => done(s.events)).toBe(true)
+    expect(
+      s.events.some(
+        (e) =>
+          e.type === 'assistant_text' &&
+          e.delta.includes('question: {"action":"accept","content":{"q1":"opt_rs"}}')
+      )
+    ).toBe(true)
+    expect(states(s.events)).toEqual(['working', 'blocked', 'working', 'done'])
+  })
+
+  it('sends write-in text in q1_other when the answer is not one of the options', async () => {
+    const s = await open({}, { agent: agyAgent, env: { ACP_STAND_IN_AGY: '1' } })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'ask question' })
+    await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+    const req = s.events.find((e) => e.type === 'permission_request') as { id: string }
+
+    s.adapter.write(s.handle, {
+      type: 'permission_response',
+      id: req.id,
+      optionId: 'answer',
+      answers: { q1: 'Zig please' }
+    })
+    await expect.poll(() => done(s.events)).toBe(true)
+    expect(
+      s.events.some(
+        (e) =>
+          e.type === 'assistant_text' &&
+          e.delta.includes('question: {"action":"accept","content":{"q1_other":"Zig please"}}')
+      )
+    ).toBe(true)
+  })
+
+  it('handles multi-question elicitations with multi-select commas, write-in, and free-form questions', async () => {
+    const s = await open({}, { agent: agyAgent, env: { ACP_STAND_IN_AGY: '1' } })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'ask multi question' })
+    await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+    const req = s.events.find((e) => e.type === 'permission_request')!
+    expect(req).toMatchObject({
+      description: 'Antigravity asks 3 questions',
+      toolName: 'elicitation/create',
+      questions: [
+        {
+          id: 'q1',
+          question: 'Which language?',
+          options: [{ label: 'TypeScript' }, { label: 'Rust' }]
+        },
+        {
+          id: 'q2',
+          question: 'Which checks to run?',
+          options: [{ label: 'Lint, format' }, { label: 'Unit tests' }, { label: 'E2E' }],
+          multiSelect: true
+        },
+        { id: 'q3_other', question: 'Release notes?', options: [] }
+      ]
+    })
+
+    s.adapter.write(s.handle, {
+      type: 'permission_response',
+      id: (req as { id: string }).id,
+      optionId: 'answer',
+      answers: {
+        q1: 'TypeScript',
+        q2: 'Lint, format, E2E, also smoke test',
+        q3_other: 'Ready to ship'
+      }
+    })
+    await expect.poll(() => done(s.events)).toBe(true)
+    expect(
+      s.events.some(
+        (e) =>
+          e.type === 'assistant_text' &&
+          e.delta.includes(
+            'questions: {"action":"accept","content":{"q1":"opt_ts","q2":["chk_lint","chk_e2e"],"q2_other":"also smoke test","q3_other":"Ready to ship"}}'
+          )
+      )
+    ).toBe(true)
+  })
+
+  it('responds decline on Skip (deny) and cancel + permission_withdrawn on interrupt', async () => {
+    const s = await open({}, { agent: agyAgent, env: { ACP_STAND_IN_AGY: '1' } })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'ask question' })
+    await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+    const req1 = s.events.find((e) => e.type === 'permission_request') as { id: string }
+
+    s.adapter.write(s.handle, { type: 'permission_response', id: req1.id, optionId: 'deny' })
+    await expect.poll(() => done(s.events)).toBe(true)
+    expect(
+      s.events.some(
+        (e) => e.type === 'assistant_text' && e.delta.includes('question: {"action":"decline"}')
+      )
+    ).toBe(true)
+
+    s.events.length = 0
+    s.adapter.write(s.handle, { type: 'user_message', text: 'ask question' })
+    await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+    const req2 = s.events.find((e) => e.type === 'permission_request') as { id: string }
+
+    s.adapter.write(s.handle, { type: 'interrupt' })
+    await expect
+      .poll(() =>
+        frames(s.state).find((f) => (f as { id?: unknown }).id === JSON.parse(req2.id) && !f.method)
+      )
+      .toMatchObject({ result: { action: 'cancel' } })
+    expect(s.events).toContainEqual({ type: 'permission_withdrawn', id: req2.id })
+    await expect.poll(() => done(s.events)).toBe(true)
+  })
+
+  it('never auto-approves elicitation/create even when autoApprove is true, and handles confirm elicitations', async () => {
+    const s = await open({ autoApprove: true }, { agent: agyAgent, env: { ACP_STAND_IN_AGY: '1' } })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'ask confirm' })
+    await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+    const req = s.events.find((e) => e.type === 'permission_request')!
+    expect(req).toMatchObject({
+      description: 'Proceed with deploy?',
+      toolName: 'elicitation/create',
+      options: [
+        { id: 'accept', label: 'Accept' },
+        { id: 'decline', label: 'Decline' }
+      ]
+    })
+    s.adapter.write(s.handle, {
+      type: 'permission_response',
+      id: (req as { id: string }).id,
+      optionId: 'accept'
+    })
+    await expect.poll(() => done(s.events)).toBe(true)
+    expect(
+      s.events.some(
+        (e) => e.type === 'assistant_text' && e.delta.includes('confirm: {"action":"accept"}')
+      )
+    ).toBe(true)
+  })
+
+  it('rejects blank/whitespace answers, unknown keys, and missing required fields without dropping the pending elicitation', async () => {
+    const s = await open({}, { agent: agyAgent, env: { ACP_STAND_IN_AGY: '1' } })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'ask required' })
+    await expect.poll(() => s.events.some((e) => e.type === 'permission_request')).toBe(true)
+    const req = s.events.find((e) => e.type === 'permission_request') as { id: string }
+
+    // Blank/whitespace answer throws and leaves the elicitation open.
+    expect(() =>
+      s.adapter.write(s.handle, {
+        type: 'permission_response',
+        id: req.id,
+        optionId: 'answer',
+        answers: { env: '   ' }
+      })
+    ).toThrow(/answer is required/i)
+
+    // Unknown key throws and leaves the elicitation open.
+    expect(() =>
+      s.adapter.write(s.handle, {
+        type: 'permission_response',
+        id: req.id,
+        optionId: 'answer',
+        answers: { bogus: 'value' }
+      })
+    ).toThrow(/answer is required/i)
+
+    // Missing required field (`note`) throws and leaves the elicitation open.
+    expect(() =>
+      s.adapter.write(s.handle, {
+        type: 'permission_response',
+        id: req.id,
+        optionId: 'answer',
+        answers: { env: 'prod' }
+      })
+    ).toThrow(/required/i)
+
+    // A valid retry still succeeds because the pending request was not dropped.
+    s.adapter.write(s.handle, {
+      type: 'permission_response',
+      id: req.id,
+      optionId: 'answer',
+      answers: { env: 'prod', note: 'v1.0' }
+    })
+    await expect.poll(() => done(s.events)).toBe(true)
+    expect(
+      s.events.some(
+        (e) =>
+          e.type === 'assistant_text' &&
+          e.delta.includes('required: {"action":"accept","content":{"env":"prod","note":"v1.0"}}')
+      )
+    ).toBe(true)
+  })
+})
+
+describe('ACP images, media blocks, tool output, and HTTP MCP tools', () => {
+  const TINY_PNG =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+  it('reflects promptCapabilities.image in capabilities()', async () => {
+    const noImg = await open()
+    expect(noImg.adapter.capabilities(noImg.handle)).toEqual({ images: false })
+    const withImg = await open({}, { env: { ACP_STAND_IN_AGY: '1' } })
+    expect(withImg.adapter.capabilities(withImg.handle)).toEqual({ images: true })
+  })
+
+  it('sends prepared.images as ACP image blocks, uses prepared.text, and encodes resource_link paths without duplicating images', async () => {
+    const s = await open({}, { env: { ACP_STAND_IN_AGY: '1' } })
+    s.adapter.write(s.handle, {
+      type: 'user_message',
+      text: 'check [Image #1] and [File #1]',
+      attachments: [
+        {
+          id: 'img1',
+          label: 'Image #1',
+          path: '/tmp/my shot.png',
+          name: 'my shot.png',
+          mimeType: 'image/png',
+          size: 68,
+          delivery: 'image'
+        },
+        {
+          id: 'f1',
+          label: 'File #1',
+          path: '/tmp/a b#1.md',
+          name: 'a b#1.md',
+          mimeType: 'text/markdown',
+          size: 12,
+          delivery: 'reference'
+        }
+      ],
+      prepared: {
+        text: 'check [Image #1] and [File #1]\n\nAttachments:\n- [File #1] /tmp/a b#1.md',
+        images: [{ name: 'my shot.png', mimeType: 'image/png', data: TINY_PNG }]
+      }
+    })
+    await expect.poll(() => done(s.events)).toBe(true)
+    const prompt = frames(s.state).find((f) => f.method === 'session/prompt')
+    expect(prompt?.params?.prompt).toEqual([
+      {
+        type: 'text',
+        text: 'check [Image #1] and [File #1]\n\nAttachments:\n- [File #1] /tmp/a b#1.md'
+      },
+      { type: 'image', data: TINY_PNG, mimeType: 'image/png' },
+      { type: 'resource_link', uri: 'file:///tmp/a%20b%231.md', name: 'a b#1.md' }
+    ])
+  })
+
+  it('converts inbound ACP image, resource_link, and HTML resource blocks in live stream and replay', async () => {
+    const state = tmp()
+    const s = await open({}, { state, env: { ACP_STAND_IN_AGY: '1' } })
+    s.adapter.write(s.handle, { type: 'user_message', text: 'send media' })
+    await expect.poll(() => done(s.events)).toBe(true)
+
+    const assistant = s.events
+      .filter(
+        (e): e is Extract<SessionEvent, { type: 'assistant_text' }> => e.type === 'assistant_text'
+      )
+      .map((e) => e.delta)
+      .join('')
+    expect(assistant).toContain(`![image](data:image/png;base64,${TINY_PNG})`)
+    expect(assistant).toContain('![shot.png](file:///tmp/stand-in-shot.png)')
+    expect(assistant).toContain('```html\n<p>Embedded HTML</p>\n```')
+
+    const toolRes = s.events.find((e) => e.type === 'tool_result')
+    expect(toolRes).toMatchObject({
+      type: 'tool_result',
+      output: [
+        { type: 'text', text: 'Captured 1x1 preview' },
+        { type: 'image', mimeType: 'image/png', data: TINY_PNG }
+      ]
+    })
+
+    const sid = (s.events.find((e) => e.type === 'session_meta') as { providerSessionId: string })
+      .providerSessionId
+    await s.adapter.kill(s.handle)
+
+    const resumed = await open({ resume: sid }, { state, env: { ACP_STAND_IN_AGY: '1' } })
+    const replayedAssistant = resumed.adapter
+      .history(resumed.handle)
+      .filter((item) => item.event.type === 'assistant_text')
+      .map((item) => (item.event.type === 'assistant_text' ? item.event.delta : ''))
+      .join('')
+    expect(replayedAssistant).toContain(`![image](data:image/png;base64,${TINY_PNG})`)
+    const replayedTool = resumed.adapter
+      .history(resumed.handle)
+      .find((item) => item.event.type === 'tool_result')
+    expect(replayedTool?.event).toMatchObject({
+      type: 'tool_result',
+      output: [
+        { type: 'text', text: 'Captured 1x1 preview' },
+        { type: 'image', mimeType: 'image/png', data: TINY_PNG }
+      ]
+    })
+  })
+
+  it('preserves image-only user messages as [Image] on session/load replay', async () => {
+    const state = tmp()
+    const first = await open({}, { state, env: { ACP_STAND_IN_AGY: '1' } })
+    first.adapter.write(first.handle, {
+      type: 'user_message',
+      text: '',
+      prepared: { text: '', images: [{ name: 'shot.png', mimeType: 'image/png', data: TINY_PNG }] }
+    })
+    await expect.poll(() => done(first.events)).toBe(true)
+    const sid = (
+      first.events.find((e) => e.type === 'session_meta') as { providerSessionId: string }
+    ).providerSessionId
+    await first.adapter.kill(first.handle)
+
+    const resumed = await open({ resume: sid }, { state, env: { ACP_STAND_IN_AGY: '1' } })
+    const userItems = resumed.adapter
+      .history(resumed.handle)
+      .filter((item) => item.event.type === 'user_message')
+    expect(userItems).toEqual([{ event: { type: 'user_message', text: '[Image]' } }])
+  })
+
+  it('blockToMarkdown and toolOutput handle image, HTML, non-image links, and rawOutput fallback', () => {
+    expect(blockToMarkdown({ type: 'image', uri: 'file:///tmp/a b.png', alt: 'chart [1]' })).toBe(
+      '![chart \\[1\\]](<file:///tmp/a b.png>)'
+    )
+    expect(blockToMarkdown({ type: 'image', data: 'abc', mimeType: 'text/html' })).toBe('')
+    expect(
+      blockToMarkdown({ type: 'resource_link', uri: 'file:///tmp/doc.md', name: 'doc.md' })
+    ).toBe('[doc.md](file:///tmp/doc.md)')
+    expect(
+      blockToMarkdown({
+        type: 'resource',
+        resource: { mimeType: 'image/webp', blob: 'AQID', name: 'pic' }
+      })
+    ).toBe('![pic](data:image/webp;base64,AQID)')
+    expect(toolOutput([], { status: 'ok' })).toEqual({ status: 'ok' })
+    expect(toolOutput([], 'plain raw')).toBe('plain raw')
+    expect(toolOutput([], {})).toBe('')
+    expect(
+      toolOutput([{ type: 'content', content: { type: 'text', text: 'just text' } }], {
+        ignored: true
+      })
+    ).toBe('just text')
+  })
+
+  it('passes Clave HTTP mcpServers in session/new and session/load for claveTools: acp-http and cleans up on exit', async () => {
+    const mcpDir = tmp()
+    const remove = vi.fn()
+    const write = vi.fn((id: string) => {
+      const file = join(mcpDir, `${id}.json`)
+      writeFileSync(
+        file,
+        JSON.stringify({
+          mcpServers: {
+            clave: {
+              type: 'http',
+              url: 'http://127.0.0.1:41999/mcp',
+              headers: { Authorization: 'Bearer secret-tab-token' }
+            }
+          }
+        }),
+        { mode: 0o600 }
+      )
+      return file
+    })
+    installTerminalPorts({ mcpConfig: { write, remove }, resourcesDir: mcpDir })
+    try {
+      const state = tmp()
+      const agent: AcpAgentSpec = {
+        id: 'antigravity-chat',
+        provider: 'antigravity',
+        label: 'Antigravity',
+        claveTools: 'acp-http',
+        sessionOptions: true
+      }
+      const first = await open({}, { state, agent, env: { ACP_STAND_IN_AGY: '1' } })
+      const sessionNew = frames(state).find((f) => f.method === 'session/new')
+      expect(sessionNew?.params?.mcpServers).toEqual([
+        {
+          type: 'http',
+          name: 'clave',
+          url: 'http://127.0.0.1:41999/mcp',
+          headers: [{ name: 'Authorization', value: 'Bearer secret-tab-token' }]
+        }
+      ])
+      const sid = (
+        first.events.find((e) => e.type === 'session_meta') as { providerSessionId: string }
+      ).providerSessionId
+      await first.adapter.kill(first.handle)
+      expect(remove).toHaveBeenCalledWith(first.handle.id)
+
+      const second = await open({ resume: sid }, { state, agent, env: { ACP_STAND_IN_AGY: '1' } })
+      const sessionLoad = frames(state).find((f) => f.method === 'session/load')
+      expect(sessionLoad?.params?.mcpServers).toEqual([
+        {
+          type: 'http',
+          name: 'clave',
+          url: 'http://127.0.0.1:41999/mcp',
+          headers: [{ name: 'Authorization', value: 'Bearer secret-tab-token' }]
+        }
+      ])
+      await second.adapter.kill(second.handle)
+      expect(remove).toHaveBeenCalledWith(second.handle.id)
+    } finally {
+      resetTerminalPorts()
+    }
   })
 })

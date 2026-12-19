@@ -173,7 +173,15 @@ export interface HistoryLedgerRow {
   claudeSessionId: string | null
   name: string
   cwd: string
-  mode: 'claude' | 'antigravity' | 'codex' | 'pi' | 'opencode' | 'claude-agents' | 'terminal'
+  mode:
+    | 'claude'
+    | 'antigravity'
+    | 'codex'
+    | 'pi'
+    | 'opencode'
+    | 'vibe'
+    | 'claude-agents'
+    | 'terminal'
   model: string | null
   workspaceId: string | null
   groupId: string | null
@@ -263,7 +271,7 @@ export interface HistoryListEntry {
   /** The launch profile a server's conversation ran on (PRDCT-4321). */
   launchProfileId?: string
   /** Which CLI's conversation this is; resume exists for claude only. */
-  provider: 'claude' | 'codex' | 'pi' | 'antigravity'
+  provider: 'claude' | 'codex' | 'pi' | 'antigravity' | 'vibe'
   agentProvider?: string | null
   thinking?: PiThinkingLevel | null
   projectDir?: string
@@ -344,7 +352,7 @@ export interface MoveResult {
 export interface ExchangeEndpoint {
   sessionId: string
   name: string
-  mode: 'claude' | 'antigravity' | 'codex' | 'claude-agents' | 'terminal'
+  mode: 'claude' | 'antigravity' | 'codex' | 'vibe' | 'claude-agents' | 'terminal'
   cwd: string
   claudeSessionId: string | null
   groupId: string | null
@@ -405,6 +413,7 @@ export interface ClaveFileGroupData {
     codexMode: boolean
     piMode?: boolean
     opencodeMode?: boolean
+    vibeMode?: boolean
     claudeAgentsMode?: boolean
     dangerousMode: boolean
     prompt?: string
@@ -500,6 +509,7 @@ export interface ClaveFileWriteData {
     codexMode: boolean
     piMode?: boolean
     opencodeMode?: boolean
+    vibeMode?: boolean
     claudeAgentsMode?: boolean
     dangerousMode: boolean
     prompt?: string
@@ -536,6 +546,7 @@ export interface ClaveFileWriteData {
       codexMode: boolean
       piMode?: boolean
       opencodeMode?: boolean
+      vibeMode?: boolean
       claudeAgentsMode?: boolean
       dangerousMode: boolean
       prompt?: string
@@ -607,6 +618,8 @@ export interface SessionRecord {
   codexMode: boolean
   piMode: boolean
   opencodeMode: boolean
+  /** Optional: a record from a host that predates Vibe has none. */
+  vibeMode?: boolean
   claudeAgentsMode: boolean
   dangerousMode: boolean
   /** Model the session was launched on (claude/codex); re-applied on re-spawn. */
@@ -639,6 +652,8 @@ export interface SessionRecord {
   opencodeSessionId?: string
   /** The Antigravity conversation a chat tab resumes on relaunch. */
   antigravitySessionId?: string
+  /** The Mistral Vibe session a tab resumes on relaunch. */
+  vibeSessionId?: string
   /** Workspace this session belongs to (stamped at spawn, inferred from cwd
    *  for legacy records). Absent → unstamped; the renderer assigns active. */
   workspaceId?: string
@@ -1245,6 +1260,7 @@ export interface ElectronAPI extends FleetDesktopAPI {
       codexMode?: boolean
       piMode?: boolean
       opencodeMode?: boolean
+      vibeMode?: boolean
       claudeAgentsMode?: boolean
       resumeSessionId?: string
       claudeSessionId?: string

@@ -3,14 +3,14 @@ import { FleetResume } from '../components/fleet/FleetControls'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useRegistry } from './store'
 import { implemented, nativeViews } from './native-views'
-import { paneIsTerminal } from './pane-kind'
 import { CommandLineIcon, MagnifyingGlassIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import type { AgentState } from '../../../shared/session-model'
 import { claudeModelName } from '../../../shared/claude-models'
 import { TerminalPanel } from '../components/terminal/TerminalPanel'
 import { useViewSessionStore } from './session-store'
 import { bindKernelState } from './kernel-state'
-import { useSessionLog } from './conversation-store'
+import { useAttachSessionLog } from './conversation-store'
+import { findById } from '../lib/by-id'
 import { PluginViewSurface } from './PluginViewSurface'
 import { availableViews, resolveView } from './resolution'
 import { SessionMenu } from './SessionMenu'
@@ -25,6 +25,11 @@ import { usePaneSearchStore } from './pane-search'
 import { useBackgroundTasks } from './background-tasks'
 import { settleOnReveal } from '../lib/settle-on-reveal'
 
+/** Native views mounted eagerly beside each other for instant switch and
+ *  the responsiveness render-probe contract; other bundled native views
+ *  (e.g. Folio, routine report) mount on first selection and stay mounted. */
+const EAGER_NATIVE_VIEWS = new Set(['clave.chat-view/chat', 'clave.chat-view/terminal'])
+
 function RegisteredSessionView({
   sessionId,
   terminalSessionId,
@@ -34,16 +39,25 @@ function RegisteredSessionView({
   terminalSessionId?: string
   visible?: boolean
 }): React.JSX.Element {
-  const registry = useRegistry()
-  const session = registry.sessions.find((s) => s.id === sessionId)
-  const views = availableViews(session, registry.plugins, implemented)
-  const viewId = resolveView(session, registry.plugins, implemented)
+  const session = useRegistry((r) => findById(r.sessions, sessionId))
+  const plugins = useRegistry((r) => r.plugins)
+  const terminal = useRegistry((r) => r.terminal.has(sessionId))
+  const views = useMemo(() => availableViews(session, plugins, implemented), [session, plugins])
+  const viewId = useMemo(() => resolveView(session, plugins, implemented), [session, plugins])
+  const [everSelectedViews, setEverSelectedViews] = useState<string[]>(() =>
+    viewId ? [viewId] : []
+  )
+  const nextEverSelected =
+    viewId && !everSelectedViews.includes(viewId)
+      ? [...everSelectedViews, viewId]
+      : everSelectedViews
+  if (nextEverSelected !== everSelectedViews) setEverSelectedViews(nextEverSelected)
   // The host keeps the session's event log while a view is mounted on it, so a
   // view that reads the log renders the whole conversation however late it is
   // opened. It is held on `viewId`, not on the transport: with no view resolved
   // the pane falls back to the terminal, and a claim kept there would never
   // reach zero — main would go on streaming into a log nobody reads.
-  useSessionLog(session?.transport === 'events' && viewId ? sessionId : '')
+  useAttachSessionLog(session?.transport === 'events' && viewId ? sessionId : '')
   const backgroundTasks = useBackgroundTasks(sessionId)
   // Background shells and subagents outlive the turn that started them; the
   // header and the sidebar say so, or a finished-looking chat hides live work.
@@ -128,8 +142,7 @@ function RegisteredSessionView({
   }
   // v1 describes exactly one transport. A future dual-transport record can pass
   // its PTY session id here without changing the view plugin's bridge.
-  const terminal = registry.terminal.has(sessionId)
-  const record = useViewSessionStore((s) => s.sessions.find((r) => r.id === sessionId))
+  const record = useViewSessionStore((s) => findById(s.sessions, sessionId))
   const name = record?.name
   // Find in this session: opened by Cmd+F while this pane is focused (the
   // request comes through usePaneSearchStore) or by the header's magnifier.
@@ -162,7 +175,7 @@ function RegisteredSessionView({
   }
   // The terminal is the fallback when nothing resolves — not when the resolved
   // view happens to be a surface one, which has no entry in the native map.
-  if (paneIsTerminal(registry, sessionId) || !session || !viewId)
+  if (!session || session.transport === 'pty' || !viewId)
     return <TerminalPanel sessionId={sessionId} />
   return (
     <section
@@ -242,13 +255,13 @@ function RegisteredSessionView({
               disabled={!terminalSessionId}
               data-active={terminal}
               onClick={() =>
-                useRegistry.setState({
+                useRegistry.setState((current) => ({
                   terminal: new Set(
-                    terminal
-                      ? [...registry.terminal].filter((id) => id !== sessionId)
-                      : [...registry.terminal, sessionId]
+                    current.terminal.has(sessionId)
+                      ? [...current.terminal].filter((id) => id !== sessionId)
+                      : [...current.terminal, sessionId]
                   )
-                })
+                }))
               }
             >
               <CommandLineIcon className="w-4 h-4" />
@@ -269,9 +282,17 @@ function RegisteredSessionView({
         const Mounted = nativeViews[view.id]
         const hidden = view.id !== viewId || (terminal && !!terminalSessionId)
         // A surface view is the plugin's own page and costs a lease and a
-        // process, so it mounts only while it is the view on screen; a native
-        // view is cheap and stays mounted to keep what it holds privately.
+        // process, so it mounts only while it is the view on screen; primary
+        // native views stay mounted, and secondary native views mount on first
+        // selection and stay mounted thereafter.
         if (view.kind === 'surface' && hidden) return null
+        if (
+          view.kind !== 'surface' &&
+          hidden &&
+          !EAGER_NATIVE_VIEWS.has(view.id) &&
+          !nextEverSelected.includes(view.id)
+        )
+          return null
         return (
           // A view chosen again leaves `hidden`, as a tab does `display:
           // none`: what stood in it stands still (PRDCT-4419).

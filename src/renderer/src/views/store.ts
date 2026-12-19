@@ -3,6 +3,48 @@ import { create } from 'zustand'
 import type { Session } from '../../../shared/session-model'
 import type { PluginRecord } from '../../../main/plugins/plugin-store'
 import { useViewSessionStore } from './session-store'
+import { findById } from '../lib/by-id'
+
+function deepEqualValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqualValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  const objA = a as Record<string, unknown>
+  const objB = b as Record<string, unknown>
+  const keysA = Object.keys(objA)
+  if (keysA.length !== Object.keys(objB).length) return false
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i]
+    if (!Object.hasOwn(objB, k) || !deepEqualValue(objA[k], objB[k])) return false
+  }
+  return true
+}
+
+function samePlugins(a: PluginRecord[], b: PluginRecord[]): boolean {
+  return deepEqualValue(a, b)
+}
+
+function reuseUnchangedSessions(previous: Session[], next: Session[]): Session[] {
+  if (previous.length === 0) return next
+  let allSame = previous.length === next.length
+  const merged = next.map((item, i) => {
+    const existing = findById(previous, item.id)
+    if (existing && deepEqualValue(existing, item)) {
+      if (allSame && previous[i] !== existing) allSame = false
+      return existing
+    }
+    allSame = false
+    return item
+  })
+  return allSame ? previous : merged
+}
+
 interface Registry {
   sessions: Session[]
   plugins: PluginRecord[]
@@ -45,7 +87,15 @@ export function useViewRegistry(): void {
         .then(([records, plugins]) => {
           if (!active) return
           retryMs = 250
-          useRegistry.setState({ sessions: records, plugins })
+          useRegistry.setState((prev) => {
+            const nextSessions = reuseUnchangedSessions(prev.sessions, records)
+            const nextPlugins = samePlugins(prev.plugins, plugins) ? prev.plugins : plugins
+            if (nextSessions === prev.sessions && nextPlugins === prev.plugins) return prev
+            return {
+              sessions: nextSessions,
+              plugins: nextPlugins
+            }
+          })
         })
         .catch((error) => {
           if (!active) return

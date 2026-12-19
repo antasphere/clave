@@ -217,6 +217,7 @@ describe("a workspace's Claude account fills a spawn that picked none (PRDCT-618
       { piMode: true },
       { opencodeMode: true },
       { antigravityMode: true },
+      { vibeMode: true },
       { claudeMode: false }
     ] as PtySpawnOptions[])
       expect(withWorkspaceAccount(options, 'ws-1', facts('Build login'))).toBe(options)

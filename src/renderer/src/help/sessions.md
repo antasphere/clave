@@ -14,7 +14,7 @@ Sessions are the core of Clave. Each session is an independent terminal running 
 | Cmd+Y | Codex CLI (YOLO) | Codex session without sandbox or approval prompts |
 | Cmd+Shift+P | Pi | Pi coding-agent session |
 
-You can also create sessions from the **+** button in the sidebar.
+Mistral Vibe has no default shortcut: start it from the launcher, or bind one in Settings → Keymaps. You can also create sessions from the **+** button in the sidebar.
 
 ## Session Status
 

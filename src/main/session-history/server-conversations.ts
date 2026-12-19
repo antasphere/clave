@@ -101,6 +101,7 @@ function isClaudeConversation(record: SessionRecord): boolean {
     !record.piMode &&
     !record.opencodeMode &&
     !record.antigravityMode &&
+    !record.vibeMode &&
     typeof record.claudeSessionId === 'string' &&
     record.claudeSessionId.length > 0
   )

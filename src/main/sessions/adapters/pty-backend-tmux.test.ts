@@ -247,4 +247,51 @@ describe.skipIf(!isTmuxAvailable())('a tmux-backed terminal', () => {
     })
     expect(backend.getSessionRecord(first.id)?.opencodeSessionId).toBe('ses_0123456789abcdef')
   })
+
+  it("a Vibe terminal's tmux name is its own, never a plain shell's or a Claude tab's", () => {
+    installTerminalPorts({ mcpConfig: { write: () => null, remove: () => {} } })
+    const nameOf = (options: Parameters<PtyBackend['spawn']>[1]): string | undefined => {
+      const session = backend.spawn(cwd, { tmuxMode: true, ...options })
+      const name = session.tmuxName
+      backend.kill(session.id)
+      return name
+    }
+    const vibe = nameOf({ claudeMode: false, vibeMode: true })
+    expect(vibe).toMatch(/^clave-/)
+    expect(vibe).not.toBe(nameOf({ claudeMode: false }))
+    expect(vibe).not.toBe(nameOf({ claudeMode: true }))
+    expect(vibe).not.toBe(nameOf({ claudeMode: false, opencodeMode: true }))
+    // The name is a hash of the folder and the tag: the same tab names alike.
+    expect(nameOf({ claudeMode: false, vibeMode: true })).toBe(vibe)
+  })
+
+  it('a Vibe terminal keeps its session, its mode and its level across a live reattach', () => {
+    const first = backend.spawn(cwd, {
+      claudeMode: false,
+      vibeMode: true,
+      tmuxMode: true,
+      permissionMode: 'smart-approve' as never,
+      effort: 'high'
+    })
+    const id = backend.getSessionRecord(first.id)?.vibeSessionId
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    backend.start(first.id, 80, 24)
+    const command = processes[0].spec.args.join(' ')
+    expect(command).toContain(`'--approval-policy' 'smart-approve'`)
+    expect(command).toContain(`'--session-id' '${id}'`)
+    backend.kill(first.id, false)
+    backend.spawn(cwd, {
+      claudeMode: false,
+      vibeMode: true,
+      tmuxMode: true,
+      adoptTmuxName: first.tmuxName,
+      adoptSessionId: first.id
+    })
+    expect(backend.getSessionRecord(first.id)).toMatchObject({
+      vibeMode: true,
+      vibeSessionId: id,
+      permissionMode: 'smart-approve',
+      effort: 'high'
+    })
+  })
 })

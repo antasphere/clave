@@ -201,3 +201,91 @@ describe('conversationIdOf', () => {
     expect(conversationIdOf({ antigravitySessionId: null })).toBeUndefined()
   })
 })
+
+describe('Mistral Vibe: its policies through the record and an open', () => {
+  it('brings back ask and smart-approve as the mode, auto-approve as the dangerous flag', () => {
+    for (const mode of ['ask', 'smart-approve', 'accept-edits'])
+      expect(runtimeChoices({ permissionMode: mode })).toEqual({
+        dangerousMode: false,
+        permissionMode: mode
+      })
+    expect(runtimeChoices({ dangerousMode: false, permissionMode: 'auto-approve' })).toEqual({
+      dangerousMode: true
+    })
+  })
+
+  const vibe = { claudeMode: false, codexMode: false, vibeMode: true, allowDangerous: false }
+
+  it('maps a named policy, asks for a word it does not know, and keeps the effort', () => {
+    expect(
+      launchModeFields({
+        ...vibe,
+        dangerousMode: false,
+        permissionMode: 'smart-approve',
+        effort: 'high'
+      })
+    ).toEqual({ permissionMode: 'smart-approve', effort: 'high' })
+    expect(
+      launchModeFields({
+        ...vibe,
+        dangerousMode: false,
+        permissionMode: 'acceptEdits',
+        effort: undefined
+      })
+    ).toEqual({ permissionMode: 'accept-edits' })
+    expect(
+      launchModeFields({ ...vibe, dangerousMode: false, permissionMode: 'plan', effort: undefined })
+    ).toEqual({ permissionMode: 'ask' })
+    expect(
+      launchModeFields({ ...vibe, dangerousMode: false, permissionMode: undefined, effort: 'low' })
+    ).toEqual({ effort: 'low' })
+  })
+
+  it('names no mode with the dangerous flag, which is auto-approve already', () => {
+    expect(
+      launchModeFields({ ...vibe, dangerousMode: true, permissionMode: 'ask', effort: 'high' })
+    ).toEqual({ effort: 'high' })
+  })
+
+  it("conversationIdOf reads a Vibe tab's session", () => {
+    expect(conversationIdOf({ vibeSessionId: 'v1' })).toBe('v1')
+    expect(conversationIdOf({ vibeSessionId: null })).toBeUndefined()
+  })
+})
+
+describe('a Vibe record that names a mode this does not know', () => {
+  it('asks: nothing said would be the default of Vibe, which may be auto-approve', () => {
+    expect(runtimeChoices({ vibeMode: true, permissionMode: 'nonsense' })).toEqual({
+      dangerousMode: false,
+      permissionMode: 'ask'
+    })
+    // Bypass is not kept beside a mode nobody can read.
+    expect(
+      runtimeChoices({ vibeMode: true, dangerousMode: true, permissionMode: 'workspace-write' })
+    ).toEqual({ dangerousMode: false, permissionMode: 'ask' })
+  })
+
+  it("asks on Claude's word for bypass, which is none of Vibe's", () => {
+    expect(runtimeChoices({ vibeMode: true, permissionMode: 'bypassPermissions' })).toEqual({
+      dangerousMode: false,
+      permissionMode: 'ask'
+    })
+    expect(runtimeChoices({ permissionMode: 'bypassPermissions' }).dangerousMode).toBe(true)
+    expect(runtimeChoices({ vibeMode: true, permissionMode: 'auto-approve' })).toEqual({
+      dangerousMode: true
+    })
+  })
+
+  it('still names nothing when the record names nothing', () => {
+    expect(runtimeChoices({ vibeMode: true })).toEqual({ dangerousMode: false })
+    expect(runtimeChoices({ vibeMode: true, permissionMode: '' })).toEqual({ dangerousMode: false })
+    expect(runtimeChoices({ vibeMode: true, dangerousMode: true })).toEqual({ dangerousMode: true })
+  })
+
+  it('is a Vibe record alone: another harness keeps dropping a word it cannot pass', () => {
+    expect(runtimeChoices({ permissionMode: 'workspace-write' })).toEqual({ dangerousMode: false })
+    expect(runtimeChoices({ vibeMode: false, permissionMode: 'nonsense' })).toEqual({
+      dangerousMode: false
+    })
+  })
+})

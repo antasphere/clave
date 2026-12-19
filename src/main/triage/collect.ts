@@ -202,6 +202,7 @@ function recordKind(r: Record<string, unknown>): TriageRecordKind {
   if (r.codexMode === true) return 'codex'
   if (r.piMode === true) return 'pi'
   if (r.opencodeMode === true) return 'opencode'
+  if (r.vibeMode === true) return 'vibe'
   if (r.claudeAgentsMode === true) return 'claude'
   // An absent `claudeMode` always meant Claude (pty-backend's listing rule).
   if (r.claudeMode !== false) return 'claude'

@@ -55,11 +55,13 @@ export function stoppedSession(record: SessionRecord): Session {
         ? 'pi'
         : record.opencodeMode
           ? 'opencode'
-          : record.antigravityMode
-            ? 'antigravity'
-            : record.claudeMode
-              ? 'claude'
-              : 'terminal'
+          : record.vibeMode
+            ? 'vibe'
+            : record.antigravityMode
+              ? 'antigravity'
+              : record.claudeMode
+                ? 'claude'
+                : 'terminal'
   }
 }
 

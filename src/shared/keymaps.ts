@@ -21,6 +21,8 @@ export const KEYMAP_ACTION_IDS = [
   'newPiAtFolder',
   'newOpencode',
   'newOpencodeAtFolder',
+  'newVibe',
+  'newVibeAtFolder',
   'toggleSidebar',
   'toggleSidePanel',
   'openFilePalette',
@@ -181,6 +183,8 @@ export const KEYMAP_ACTIONS: readonly KeymapActionDefinition[] = [
   // No default key: a person binds one in Settings → Keymaps.
   action('newOpencode', 'New OpenCode session', 'Sessions', 'global', []),
   action('newOpencodeAtFolder', 'New OpenCode session in chosen folder', 'Sessions', 'global', []),
+  action('newVibe', 'New Mistral Vibe session', 'Sessions', 'global', []),
+  action('newVibeAtFolder', 'New Mistral Vibe session in chosen folder', 'Sessions', 'global', []),
   action('closeFocused', 'Close focused tab or window', 'Sessions', 'global', ['Mod+W']),
   // No key by default (PRDCT-5693): ⌘⌫ is the text field's own "delete to the
   // line's start", one key from ⌥⌫, and closing a tab took no confirmation. The

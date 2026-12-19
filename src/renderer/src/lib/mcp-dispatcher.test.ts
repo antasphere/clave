@@ -309,6 +309,38 @@ describe('clave_open_session on the window road', () => {
     expect(spawned()).not.toHaveProperty('permissionMode')
     expect(spawned()).not.toHaveProperty('effort')
   })
+  it('opens a Mistral Vibe tab: a named policy kept, Claude’s words mapped, an unknown word asking, dangerous kept', async () => {
+    await openSessionProgrammatically({
+      cwd: '/repo',
+      mode: 'vibe',
+      permissionMode: 'smart-approve',
+      effort: 'high'
+    })
+    expect(spawned()).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      permissionMode: 'smart-approve',
+      effort: 'high'
+    })
+    await openSessionProgrammatically({ cwd: '/repo', mode: 'vibe', permissionMode: 'acceptEdits' })
+    expect(spawned()).toMatchObject({ vibeMode: true, permissionMode: 'accept-edits' })
+    await openSessionProgrammatically({ cwd: '/repo', mode: 'vibe', permissionMode: 'plan' })
+    expect(spawned()).toMatchObject({ vibeMode: true, permissionMode: 'ask' })
+    await openSessionProgrammatically({
+      cwd: '/repo',
+      mode: 'vibe',
+      dangerous: true,
+      permissionMode: 'ask'
+    })
+    expect(spawned()).toMatchObject({ vibeMode: true, dangerousMode: true })
+    expect(spawned()).not.toHaveProperty('permissionMode')
+    expect(spawned()).not.toHaveProperty('permissionDefault')
+  })
+  it('refuses an account for a Mistral Vibe open: it has no pool', async () => {
+    await expect(
+      openSessionProgrammatically({ cwd: '/repo', mode: 'vibe', account: 'x' })
+    ).rejects.toThrow()
+  })
   it('hands an Antigravity open the mode it named', async () => {
     await openSessionProgrammatically({ cwd: '/repo', mode: 'antigravity', permissionMode: 'plan' })
     expect(spawned()).toMatchObject({ permissionMode: 'plan' })

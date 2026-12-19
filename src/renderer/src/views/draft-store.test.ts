@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   clearSessionDraft,
+  createDraftSnapshotCache,
   DRAFT_KEY_PREFIX,
   DRAFT_MAX_AGE_MS,
+  getSessionDraftRevision,
   readPersistedDrafts,
   setDraftStorageForTests,
   setSessionDraft,
@@ -59,6 +61,26 @@ describe('the host-owned composer draft', () => {
     expect(read('a')).toBe('')
     expect(read('b')).toBe('kept')
     expect('a' in useDraftStore.getState().drafts).toBe(false)
+  })
+  it('bumps revision on programmatic draft writes but not on keepHistory recalls', () => {
+    const r0 = getSessionDraftRevision('a')
+    setSessionDraft('a', 'recalled', { keepHistory: true })
+    expect(getSessionDraftRevision('a')).toBe(r0)
+    setSessionDraft('a', '')
+    expect(getSessionDraftRevision('a')).toBe(r0 + 1)
+    setSessionDraft('a', '')
+    expect(getSessionDraftRevision('a')).toBe(r0 + 2)
+  })
+  it('freezes hidden draft snapshots, avoids cross-session leaks, and catches up on reveal', () => {
+    setSessionDraft('a', 'typed')
+    const cache = createDraftSnapshotCache('a', 'typed')
+    expect(cache.read('a', true)).toBe('typed')
+    cache.commit('a', 'typed')
+
+    setSessionDraft('a', 'updated while hidden')
+    expect(cache.read('a', false)).toBe('typed')
+    expect(cache.read('b', false)).toBe('')
+    expect(cache.read('a', true)).toBe('updated while hidden')
   })
 })
 

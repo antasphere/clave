@@ -17,7 +17,7 @@ import { Command, Query } from '@structure-ai/cqrs'
 // ---------------------------------------------------------------------------
 
 /** The agent a routine runs on, the `clave_open_session` modes less the terminal. */
-export const RoutineAgent = Schema.Literal('claude', 'codex', 'pi', 'antigravity')
+export const RoutineAgent = Schema.Literal('claude', 'codex', 'pi', 'antigravity', 'vibe')
 export type RoutineAgent = typeof RoutineAgent.Type
 /** The form the agent opens in: the chat view (an events session) or a terminal (a PTY). */
 export const RoutineForm = Schema.Literal('chat', 'terminal')

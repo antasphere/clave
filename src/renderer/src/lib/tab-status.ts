@@ -49,6 +49,7 @@ type StatusFields = Pick<
   | 'codexMode'
   | 'piMode'
   | 'opencodeMode'
+  | 'vibeMode'
 >
 
 /** Whether the session reports a lifecycle (working / blocked / done) Clave can
@@ -61,7 +62,8 @@ export function hasLifecycleState(session: StatusFields): boolean {
     !session.antigravityMode &&
     !session.codexMode &&
     !session.piMode &&
-    !session.opencodeMode
+    !session.opencodeMode &&
+    !session.vibeMode
   return claudeCode || session.codexMode === true || session.piMode === true
 }
 
