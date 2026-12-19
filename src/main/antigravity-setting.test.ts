@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const own = vi.hoisted(() => ({ settings: {} as unknown }))
 vi.mock('./preferences-manager', () => ({ preferencesManager: { get: () => own.settings } }))
-import { personAntigravityRung, readAntigravitySettingFrom } from './antigravity-setting'
+import {
+  personAntigravityRung,
+  personVibeRung,
+  readAntigravitySettingFrom
+} from './antigravity-setting'
 
 let dir: string
 const save = (text: string): void => writeFileSync(join(dir, 'preferences.json'), text)
@@ -50,5 +54,46 @@ describe('the setting a launch carries', () => {
     readAntigravitySettingFrom(dir)
     save('{"harnessSettings":{"antigravity":{"permissionDefault":"auto"}}}')
     expect(personAntigravityRung('plan')).toBe('auto')
+  })
+})
+
+describe('personVibeRung', () => {
+  it("reads the app's file from the server it started, over this process's own", () => {
+    own.settings = { vibe: { permissionDefault: 'auto-approve' } }
+    readAntigravitySettingFrom(dir)
+    save('{"harnessSettings":{"vibe":{"permissionDefault":"ask"}}}')
+    expect(personVibeRung()).toBe('ask')
+  })
+  it("is nothing when the app's file names no Vibe setting: the file wins over this process's own", () => {
+    own.settings = { vibe: { permissionDefault: 'auto-approve' } }
+    readAntigravitySettingFrom(dir)
+    save('{"harnessSettings":{}}')
+    expect(personVibeRung()).toBeUndefined()
+  })
+  it('asks when that file is there and does not read', () => {
+    own.settings = { vibe: { permissionDefault: 'auto-approve' } }
+    readAntigravitySettingFrom(dir)
+    save('{"harnessSettings":')
+    expect(personVibeRung()).toBe('ask')
+  })
+  it("reads this process's own preferences with no file in the app's folder, or no folder told", () => {
+    own.settings = { vibe: { permissionDefault: 'smart-approve' } }
+    readAntigravitySettingFrom(dir)
+    expect(personVibeRung()).toBe('smart-approve')
+    readAntigravitySettingFrom(undefined)
+    expect(personVibeRung()).toBe('smart-approve')
+  })
+  it("never reads the file's Antigravity rung as Vibe's", () => {
+    readAntigravitySettingFrom(dir)
+    save('{"harnessSettings":{"antigravity":{"permissionDefault":"plan"}}}')
+    expect(personVibeRung()).toBeUndefined()
+  })
+  it('leaves personAntigravityRung as it was on a file that names a Vibe setting too', () => {
+    readAntigravitySettingFrom(dir)
+    save(
+      '{"harnessSettings":{"antigravity":{"permissionDefault":"plan"},"vibe":{"permissionDefault":"auto-approve"}}}'
+    )
+    expect(personAntigravityRung()).toBe('plan')
+    expect(personVibeRung()).toBe('auto-approve')
   })
 })

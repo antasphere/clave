@@ -7,6 +7,10 @@
  * said" asked and is not now that it runs in Auto. The server the app starts
  * is told the app's folder (`--shell-data-dir`) and reads the setting there,
  * at each spawn, never writing it.
+ *
+ * Mistral Vibe's policy is read the same way (`personVibeRung`), for the same
+ * reason: with nothing said Vibe runs on its own default, which may never
+ * ask, so a saved Ask that did not reach the server is not harmless either.
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -23,8 +27,10 @@ export function readAntigravitySettingFrom(dir: string | undefined): void {
   served = true
 }
 
-const rungOf = (settings: unknown): string | undefined =>
-  sanitizeHarnessSettings(settings).antigravity?.permissionDefault
+const rungOf = (
+  settings: unknown,
+  harness: 'antigravity' | 'vibe' = 'antigravity'
+): string | undefined => sanitizeHarnessSettings(settings)[harness]?.permissionDefault
 
 /** `sent`: the setting of the app that asked for the spawn. It counts where
  *  this process cannot read that app's file (an attached server, a daemon),
@@ -42,4 +48,20 @@ export function personAntigravityRung(sent?: string): string | undefined {
   }
   const own = rungOf(preferencesManager.get('harnessSettings'))
   return served && !shellDir && sent !== undefined ? stricterMode(own, sent) : own
+}
+
+/** The person's Vibe policy (Settings → Harnesses), read where it was
+ *  written: the app's file when this server was told its folder, else this
+ *  process's own preferences (the app itself, an attached server, a daemon).
+ *  A file that is there and does not read could have said Ask: it asks. */
+export function personVibeRung(): string | undefined {
+  if (shellDir) {
+    try {
+      const saved: unknown = JSON.parse(readFileSync(join(shellDir, 'preferences.json'), 'utf8'))
+      return rungOf((saved as { harnessSettings?: unknown } | null)?.harnessSettings, 'vibe')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'ask'
+    }
+  }
+  return rungOf(preferencesManager.get('harnessSettings'), 'vibe')
 }

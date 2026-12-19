@@ -84,8 +84,14 @@ function restartRuntime(
  *  Read off the preferences as `getLaunchSettings` reads them, without its
  *  Electron half: the session host runs in the standalone server too. */
 function permissionDefaultFor(family: LauncherFamily): string | undefined {
-  const rung = sanitizeHarnessSettings(preferencesManager.get('harnessSettings'))[family]
-    ?.permissionDefault
+  // Vibe's is read where the app wrote it (`personVibeRung`): a server the
+  // app starts keeps preferences of its own, which hold no copy, and a Vibe
+  // tab with nothing said runs on Vibe's own default, which may never ask.
+  const rung =
+    family === 'vibe'
+      ? personVibeRung()
+      : sanitizeHarnessSettings(preferencesManager.get('harnessSettings'))[family]
+          ?.permissionDefault
   return rung && HARNESS_BY_ID[family].permissionRungs.some((entry) => entry.id === rung)
     ? rung
     : undefined
@@ -113,7 +119,7 @@ import {
   readProfileSettings,
   settingsFileThatAsks
 } from './antigravity-cli'
-import { personAntigravityRung } from './antigravity-setting'
+import { personAntigravityRung, personVibeRung } from './antigravity-setting'
 import {
   ANTIGRAVITY_LADDER,
   antigravityProfileFlags,

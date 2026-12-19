@@ -144,7 +144,18 @@ vi.mock('./antigravity-cli', () => ({
   readProfileSettings: () => ({}),
   settingsFileThatAsks: () => undefined
 }))
-vi.mock('./antigravity-setting', () => ({ personAntigravityRung: () => undefined }))
+// The person's Vibe policy, answered from where a real one reads it with no
+// app folder told: this process's own preferences (`harnessSettings`).
+const setting = vi.hoisted(() => ({
+  vibe: vi.fn<() => string | undefined>()
+}))
+const ownVibeRung = (): string | undefined =>
+  (mocks.preferences.harnessSettings as { vibe?: { permissionDefault?: string } } | undefined)?.vibe
+    ?.permissionDefault
+vi.mock('./antigravity-setting', () => ({
+  personAntigravityRung: () => undefined,
+  personVibeRung: setting.vibe
+}))
 vi.mock('./launch-profile-manager', () => ({
   defaultViewFor: () => 'clave.chat-view/chat',
   eventsProfile: (id?: string) =>
@@ -177,6 +188,7 @@ beforeEach(() => {
   mocks.vibeCommand = ['vibe']
   mocks.vibeArgs = []
   mocks.preferences = {}
+  setting.vibe.mockImplementation(ownVibeRung)
   vibeCli.written.mockReturnValue(false)
   mocks.vibe.chosenMode.mockReturnValue(undefined)
   mocks.antigravity.chosenMode.mockReturnValue(undefined)
@@ -348,6 +360,38 @@ describe('the policy a Vibe chat hands its session', () => {
     expect(spawnOptions().permissionMode).toBeUndefined()
     await openVibeChat({ permissionMode: 'ask' })
     expect(spawnOptions().autoApprove).toBeUndefined()
+  })
+})
+
+describe("the person's Vibe setting, read where the app wrote it", () => {
+  it("starts a chat that names nothing on the rung personVibeRung answers, this process's own naming none", async () => {
+    setting.vibe.mockReturnValue('ask')
+    await openVibeChat()
+    expect(setting.vibe).toHaveBeenCalled()
+    expect(spawnOptions()).toMatchObject({ mode: 'ask', pickedMode: 'ask' })
+  })
+  it('sets nothing when it answers a word that is no rung of Vibe', async () => {
+    setting.vibe.mockReturnValue('nonsense')
+    await openVibeChat()
+    expect(spawnOptions().mode).toBeUndefined()
+    expect(spawnOptions().pickedMode).toBeUndefined()
+  })
+  it('takes the dangerous road when it answers auto-approve', async () => {
+    setting.vibe.mockReturnValue('auto-approve')
+    await openVibeChat()
+    expect(spawnOptions()).toMatchObject({ mode: 'auto-approve', pickedMode: 'auto-approve' })
+    expect(writtenRecord().dangerousMode).toBe(true)
+  })
+  it('is never read for an Antigravity or a Claude spawn', async () => {
+    setting.vibe.mockReturnValue('auto-approve')
+    await ptyManager.spawn('/project', {
+      launchProfileId: 'antigravity-chat',
+      claudeMode: false,
+      antigravityMode: true
+    })
+    await ptyManager.spawn('/project', { launchProfileId: 'claude-chat' })
+    expect(setting.vibe).not.toHaveBeenCalled()
+    expect(writtenRecord().dangerousMode).toBe(false)
   })
 })
 

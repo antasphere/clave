@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { vibeSessionDir } from '../shared/vibe'
+import { readAntigravitySettingFrom } from './antigravity-setting'
 
 // A Mistral Vibe terminal through the facade: the policy it starts on (the
 // person's setting, the bypass rung as the dangerous flag, a profile's own
@@ -260,6 +261,22 @@ describe('the policy a Vibe terminal starts on', () => {
     mocks.harnesses = { vibe: { permissionDefault: 'smart-approve' } }
     const options = await vibeTerminal({ permissionMode: 'ask' })
     expect(options.permissionMode).toBe('ask')
+  })
+
+  it("is the setting in the app's own file on a server the app started, its own preferences naming none", async () => {
+    // A server the app starts keeps preferences of its own, which hold no copy.
+    fs.writeFileSync(
+      path.join(vibeHome, 'preferences.json'),
+      '{"harnessSettings":{"vibe":{"permissionDefault":"ask"}}}'
+    )
+    readAntigravitySettingFrom(vibeHome)
+    try {
+      const options = await vibeTerminal()
+      expect(options.permissionMode).toBe('ask')
+      expect(options.dangerousMode).toBeFalsy()
+    } finally {
+      readAntigravitySettingFrom(undefined)
+    }
   })
 
   it("a profile's own policy is left alone by the setting", async () => {
