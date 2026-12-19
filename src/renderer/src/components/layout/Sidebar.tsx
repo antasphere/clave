@@ -122,8 +122,8 @@ import {
   ArrowTurnDownRightIcon
 } from '@heroicons/react/24/outline'
 import { antigravitySettingField } from '../../lib/antigravity-setting-field'
-import { vibeDuplicateMode } from '../../lib/duplicate-mode'
-import { launchesWithoutClaudeMode, runsNonClaudeHarness } from '../../lib/harness-flags'
+import { duplicateLaunch } from '../../lib/duplicate-mode'
+import { runsNonClaudeHarness } from '../../lib/harness-flags'
 import { groupTabsByPerson } from '../../lib/group-projects'
 
 // The height of a tab menu's account header with its usage bars, its
@@ -1276,7 +1276,6 @@ export function Sidebar(): React.JSX.Element {
       } else {
         // Local session
         try {
-          const dupOtherProvider = launchesWithoutClaudeMode(session)
           // A Claude account belongs to a Claude session of either kind:
           // `claude agents` takes the token like `claude` does (round 2 of
           // verification found the clone of an agents tab on the machine login).
@@ -1287,30 +1286,16 @@ export function Sidebar(): React.JSX.Element {
           const initialPrompt = session.claudeAgentsMode
             ? undefined
             : session.initialPrompt || undefined
-          // A Vibe tab's copy starts on its source's approval mode, read off
-          // the source's record: the window's session holds no mode, and one
-          // dropped here would leave the copy on Vibe's own default.
-          const vibeMode = session.vibeMode
-            ? vibeDuplicateMode(
-                (
-                  await window.electronAPI.listSessionRecords({ ids: [session.id] }).catch(() => [])
-                ).find((record) => record.id === session.id)
-              )
-            : undefined
+          // The copy's harness and its approval mode: a Vibe tab's is its
+          // source's, read off the source's record (`duplicate-mode.ts`).
+          const launch = await duplicateLaunch(session, (ids) =>
+            window.electronAPI.listSessionRecords({ ids })
+          )
           const sessionInfo = await window.electronAPI.fleetStart(
             ownerOf(session.id),
             session.cwd,
             {
-              claudeMode: dupOtherProvider ? false : session.claudeMode,
-              antigravityMode: session.antigravityMode,
-              codexMode: session.codexMode,
-              piMode: session.piMode,
-              opencodeMode: session.opencodeMode,
-              vibeMode: session.vibeMode,
-              claudeAgentsMode: session.claudeAgentsMode,
-              dangerousMode: vibeMode ? vibeMode.dangerousMode : session.dangerousMode,
-              ...(vibeMode?.permissionMode ? { permissionMode: vibeMode.permissionMode } : {}),
-              ...(vibeMode?.effort ? { effort: vibeMode.effort } : {}),
+              ...launch,
               model: session.model,
               ...antigravitySettingField(session.antigravityMode),
               launchProfileId: session.launchProfileId,
@@ -1336,14 +1321,14 @@ export function Sidebar(): React.JSX.Element {
             alive: sessionInfo.alive,
             activityStatus: 'idle',
             promptWaiting: null,
-            claudeMode: dupOtherProvider ? false : session.claudeMode,
-            antigravityMode: session.antigravityMode,
-            codexMode: session.codexMode,
-            piMode: session.piMode,
-            opencodeMode: session.opencodeMode,
-            vibeMode: session.vibeMode,
-            claudeAgentsMode: session.claudeAgentsMode,
-            dangerousMode: vibeMode ? vibeMode.dangerousMode : session.dangerousMode,
+            claudeMode: launch.claudeMode,
+            antigravityMode: launch.antigravityMode,
+            codexMode: launch.codexMode,
+            piMode: launch.piMode,
+            opencodeMode: launch.opencodeMode,
+            vibeMode: launch.vibeMode,
+            claudeAgentsMode: launch.claudeAgentsMode,
+            dangerousMode: launch.dangerousMode,
             model: sessionInfo.model,
             workspaceId: session.workspaceId,
             claudeSessionId: sessionInfo.claudeSessionId,

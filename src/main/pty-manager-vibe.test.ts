@@ -195,6 +195,44 @@ describe('a Vibe terminal asked to resume a session Vibe never wrote', () => {
     writeVibeSession(SESSION)
     expect(ptyManager.hasConversation('vibe', SESSION, '/project')).toBe(true)
   })
+
+  // A person may move Vibe's session folder in the tab's own folder
+  // (`<cwd>/.vibe/config.toml`): the default folder then says nothing of a
+  // session, and it is resumed, never started again under an id Vibe holds.
+  describe("with the session folder moved in the tab's own folder", () => {
+    let project: string
+    beforeEach(() => {
+      project = fs.mkdtempSync(path.join(os.tmpdir(), 'clave-vibe-project-'))
+      fs.mkdirSync(path.join(project, '.vibe'))
+      fs.writeFileSync(
+        path.join(project, '.vibe', 'config.toml'),
+        '[session_logging]\nsave_dir = "sessions"\n'
+      )
+    })
+    afterEach(() => fs.rmSync(project, { recursive: true, force: true }))
+
+    it('a tab in that folder resumes a session the default folder does not hold', async () => {
+      await ptyManager.spawn(project, {
+        claudeMode: false,
+        vibeMode: true,
+        resumeSessionId: SESSION
+      })
+      const options = mocks.pty.prepare.mock.calls.at(-1)![1]
+      expect(options.resumeSessionId).toBe(SESSION)
+      expect(options.vibeSessionId).toBeUndefined()
+    })
+
+    it('a tab in another folder still starts fresh', async () => {
+      const options = await vibeTerminal({ resumeSessionId: SESSION })
+      expect(options.resumeSessionId).toBeUndefined()
+      expect(options.vibeSessionId).toBe(SESSION)
+    })
+
+    it('hasConversation reads the folder it is asked about', () => {
+      expect(ptyManager.hasConversation('vibe', SESSION, project)).toBe(true)
+      expect(ptyManager.hasConversation('vibe', SESSION, '/project')).toBe(false)
+    })
+  })
 })
 
 describe('the policy a Vibe terminal starts on', () => {

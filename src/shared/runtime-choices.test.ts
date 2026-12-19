@@ -265,6 +265,17 @@ describe('a Vibe record that names a mode this does not know', () => {
     ).toEqual({ dangerousMode: false, permissionMode: 'ask' })
   })
 
+  it("asks on Claude's word for bypass, which is none of Vibe's", () => {
+    expect(runtimeChoices({ vibeMode: true, permissionMode: 'bypassPermissions' })).toEqual({
+      dangerousMode: false,
+      permissionMode: 'ask'
+    })
+    expect(runtimeChoices({ permissionMode: 'bypassPermissions' }).dangerousMode).toBe(true)
+    expect(runtimeChoices({ vibeMode: true, permissionMode: 'auto-approve' })).toEqual({
+      dangerousMode: true
+    })
+  })
+
   it('still names nothing when the record names nothing', () => {
     expect(runtimeChoices({ vibeMode: true })).toEqual({ dangerousMode: false })
     expect(runtimeChoices({ vibeMode: true, permissionMode: '' })).toEqual({ dangerousMode: false })

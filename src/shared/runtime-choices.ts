@@ -74,8 +74,10 @@ export function runtimeChoices(record: RuntimeRecord): RuntimeChoices {
   const mode = record.permissionMode
   const out: RuntimeChoices = { dangerousMode: record.dangerousMode === true }
   if (record.model) out.model = record.model
-  // Claude's bypass and Vibe's (`auto-approve`): the dangerous flag.
-  if (mode === 'bypassPermissions' || mode === VIBE_BYPASS_MODE) out.dangerousMode = true
+  // Claude's bypass and Vibe's (`auto-approve`): the dangerous flag. Claude's
+  // word on a Vibe record is none of Vibe's, and asks (below).
+  if ((mode === 'bypassPermissions' && record.vibeMode !== true) || mode === VIBE_BYPASS_MODE)
+    out.dangerousMode = true
   else if (mode && RECORDED_MODES.has(mode)) {
     out.dangerousMode = false
     out.permissionMode = mode as RuntimeChoices['permissionMode']
