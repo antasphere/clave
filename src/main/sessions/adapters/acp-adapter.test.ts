@@ -11,6 +11,7 @@ import {
   type AcpAgentSpec,
   type AcpSpawnOptions
 } from './acp-adapter'
+import { ANTIGRAVITY_LADDER } from '../../../shared/antigravity-mode'
 import type { SessionAdapter, SessionHandle } from '../adapter'
 import { SessionManager } from '../session-manager'
 import type { SessionEvent } from '../../../shared/session-model'
@@ -1078,7 +1079,8 @@ describe("Antigravity's session options: its ladder, its models and their levels
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   const agy = (
     options: AcpSpawnOptions = {},
@@ -1248,7 +1250,8 @@ describe("Antigravity's mode, fail closed", () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   const agy = (options: AcpSpawnOptions, env: Record<string, string> = {}): Promise<Session> =>
     open(options, { agent, env: { ACP_STAND_IN_AGY: '1', ...env } })
@@ -1302,7 +1305,8 @@ describe("Antigravity's switches, one after another", () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   const agy = (options: AcpSpawnOptions, env: Record<string, string> = {}): Promise<Session> =>
     open(options, { agent, env: { ACP_STAND_IN_AGY: '1', ...env } })
@@ -1374,7 +1378,8 @@ describe('what the write-back records, at the moment it writes', () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   /** pty-manager reads `chosenMode` as each `permission_mode` reaches it. */
   async function recording(
@@ -1420,7 +1425,8 @@ describe('a writing style on the first message (PRDCT-5166)', () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
   const agy = (options: AcpSpawnOptions, extra: { state?: string } = {}): Promise<Session> =>
     open(options, { ...extra, agent, styleText: STYLE, env: { ACP_STAND_IN_AGY: '1' } })
@@ -1524,7 +1530,8 @@ describe('ACP elicitation (ask_question & form confirmations)', () => {
     id: 'antigravity-chat',
     provider: 'antigravity',
     label: 'Antigravity',
-    sessionOptions: true
+    sessionOptions: true,
+    ladder: ANTIGRAVITY_LADDER
   }
 
   it('advertises clientCapabilities.elicitation.form in initialize', async () => {
@@ -1926,7 +1933,8 @@ describe('ACP images, media blocks, tool output, and HTTP MCP tools', () => {
         provider: 'antigravity',
         label: 'Antigravity',
         claveTools: 'acp-http',
-        sessionOptions: true
+        sessionOptions: true,
+        ladder: ANTIGRAVITY_LADDER
       }
       const first = await open({}, { state, agent, env: { ACP_STAND_IN_AGY: '1' } })
       const sessionNew = frames(state).find((f) => f.method === 'session/new')

@@ -111,10 +111,10 @@ const THINKING_VALUES = new Set<PiThinkingLevel>([
 const TOKEN_MAX_LENGTH = 4_096
 const PROFILE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 // Lane D (PRDCT-4427): OpenCode's and Pi's saved profiles have a chat form too,
-// and Antigravity's since its chat (`agy acp`).
+// Antigravity's since its chat (`agy acp`) and Vibe's since its own (`vibe-acp`).
 const CHAT_PROFILE_ID_RE =
-  /^chat:(claude|codex|antigravity|opencode|pi):([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/
-type ChatProfileFamily = 'claude' | 'codex' | 'antigravity' | 'opencode' | 'pi'
+  /^chat:(claude|codex|antigravity|opencode|pi|vibe):([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/
+type ChatProfileFamily = 'claude' | 'codex' | 'antigravity' | 'opencode' | 'pi' | 'vibe'
 
 export function chatProfileSource(
   id?: string | null

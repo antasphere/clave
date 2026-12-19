@@ -9,6 +9,7 @@
  * `agentMode`, which is Auto when none is saved: Ask reaches a terminal as
  * `--settings '{"agentMode":""}'`. Flags take one dash or two; the last wins.
  */
+import { strictestRung, type ModeLadder } from './mode-ladder'
 
 /** The rungs, the strictest first. */
 export const ANTIGRAVITY_MODES = ['plan', 'default', 'accept-edits', 'auto'] as const
@@ -17,17 +18,20 @@ export type AntigravityMode = (typeof ANTIGRAVITY_MODES)[number]
 export const isAntigravityMode = (value: unknown): value is AntigravityMode =>
   (ANTIGRAVITY_MODES as readonly unknown[]).includes(value)
 
+/** The ladder as the chat adapter takes it (`shared/mode-ladder.ts`): a word
+ *  it does not know reads as Ask, and an agy that offers no mode option runs
+ *  in Ask. */
+export const ANTIGRAVITY_LADDER: ModeLadder = {
+  rungs: ANTIGRAVITY_MODES,
+  ask: 'default',
+  unsaid: 'default'
+}
+
 /** The strictest of those given; one this does not know counts as Ask. */
 export function stricterMode(
   ...modes: readonly (string | null | undefined)[]
 ): AntigravityMode | undefined {
-  let found: AntigravityMode | undefined
-  for (const said of modes) {
-    if (said === undefined || said === null) continue
-    const mode = isAntigravityMode(said) ? said : 'default'
-    if (!found || ANTIGRAVITY_MODES.indexOf(mode) < ANTIGRAVITY_MODES.indexOf(found)) found = mode
-  }
-  return found
+  return strictestRung(ANTIGRAVITY_LADDER, ...modes) as AntigravityMode | undefined
 }
 
 export interface AntigravityProfileFlags {
