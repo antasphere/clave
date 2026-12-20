@@ -29,6 +29,7 @@ import { codexAccountsManager } from '../codex-accounts'
 import { usageManager } from '../usage-manager'
 import { codexUsageManager } from '../codex-usage'
 import { antigravityUsageManager } from '../antigravity-cli'
+import { vibeUsageManager } from '../vibe-facts'
 import { piUsageManager } from '../pi-usage'
 import { launchProfileManager } from '../launch-profile-manager'
 import { preferencesManager } from '../preferences-manager'
@@ -81,6 +82,7 @@ export const shellSettingsSource: SettingsSourceService = settingsSourceFromMana
   claudeUsage: usageManager,
   codexUsage: codexUsageManager,
   antigravityUsage: antigravityUsageManager,
+  vibeUsage: vibeUsageManager,
   piUsage: piUsageManager,
   launchProfiles: launchProfileManager,
   preferences: preferencesManager,

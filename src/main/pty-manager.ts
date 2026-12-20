@@ -203,7 +203,9 @@ const vibeChatAdapter = new AcpAdapter({
   sessionOptions: true,
   ladder: VIBE_LADDER,
   openNotice: vibeTrustNotice,
-  signInHint: VIBE_SIGN_IN_HINT
+  signInHint: VIBE_SIGN_IN_HINT,
+  // A session loaded back runs on the model and the level it kept.
+  keepsOnLoad: true
 })
 sessionManager.registerAdapter(vibeChatAdapter)
 /** The chats whose record keeps the mode that was picked, never the one a

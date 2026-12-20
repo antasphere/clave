@@ -62,7 +62,27 @@
 // `ACP_STAND_IN_SET_DELAY` and `ACP_STAND_IN_OPTIONS_FIRST` work as above. A
 // prompt containing `ask late input` shows an `edit` call with no input, sends
 // its input in a `tool_call_update` that names no kind, then asks by its id
-// alone.
+// alone. Every prompt ends with a `usage_update` ahead of its answer, the
+// session's figure 1200 more than before (a load says the figure it was left
+// on). `_account/read { sessionId }` answers the account of a Pro chat plan
+// 12.5 % into its month; `ACP_STAND_IN_VIBE_ACCOUNT` changes it: `payg` (past
+// the allowance at 104.2 %, pay-as-you-go on), `api` (an API key, no budget),
+// `late` (the Pro chat plan, ready, no budget: a billing read that failed or
+// came late), `none` (the same answer as `late`, kept for the specs that name
+// it), `missing` (status `missing_key`), `unavailable` (as Vibe answers it
+// when its default model is not Mistral's: the Pro chat plan, `apiKey: null`,
+// no budget), `noplan` (status `unavailable`, no plan), `team` (ready, the
+// Team chat plan, no budget), `codestral` (ready, a `mistral_code` plan, no
+// budget), or `refuse` (the method refused with -32603). An unknown
+// session is refused with -32602 there and by `_session/delete`, which
+// answers `{}` and forgets the session (a later session/load of it is
+// refused). `ACP_STAND_IN_VIBE_STUB=1` writes, at session/new, the folder
+// vibe-acp 3.2.7 leaves under `VIBE_HOME` for every session it opens
+// (`logs/session/plugins/data/<id>`: an `.install-keys.json` of `{}` and an
+// empty `vibe/<hash>` folder), which neither its close nor its delete takes
+// away.
+// `ACP_STAND_IN_SLOW_NEW=<ms>` answers session/new that much later, under any
+// switch.
 // `ACP_STAND_IN_NO_MODE_OPTION=1`, under `ACP_STAND_IN_AGY` or
 // `ACP_STAND_IN_VIBE`, is an agent that offers no mode option at all: no
 // `mode` in `configOptions`, no `modes` in the answers, and a set of `mode`
@@ -76,6 +96,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   writeFileSync
 } from 'node:fs'
@@ -410,8 +431,69 @@ const vibeOpened = (meta) => ({
   configOptions: vibeConfigOptions(meta.model, meta.mode, meta.level),
   _meta: { workspace_trust: vibeTrust(meta.cwd) }
 })
-const vibeUsage = (sessionId) =>
-  update(sessionId, { sessionUpdate: 'usage_update', used: 0, size: 400000 })
+/** The context a session has used, as its meta keeps it. */
+const vibeUsage = (sessionId, used = 0) =>
+  update(sessionId, { sessionUpdate: 'usage_update', used, size: 400000 })
+/** What one turn adds to the session's figure. */
+const VIBE_TURN_TOKENS = 1200
+/** `_account/read`'s answer (vibe-acp 3.2.7), by `ACP_STAND_IN_VIBE_ACCOUNT`;
+ *  null for `refuse`. No organization or workspace name: the stand-in has
+ *  none to give. */
+const vibeAccount = () => {
+  const chat = { kind: 'chat', name: 'INDIVIDUAL', title: 'Pro' }
+  const ready = {
+    status: 'ready',
+    plan: chat,
+    planOffer: null,
+    rateLimitAction: null,
+    apiKey: null,
+    budget: { usagePercentage: 12.5, resetAt: '2027-01-18T00:00:00Z', paygEnabled: false }
+  }
+  switch (process.env.ACP_STAND_IN_VIBE_ACCOUNT) {
+    case 'payg':
+      return {
+        ...ready,
+        budget: { usagePercentage: 104.2, resetAt: '2027-01-18T00:00:00Z', paygEnabled: true }
+      }
+    case 'api':
+      return {
+        ...ready,
+        plan: { kind: 'api', name: 'API', title: null },
+        apiKey: { preview: 'sk-…', scope: 'workspace' },
+        budget: null
+      }
+    case 'late':
+    case 'none':
+      return { ...ready, budget: null }
+    case 'missing':
+      return { status: 'missing_key' }
+    case 'unavailable':
+      return { ...ready, status: 'unavailable', budget: null }
+    case 'noplan':
+      return { ...ready, status: 'unavailable', plan: null, budget: null }
+    case 'team':
+      return { ...ready, plan: { kind: 'chat', name: 'TEAM', title: 'Team' }, budget: null }
+    case 'codestral':
+      return {
+        ...ready,
+        plan: { kind: 'mistral_code', name: 'CODESTRAL', title: null },
+        budget: null
+      }
+    case 'refuse':
+      return null
+    default:
+      return ready
+  }
+}
+/** The folder vibe-acp 3.2.7 leaves for a session it opened
+ *  (ACP_STAND_IN_VIBE_STUB), under `VIBE_HOME`. */
+const writeVibeStub = (sessionId) => {
+  const home = process.env.VIBE_HOME
+  if (process.env.ACP_STAND_IN_VIBE_STUB !== '1' || !home) return
+  const dir = path.join(home, 'logs', 'session', 'plugins', 'data', sessionId)
+  mkdirSync(path.join(dir, 'vibe', randomBytes(6).toString('hex')), { recursive: true })
+  writeFileSync(path.join(dir, '.install-keys.json'), '{}')
+}
 /** A refused set, in Vibe's words: the value as Python writes it. */
 const vibeUnsupported = (configId, value) =>
   `Unsupported config option ${configId}=${typeof value === 'string' ? `'${value}'` : JSON.stringify(value)}`
@@ -458,7 +540,14 @@ async function prompt(id, params) {
   const finish = (stopReason) => {
     running.delete(sessionId)
     const meta = readMeta(sessionId)
-    writeMeta(sessionId, { ...meta, updatedAt: new Date().toISOString() })
+    // Vibe says what the turn used before the answer that ends it.
+    const used = VIBE ? (meta.used ?? 0) + VIBE_TURN_TOKENS : meta.used
+    writeMeta(sessionId, {
+      ...meta,
+      updatedAt: new Date().toISOString(),
+      ...(VIBE ? { used } : {})
+    })
+    if (VIBE) vibeUsage(sessionId, used)
     answer(id, { stopReason })
   }
   await sleep(delayMs, turn)
@@ -1003,7 +1092,7 @@ function load(id, params) {
   const meta = readMeta(sessionId)
   // Vibe keeps what the session was left on: its mode, model and level.
   if (VIBE) {
-    vibeUsage(sessionId)
+    vibeUsage(sessionId, meta.used ?? 0)
     return answer(id, vibeOpened(meta))
   }
   if (AGY) writeMeta(sessionId, { ...meta, mode: 'default' })
@@ -1135,6 +1224,11 @@ function handle(frame) {
       })
     }
     case 'session/new': {
+      const slowNew = Number(process.env.ACP_STAND_IN_SLOW_NEW ?? 0) || 0
+      if (slowNew > 0 && !frame.delayed) {
+        setTimeout(() => handle({ ...frame, delayed: true }), slowNew)
+        return
+      }
       if (refuse === 'auth')
         return refuseFrame(id, -32000, VIBE ? 'Sign in to Mistral to continue.' : 'Not signed in')
       if (refuse === 'config') return refuseFrame(id, -31002, 'Configuration error')
@@ -1150,6 +1244,7 @@ function handle(frame) {
         }
         writeMeta(sessionId, meta)
         writeFileSync(turnsFile(sessionId), '')
+        writeVibeStub(sessionId)
         // Measured: the usage comes ahead of the answer that names the session.
         vibeUsage(sessionId)
         answer(id, { sessionId, ...vibeOpened(meta) })
@@ -1240,6 +1335,21 @@ function handle(frame) {
     }
     case 'session/list':
       return list(id, params)
+    case '_account/read': {
+      if (!VIBE) return refuseFrame(id, -32601, `Method not found: ${method}`)
+      if (!known(params?.sessionId)) return refuseFrame(id, -32602, 'Unknown session')
+      const account = vibeAccount()
+      if (!account) return refuseFrame(id, -32603, 'Internal error')
+      return answer(id, account)
+    }
+    case '_session/delete': {
+      if (!VIBE) return refuseFrame(id, -32601, `Method not found: ${method}`)
+      const sessionId = params?.sessionId
+      if (!known(sessionId)) return refuseFrame(id, -32602, 'Unknown session')
+      rmSync(metaFile(sessionId), { force: true })
+      rmSync(turnsFile(sessionId), { force: true })
+      return answer(id, {})
+    }
     default:
       return refuseFrame(id, -32601, `Method not found: ${method}`)
   }

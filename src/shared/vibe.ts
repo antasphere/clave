@@ -202,6 +202,19 @@ export function vibeTrustNotice(meta: unknown): string | null {
 export const VIBE_SIGN_IN_HINT =
   'Run vibe --setup in a terminal to sign in, then open the chat again.'
 
+/** The rows a launcher and the agents' launch listing offer: Vibe's own
+ *  default (the `active_model` of its config), then each model it lists, by
+ *  the alias `vibe --model` and the chat's model option take. The list is
+ *  the account's, read from Vibe (`main/vibe-facts.ts`), never written here. */
+export function vibeLaunchModels(
+  models: readonly { id: string; label: string }[]
+): { id: string | null; label: string; family: string }[] {
+  return [
+    { id: null, label: 'Default', family: 'Default' },
+    ...models.map(({ id, label }) => ({ id, label, family: label }))
+  ]
+}
+
 /** Where the CLI keeps a session it has written, under its home (`VIBE_HOME`,
  *  else `~/.vibe`): a folder named by the session's id. A session that never
  *  ran a turn has none, and `vibe --resume <id>` then answers "Session not

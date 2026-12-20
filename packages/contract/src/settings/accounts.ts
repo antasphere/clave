@@ -292,6 +292,13 @@ export const ReadAntigravityUsage = Query.define('ReadAntigravityUsage', {
   success: UsageReadView
 })
 
+/** `usage:get-vibe-limits` — the Vibe CLI's own sign-in: the plan's monthly
+ *  allowance. */
+export const ReadVibeUsage = Query.define('ReadVibeUsage', {
+  payload: UsageReadParams,
+  success: UsageReadView
+})
+
 /** `usage:get-pi` */
 export const ReadPiUsage = Query.define('ReadPiUsage', {
   payload: Schema.Struct({ range: PiUsageRange }),

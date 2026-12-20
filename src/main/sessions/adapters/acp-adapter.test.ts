@@ -9,9 +9,12 @@ import {
   permissionCall,
   retryNotice,
   toolOutput,
+  withThrowawaySession,
   type AcpAgentSpec,
+  type AcpLaunch,
   type AcpSpawnOptions
 } from './acp-adapter'
+import { AcpRpcError } from './acp-client'
 import { ANTIGRAVITY_LADDER } from '../../../shared/antigravity-mode'
 import { VIBE_LADDER, VIBE_SIGN_IN_HINT, vibeTrustNotice } from '../../../shared/vibe'
 import type { SessionAdapter, SessionHandle } from '../adapter'
@@ -212,6 +215,93 @@ describe('acpModelOptions (PRDCT-4427)', () => {
       acpModelOptions([{ id: 'mode', category: 'mode', options: [{ value: 'build' }] }])
     ).toEqual([])
     expect(acpModelOptions(undefined)).toEqual([])
+  })
+
+  it("answers each model's own levels where the agent says them, as vibe-acp 3.2.7 does", () => {
+    // The shape of vibe-acp's session/new, the aliases made up.
+    const configOptions = [
+      { id: 'mode', category: 'mode', currentValue: 'ask', options: [{ value: 'ask' }] },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'model-a',
+        options: [
+          {
+            value: 'model-a',
+            name: 'Model A',
+            description: 'model-a',
+            _meta: { thinking_levels: ['low', 'high', 'max'] }
+          },
+          {
+            value: 'model-b',
+            name: 'Model B',
+            description: 'model-b',
+            _meta: { thinking_levels: ['off', 'low'] }
+          }
+        ]
+      },
+      {
+        id: 'thinking',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'high',
+        options: [{ value: 'low', name: 'Low' }]
+      }
+    ]
+    expect(acpModelOptions(configOptions)).toEqual([
+      {
+        id: 'model-a',
+        label: 'Model A',
+        hint: 'model-a',
+        efforts: [
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' },
+          { id: 'max', label: 'Max' }
+        ]
+      },
+      {
+        id: 'model-b',
+        label: 'Model B',
+        hint: 'model-b',
+        efforts: [
+          { id: 'off', label: 'Off' },
+          { id: 'low', label: 'Low' }
+        ]
+      }
+    ])
+  })
+
+  it('keeps only the words of a level list, and no levels where none are left', () => {
+    const model = (meta: unknown): unknown[] => [
+      {
+        id: 'model',
+        category: 'model',
+        currentValue: 'm',
+        options: [{ value: 'm', name: 'M', ...(meta === undefined ? {} : { _meta: meta }) }]
+      }
+    ]
+    expect(acpModelOptions(model({ thinking_levels: ['low', '', 3, null, 'high'] }))).toEqual([
+      {
+        id: 'm',
+        label: 'M',
+        efforts: [
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' }
+        ]
+      }
+    ])
+    for (const meta of [
+      undefined,
+      null,
+      {},
+      { thinking_levels: [] },
+      { thinking_levels: ['', 0, false] },
+      { thinking_levels: 'high' }
+    ])
+      expect(acpModelOptions(model(meta))).toEqual([{ id: 'm', label: 'M' }])
   })
 })
 
@@ -1145,6 +1235,22 @@ describe("Antigravity's session options: its ladder, its models and their levels
     expect(sets(state)).toEqual(['mode=accept-edits', 'mode=accept-edits'])
   })
 
+  it('sets the model and the level on a resumed conversation too, since agy opens it on its defaults', async () => {
+    const state = tmp()
+    const first = await agy({}, { state })
+    const { providerSessionId } = first.events.find((e) => e.type === 'session_meta') as {
+      providerSessionId: string
+    }
+    await first.adapter.kill(first.handle)
+    const again = await agy(
+      { resume: providerSessionId, model: 'stand-in/two', effort: 'low' },
+      { state }
+    )
+    expect(frames(state).map((f) => f.method)).toContain('session/load')
+    expect(sets(state)).toEqual(['model=stand-in/two', 'thought_level=low'])
+    expect(efforts(again.events)).toEqual(['low'])
+  })
+
   it('switches the mode from the chip, each change said once', async () => {
     const s = await agy({ defaultMode: 'auto' })
     for (const mode of ['plan', 'default', 'accept-edits', 'auto']) {
@@ -2017,7 +2123,9 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
     sessionOptions: true,
     ladder: VIBE_LADDER,
     openNotice: vibeTrustNotice,
-    signInHint: VIBE_SIGN_IN_HINT
+    signInHint: VIBE_SIGN_IN_HINT,
+    // As `pty-manager.ts` registers it: a session loaded back keeps its own.
+    keepsOnLoad: true
   }
   /** Every state a Vibe session of this suite wrote its frames to. */
   const opened: string[] = []
@@ -2512,7 +2620,7 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
     })
   })
 
-  it("lists the models, the current one with its thinking levels, and sets a level through 'thinking'", async () => {
+  it("lists the models, each with its own thinking levels, and sets a level through 'thinking'", async () => {
     const s = await vibe({})
     expect(await s.adapter.models(s.handle)).toEqual([
       {
@@ -2524,7 +2632,16 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
           { id: 'high', label: 'High' }
         ]
       },
-      { id: 'stand-in-small', label: 'Stand-in Small' }
+      // A model the session is not on, by the levels Vibe says of it
+      // (`_meta.thinking_levels`): what the chat offers before a switch.
+      {
+        id: 'stand-in-small',
+        label: 'Stand-in Small',
+        efforts: [
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' }
+        ]
+      }
     ])
     s.adapter.write(s.handle, { type: 'set_effort', effort: 'high' })
     await expect
@@ -2535,6 +2652,261 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
         .filter((f) => f.method === 'session/set_config_option')
         .map((f) => [f.params?.configId, f.params?.value])
     ).toEqual([['thinking', 'high']])
+  })
+
+  it('after a model change, lists the current model with its level option and the other with its own levels', async () => {
+    const s = await vibe({})
+    s.adapter.write(s.handle, { type: 'set_model', model: 'stand-in-small' })
+    await expect
+      .poll(() => s.events.flatMap((e) => (e.type === 'session_meta' ? [e.model] : [])).at(-1))
+      .toBe('stand-in-small')
+    expect(await s.adapter.models(s.handle)).toEqual([
+      {
+        id: 'stand-in-large',
+        label: 'Stand-in Large',
+        efforts: [
+          { id: 'medium', label: 'Medium' },
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' }
+        ]
+      },
+      {
+        id: 'stand-in-small',
+        label: 'Stand-in Small',
+        efforts: [
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' }
+        ]
+      }
+    ])
+    // Vibe put the level back on the new model's first, and said so.
+    await expect
+      .poll(() => s.events.flatMap((e) => (e.type === 'effort' ? [e.effort] : [])).at(-1))
+      .toBe('low')
+  })
+
+  describe('the model and the level a session runs on', () => {
+    const optionSets = (state: string): string[] =>
+      frames(state)
+        .filter(
+          (f) =>
+            f.method === 'session/set_config_option' &&
+            (f.params?.configId === 'model' || f.params?.configId === 'thinking')
+        )
+        .map((f) => `${f.params?.configId}=${f.params?.value}`)
+    const metaModels = (events: SessionEvent[]): (string | null)[] =>
+      events.flatMap((e) => (e.type === 'session_meta' ? [e.model] : []))
+    const efforts = (events: SessionEvent[]): (string | null)[] =>
+      events.flatMap((e) => (e.type === 'effort' ? [e.effort] : []))
+
+    it('a new session is set to the model and the level named', async () => {
+      const s = await vibe({ model: 'stand-in-small', effort: 'high' })
+      expect(optionSets(s.state)).toEqual(['model=stand-in-small', 'thinking=high'])
+      expect(metaModels(s.events).at(-1)).toBe('stand-in-small')
+      expect(efforts(s.events)).toEqual(['high'])
+    })
+
+    it('a session loaded back keeps its own model and level, whatever the launch names', async () => {
+      const state = tmp()
+      const first = await vibe({ model: 'stand-in-small', effort: 'high' }, { state })
+      const id = conversationOf(first)
+      await first.adapter.kill(first.handle)
+      const before = optionSets(state)
+      const again = await vibe({ resume: id, model: 'stand-in-large', effort: 'low' }, { state })
+      expect(methods(state)).toContain('session/load')
+      expect(optionSets(state)).toEqual(before)
+      expect(metaModels(again.events)).toEqual(['stand-in-small'])
+      expect(efforts(again.events)).toEqual(['high'])
+      expect(errors(again.events)).toEqual([])
+    })
+
+    it('a resume Vibe refuses opens a new session, set to the model and the level named', async () => {
+      const state = tmp()
+      const s = await vibe(
+        { resume: '7d0c3f4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f', model: 'stand-in-small', effort: 'high' },
+        { state }
+      )
+      expect(methods(state)).toEqual(expect.arrayContaining(['session/load', 'session/new']))
+      expect(optionSets(state)).toEqual(['model=stand-in-small', 'thinking=high'])
+      expect(metaModels(s.events).at(-1)).toBe('stand-in-small')
+      expect(efforts(s.events)).toEqual(['high'])
+    })
+
+    it('a level last picked that the model does not list is dropped, saying nothing', async () => {
+      const s = await vibe({ model: 'stand-in-small', effort: 'medium' })
+      expect(optionSets(s.state)).toEqual(['model=stand-in-small'])
+      expect(efforts(s.events)).toEqual(['low'])
+      expect(errors(s.events)).toEqual([])
+    })
+  })
+
+  describe('the context meter', () => {
+    const usage = (events: SessionEvent[]): unknown[] =>
+      events.filter((e) => e.type === 'context_usage')
+
+    it("says the session's figure at its start, and the new one after each turn", async () => {
+      const s = await vibe({})
+      expect(usage(s.events)).toEqual([{ type: 'context_usage', used: 0, window: 400000 }])
+      await turn(s, 'hello')
+      await turn(s, 'again')
+      expect(usage(s.events)).toEqual([
+        { type: 'context_usage', used: 0, window: 400000 },
+        { type: 'context_usage', used: 1200, window: 400000 },
+        { type: 'context_usage', used: 2400, window: 400000 }
+      ])
+      // Said before the turn ended, as Vibe says it ahead of the answer.
+      const at = s.events.findIndex(
+        (e) => e.type === 'context_usage' && (e as { used: number }).used === 2400
+      )
+      expect(s.events.slice(at).some((e) => e.type === 'state_change' && e.state === 'done')).toBe(
+        true
+      )
+    })
+
+    it('a session loaded back says the figure it was left on', async () => {
+      // Vibe says it while the load replays: the session's figure, not a
+      // line of its conversation.
+      const state = tmp()
+      const first = await vibe({}, { state })
+      await turn(first, 'hello')
+      const id = conversationOf(first)
+      await first.adapter.kill(first.handle)
+      const again = await vibe({ resume: id }, { state })
+      expect(usage(again.events)).toEqual([{ type: 'context_usage', used: 1200, window: 400000 }])
+    })
+  })
+})
+
+describe('usage_update, as the context meter reads it', () => {
+  /** An agent that opens one session and then says four figures. */
+  const AGENT = `
+const send = (f) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...f }) + '\\n')
+const usage = (u) => send({ method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'usage_update', ...u } } })
+let pending = ''
+process.stdin.on('data', (chunk) => {
+  pending += chunk
+  let end
+  while ((end = pending.indexOf('\\n')) !== -1) {
+    const f = JSON.parse(pending.slice(0, end))
+    pending = pending.slice(end + 1)
+    if (f.method === 'initialize') send({ id: f.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+    else if (f.method === 'session/new') {
+      send({ id: f.id, result: { sessionId: 's1' } })
+      setTimeout(() => {
+        usage({ used: 10, size: 0 })
+        usage({ used: 20 })
+        usage({ used: '30', size: 100 })
+        usage({ used: 40, size: 100 })
+      }, 50)
+    } else if (f.id !== undefined) send({ id: f.id, result: {} })
+  }
+})
+process.stdin.on('end', () => process.exit(0))
+`
+
+  it('gives the window its size, none for a size of 0 or none, and nothing for a figure that is no number', async () => {
+    const adapter = new AcpAdapter({ id: 'vibe-chat', provider: 'vibe', label: 'Vibe' })
+    const id = `acp-${++sequence}`
+    adapter.configure(id, { command: [process.execPath, '-e', AGENT], env: { ...process.env } })
+    const handle = await adapter.spawn({
+      id,
+      provider: 'vibe',
+      transport: 'events',
+      cwd: tmp(),
+      windowKey: 'w',
+      state: 'idle',
+      createdAt: 0,
+      adapterId: 'vibe-chat',
+      title: 'Vibe',
+      options: {}
+    })
+    live.push({ adapter, handle })
+    const events: SessionEvent[] = []
+    adapter.on(handle, 'stream', (stream) => {
+      if (stream.kind === 'event') events.push(stream.event)
+    })
+    adapter.ready(handle)
+    const usage = (): unknown[] => events.filter((e) => e.type === 'context_usage')
+    await expect.poll(() => usage().length).toBe(3)
+    expect(usage()).toEqual([
+      { type: 'context_usage', used: 10, window: null },
+      { type: 'context_usage', used: 20, window: null },
+      { type: 'context_usage', used: 40, window: 100 }
+    ])
+  })
+})
+
+describe('withThrowawaySession: a session opened to be asked, never run', () => {
+  /** The stand-in, started through a shell that writes its pid first. */
+  const launch = (
+    env: Record<string, string> = {}
+  ): { launch: AcpLaunch; state: string; pid: () => number } => {
+    const state = tmp()
+    const pidFile = join(state, 'pid')
+    return {
+      state,
+      launch: {
+        command: [
+          '/bin/sh',
+          '-c',
+          `echo $$ > '${pidFile}'; exec '${process.execPath}' '${STAND_IN}' acp`
+        ],
+        env: { ...process.env, ACP_STAND_IN_STATE: state, ACP_STAND_IN_VIBE: '1', ...env }
+      },
+      pid: () => Number(readFileSync(pidFile, 'utf8').trim())
+    }
+  }
+
+  it('hands the opened session to the read, sends no prompt, and stops the agent once it answered', async () => {
+    const s = launch()
+    const answer = await withThrowawaySession(s.launch, tmp(), async (session) => {
+      expect(acpModelOptions(session.opened.configOptions).map((m) => m.id)).toEqual([
+        'stand-in-large',
+        'stand-in-small'
+      ])
+      return session.request('_account/read', { sessionId: session.sessionId })
+    })
+    expect(answer).toMatchObject({ status: 'ready' })
+    const sent = frames(s.state).map((f) => f.method)
+    expect(sent).toEqual(['initialize', 'session/new', '_account/read'])
+    expect(frames(s.state)[1].params?.mcpServers).toEqual([])
+    expect(alive(s.pid())).toBe(false)
+  })
+
+  it('stops the agent when the read throws, and rejects with its error', async () => {
+    const s = launch()
+    await expect(
+      withThrowawaySession(s.launch, tmp(), async () => {
+        throw new Error('read failed')
+      })
+    ).rejects.toThrow('read failed')
+    expect(alive(s.pid())).toBe(false)
+    expect(frames(s.state).some((f) => f.method === 'session/prompt')).toBe(false)
+  })
+
+  it("rejects with the agent's own code when it refuses session/new, and stops it", async () => {
+    for (const [refuse, code] of [
+      ['auth', -32000],
+      ['config', -31002]
+    ] as const) {
+      const s = launch({ ACP_STAND_IN_REFUSE: refuse })
+      const read = vi.fn(async () => 'read')
+      const error = await withThrowawaySession(s.launch, tmp(), read).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(AcpRpcError)
+      expect((error as AcpRpcError).code).toBe(code)
+      expect(read).not.toHaveBeenCalled()
+      expect(alive(s.pid())).toBe(false)
+    }
+  })
+
+  it('rejects at its time limit, and stops the agent', async () => {
+    const s = launch({ ACP_STAND_IN_SLOW_NEW: '5000' })
+    const started = Date.now()
+    await expect(withThrowawaySession(s.launch, tmp(), async () => 'read', 300)).rejects.toThrow(
+      'The agent did not answer in time'
+    )
+    expect(Date.now() - started).toBeLessThan(4000)
+    expect(alive(s.pid())).toBe(false)
   })
 })
 

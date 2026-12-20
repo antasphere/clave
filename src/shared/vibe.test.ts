@@ -11,6 +11,7 @@ import {
   vibeAcpProgram,
   vibeChatMode,
   vibeChatPick,
+  vibeLaunchModels,
   vibeSessionDir,
   vibeTrustNotice
 } from './vibe'
@@ -336,5 +337,24 @@ describe('what a Vibe chat says of a folder Vibe does not trust', () => {
 describe('the way a signed-out Vibe chat says to sign in', () => {
   it('names vibe --setup', () => {
     expect(VIBE_SIGN_IN_HINT).toContain('vibe --setup')
+  })
+})
+
+describe('the rows a Vibe launch offers', () => {
+  it("puts Vibe's own default first, with no id, then each model by its alias and its name", () => {
+    expect(
+      vibeLaunchModels([
+        { id: 'model-a', label: 'Model A' },
+        { id: 'model-b', label: 'Model B' }
+      ])
+    ).toEqual([
+      { id: null, label: 'Default', family: 'Default' },
+      { id: 'model-a', label: 'Model A', family: 'Model A' },
+      { id: 'model-b', label: 'Model B', family: 'Model B' }
+    ])
+  })
+
+  it('offers the default alone when Vibe lists no model', () => {
+    expect(vibeLaunchModels([])).toEqual([{ id: null, label: 'Default', family: 'Default' }])
   })
 })

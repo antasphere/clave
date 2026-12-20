@@ -10,7 +10,7 @@
  * only the account's read is canned, and the bridge is a fake that lets the
  * test push the change as main does.
  */
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const g = vi.hoisted(() => {
   const store = new Map<string, string>()
@@ -63,7 +63,23 @@ const g = vi.hoisted(() => {
       severity: 'critical'
     }
   ]
-  return { modelChanged, windows }
+  /** Vibe's read: its one monthly window, unless a test sets others. */
+  const vibe = {
+    windows: [
+      {
+        key: 'vibe-monthly',
+        label: 'Monthly · Pro',
+        kind: 'monthly',
+        scope: null as string | null,
+        usedPercentage: 42,
+        resetsAt: Date.now() + 9 * 86_400_000,
+        severity: null
+      }
+    ]
+  }
+  /** The turn-end reads, recorded rather than run. */
+  const turnReads = { vibe: 0, antigravity: 0 }
+  return { modelChanged, windows, vibe, turnReads }
 })
 
 vi.mock('../../store/usage-store', async (original) => {
@@ -90,7 +106,10 @@ vi.mock('../../store/usage-store', async (original) => {
           severity: null
         }))
       }
-    })
+    }),
+    useVibeUsageStore: () => ({ ...read, data: { windows: g.vibe.windows } }),
+    refreshVibeUsageAfterTurn: () => void g.turnReads.vibe++,
+    refreshAntigravityUsageAfterTurn: () => void g.turnReads.antigravity++
   }
 })
 // The usage per connection (PRDCT-4551), read live as the session store is.
@@ -110,11 +129,17 @@ vi.mock('../../store/session-store', async (original) => {
   )
   return { ...real, useSessionStore: live }
 })
+// The panel's painted ground is a canvas, which no test here looks at.
+vi.mock('../ui/BrandField', () => ({ BrandField: () => null }))
 vi.mock('../../lib/switch-account', () => ({
   accountForLaunch: () => ({ id: 'default', label: 'Default' })
 }))
 
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { resourceKey } from '@clave/contract/fleet'
+import { withFakeDom } from '../../lib/fake-dom'
 import { useSessionStore } from '../../store/session-store'
 import { initServedToolsEvents } from '../../lib/served-events'
 import { SidebarFooter } from './SidebarFooter'
@@ -294,4 +319,94 @@ it('an Antigravity tab shows the group of models its model draws on', () => {
   }
   expect(on('gemini-4-neon')).toBe('Gemini')
   expect(on('claude-opus-5-5')).toBe('Claude/GPT')
+})
+
+it("a Vibe tab shows the headroom of Vibe's monthly window, named Vibe", () => {
+  useSessionStore.setState({
+    sessions: [
+      {
+        id: 'tab',
+        cwd: '/repo',
+        sessionType: 'local',
+        vibeMode: true,
+        model: 'devstral-2'
+      } as never
+    ],
+    focusedSessionId: 'tab'
+  })
+  const html = renderToStaticMarkup(<SidebarFooter />)
+  const line = /<button[^>]*data-usage-provider="vibe"[^>]*>.*?<\/button>/.exec(html)?.[0]
+  expect(line).toContain('data-usage-cap="Monthly · Pro"')
+  expect(line).toContain('58% left')
+  expect(line).toContain('· Vibe · Monthly · Pro')
+  // Never Claude's caps for a Vibe tab.
+  expect(html).not.toContain('data-usage-provider="claude"')
+})
+
+it('a Vibe tab reads every window Vibe reports, whatever model the tab is on', () => {
+  const before = g.vibe.windows
+  g.vibe.windows = [
+    { ...before[0], usedPercentage: 10 },
+    { ...before[0], key: 'vibe-other', label: 'Other', scope: 'Other', usedPercentage: 90 }
+  ]
+  try {
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'tab',
+          cwd: '/repo',
+          sessionType: 'local',
+          vibeMode: true,
+          model: 'devstral-2'
+        } as never
+      ],
+      focusedSessionId: 'tab'
+    })
+    expect(capShown()).toBe('Other')
+  } finally {
+    g.vibe.windows = before
+  }
+})
+
+describe('a turn that ends reads the usage of its agent again', () => {
+  /** The foot mounted (its turn-end watch is an effect), then a tab of
+   *  `flag` on `id` working and back to idle; what that ending read. */
+  const turnEndsOn = async (
+    id: string,
+    flag: 'vibeMode' | 'antigravityMode'
+  ): Promise<{ vibe: number; antigravity: number }> => {
+    g.turnReads.vibe = 0
+    g.turnReads.antigravity = 0
+    const tab = (agentState: string): never =>
+      ({ id, cwd: '/repo', sessionType: 'local', [flag]: true, agentState }) as never
+    useSessionStore.setState({ sessions: [tab('idle')], focusedSessionId: null })
+    await withFakeDom(async (document) => {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container as unknown as HTMLElement)
+      try {
+        await act(async () => root.render(<SidebarFooter />))
+        await act(async () => useSessionStore.setState({ sessions: [tab('working')] }))
+        await act(async () => useSessionStore.setState({ sessions: [tab('idle')] }))
+      } finally {
+        await act(async () => root.unmount())
+      }
+    })
+    return { ...g.turnReads }
+  }
+
+  it("a local Vibe tab's turn reads Vibe's usage once", async () => {
+    expect(await turnEndsOn('tab', 'vibeMode')).toEqual({ vibe: 1, antigravity: 0 })
+  })
+
+  it("a server's Vibe tab's turn reads nothing of this Mac's Vibe", async () => {
+    expect(await turnEndsOn(resourceKey('session', 'studio-box', 'tab'), 'vibeMode')).toEqual({
+      vibe: 0,
+      antigravity: 0
+    })
+  })
+
+  it("an Antigravity tab's turn still reads Antigravity's, never Vibe's", async () => {
+    expect(await turnEndsOn('tab', 'antigravityMode')).toEqual({ vibe: 0, antigravity: 1 })
+  })
 })

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionRecord } from '@clave/contract/sessions'
 import type {
   CatalogModelView,
@@ -139,6 +139,91 @@ describe('standaloneLaunchFacts', () => {
     expect(await standaloneLaunchFacts(deps({ codexModels: async () => [] })).models('codex')).toBe(
       'unavailable'
     )
+  })
+  describe('Antigravity and Vibe, each from its own CLI within a budget', () => {
+    const VIBE = [
+      {
+        id: 'devstral-2',
+        label: 'Devstral 2',
+        efforts: [
+          { id: 'low', label: 'Low' },
+          { id: 'high', label: 'High' },
+          { id: 'max', label: 'Max' }
+        ]
+      },
+      {
+        id: 'mistral-medium',
+        label: 'Mistral Medium',
+        efforts: [
+          { id: 'off', label: 'Off' },
+          { id: 'high', label: 'High' }
+        ]
+      }
+    ]
+    const AGY = [{ id: 'gemini-4-pro', label: 'Gemini 4 Pro' }]
+    const settlesIn = <T>(ms: number, value: T): Promise<T> =>
+      new Promise((resolve) => setTimeout(() => resolve(value), ms))
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('offers Vibe’s Default, then each model it lists by its alias', async () => {
+      const vibeModels = vi.fn(async () => VIBE)
+      expect(await standaloneLaunchFacts(deps({ vibeModels })).models('vibe')).toEqual([
+        { id: null, label: 'Default', family: 'Default' },
+        { id: 'devstral-2', label: 'Devstral 2', family: 'Devstral 2' },
+        { id: 'mistral-medium', label: 'Mistral Medium', family: 'Mistral Medium' }
+      ])
+      expect(vibeModels).toHaveBeenCalledWith('/home/me')
+    })
+
+    it('says Vibe’s models are unavailable when the server reads none, the read fails or lists nothing', async () => {
+      expect(await standaloneLaunchFacts(deps()).models('vibe')).toBe('unavailable')
+      const failing = deps({ vibeModels: async () => Promise.reject(new Error('signed out')) })
+      expect(await standaloneLaunchFacts(failing).models('vibe')).toBe('unavailable')
+      expect(await standaloneLaunchFacts(deps({ vibeModels: async () => [] })).models('vibe')).toBe(
+        'unavailable'
+      )
+    })
+
+    it('waits three seconds for Vibe’s list as for Antigravity’s, then says unavailable', async () => {
+      vi.useFakeTimers()
+      const both = (ms: number): StandaloneLaunchDeps =>
+        deps({
+          vibeModels: () => settlesIn(ms, VIBE),
+          antigravityModels: () => settlesIn(ms, AGY)
+        })
+      // At 2.9 seconds both lists are in time.
+      const early = standaloneLaunchFacts(both(2_900))
+      const vibeEarly = early.models('vibe')
+      const agyEarly = early.models('antigravity')
+      await vi.advanceTimersByTimeAsync(2_900)
+      expect(await vibeEarly).toHaveLength(3)
+      expect(await agyEarly).toHaveLength(2)
+      // At 3.1 seconds both are late.
+      const late = standaloneLaunchFacts(both(3_100))
+      const vibeLate = late.models('vibe')
+      const agyLate = late.models('antigravity')
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(await vibeLate).toBe('unavailable')
+      expect(await agyLate).toBe('unavailable')
+    })
+
+    it('keeps Antigravity’s row on its own list, whatever Vibe lists', async () => {
+      const vibeModels = vi.fn(async () => VIBE)
+      const antigravityModels = vi.fn(async () => AGY)
+      const launch = standaloneLaunchFacts(deps({ vibeModels, antigravityModels }))
+      expect(await launch.models('antigravity')).toEqual([
+        { id: null, label: 'Default', family: 'Default' },
+        { id: 'gemini-4-pro', label: 'Gemini 4 Pro', family: 'Gemini 4 Pro' }
+      ])
+      expect(vibeModels).not.toHaveBeenCalled()
+      await launch.models('vibe')
+      expect(antigravityModels).toHaveBeenCalledTimes(1)
+      expect(await standaloneLaunchFacts(deps({ vibeModels })).models('antigravity')).toBe(
+        'unavailable'
+      )
+    })
   })
   it('answers Pi’s Default and the distinct models its profiles pin', async () => {
     expect(await standaloneLaunchFacts(deps()).models('pi')).toEqual([

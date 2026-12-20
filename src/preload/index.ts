@@ -2977,6 +2977,10 @@ const electronAPI = {
     ipc: (options) => ipcRenderer.invoke('usage:get-antigravity-limits', options),
     server: ({ api }, options) => api.settings.usage.readAntigravity(options).then(loose<UsageRead>)
   }),
+  getVibeUsageLimits: viaServer<[{ force?: boolean }?], UsageRead>({
+    ipc: (options) => ipcRenderer.invoke('usage:get-vibe-limits', options),
+    server: ({ api }, options) => api.settings.usage.readVibe(options).then(loose<UsageRead>)
+  }),
   getCodexUsageSnapshot: viaServer<[], Record<string, UsageRead>>({
     ipc: () => ipcRenderer.invoke('usage:codex-snapshot'),
     server: ({ api }) => api.settings.usage.codexSnapshot().then(loose<Record<string, UsageRead>>)
