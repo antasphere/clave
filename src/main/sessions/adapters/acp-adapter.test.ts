@@ -3246,6 +3246,62 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
       expect(quiet(again.events)).toEqual([])
     })
 
+    it('a message written in the quiet between two turns has no such line: Vibe is on no turn then', async () => {
+      // After the prompt's turn, and after a turn Vibe started: both quiets.
+      const s = await vibe(
+        {},
+        {
+          agent: { ...goals, goals: { ...goals.goals!, goalQuietMs: 8000 } },
+          env: { ACP_STAND_IN_GOAL_GAP_MS: '2600' }
+        }
+      )
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => textAt(s.events, 'Turn 1: the first step.'), { timeout: 4000 })
+        .toBeGreaterThan(-1)
+      await wait(1300)
+      expect(textAt(s.events, 'Turn 2: ')).toBe(-1)
+      s.adapter.write(s.handle, { type: 'user_message', text: 'hello there' })
+      await expect
+        .poll(() => textAt(s.events, 'one step done, the goal stays active.'), { timeout: 8000 })
+        .toBeGreaterThan(-1)
+      expect(quiet(s.events)).toEqual([])
+      // The text of that turn is still open, and nothing more has come for over a second.
+      await wait(1300)
+      expect(textAt(s.events, 'Turn 3: ')).toBe(-1)
+      s.adapter.write(s.handle, { type: 'user_message', text: 'hello again' })
+      await expect.poll(() => goalsSaid(s.events).at(-1), { timeout: 12000 }).toBe('complete')
+      expect(quiet(s.events)).toEqual([])
+    }, 20_000)
+
+    it('Stop pressed twice on the same turn is one stop: paused once, said once', async () => {
+      const s = await vibe(
+        {},
+        {
+          agent: { ...goals, goals: { ...goals.goals!, settleMs: 700 } },
+          env: { ACP_STAND_IN_GOAL_TOOL_MS: '3000' }
+        }
+      )
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => calls(s.events).includes('bash: sleep 6'), { timeout: 4000 })
+        .toBe(true)
+      s.adapter.write(s.handle, { type: 'interrupt' })
+      // Vibe answered the first stop (its call failed); the second comes before it has settled.
+      await expect
+        .poll(() => s.events.some((e) => e.type === 'tool_result' && e.error === true), {
+          timeout: 2000
+        })
+        .toBe(true)
+      s.adapter.write(s.handle, { type: 'interrupt' })
+      // Settled on the first stop's answer, not after a new wait for a turn to stop.
+      await expect.poll(() => done(s.events), { timeout: 1300 }).toBe(true)
+      expect(cancels(s.state)).toBe(2)
+      expect(goalsSaid(s.events)).toEqual(['active', 'paused'])
+      expect(quiet(s.events)).toEqual([VIBE_GOAL_PAUSED_NOTICE])
+      expect(s.events.filter((e) => e.type === 'turn_interrupted')).toHaveLength(1)
+    })
+
     it("a message written before any work of Vibe's own has no such line under it", async () => {
       const s = await goalChat()
       await turn(s, 'hello')
@@ -3325,6 +3381,20 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
       ).toBe(true)
       expect(s.events.filter((e) => e.type === 'goal')).toEqual([
         { type: 'goal', goal: { objective: 'ship it in one turn', status: 'active' } },
+        { type: 'goal', goal: { objective: 'ship it in one turn', status: 'complete' } }
+      ])
+    })
+
+    it('a goal that was met and then read as none comes back met in a conversation loaded back', async () => {
+      const state = tmp()
+      const first = await goalChat({}, {}, state)
+      first.adapter.write(first.handle, { type: 'user_message', text: '/goal ship it in one turn' })
+      await expect.poll(() => done(first.events), { timeout: 4000 }).toBe(true)
+      await turn(first, 'goal status')
+      const id = conversationOf(first)
+      await first.adapter.kill(first.handle)
+      const again = await goalChat({}, { resume: id }, state)
+      expect(again.events.filter((e) => e.type === 'goal')).toEqual([
         { type: 'goal', goal: { objective: 'ship it in one turn', status: 'complete' } }
       ])
     })

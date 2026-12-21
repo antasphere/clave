@@ -1653,9 +1653,11 @@ export class AcpAdapter implements SessionAdapter {
     this.armOwnTimer(state)
   }
 
-  /** The agent showed work a moment ago, or a call of its turn is open. */
+  /** The agent showed work a moment ago, or a call of its turn is open. Text
+   *  left open says nothing: a turn's last answer stays open until the next
+   *  turn's first frame, through the whole quiet between the two. */
   private atWork(state: HandleState): boolean {
-    return state.openCalls.size > 0 || state.textOpen || Date.now() - state.lastFrameAt < 1_000
+    return state.openCalls.size > 0 || Date.now() - state.lastFrameAt < 1_000
   }
 
   private sendCancel(state: HandleState): void {
@@ -2259,9 +2261,12 @@ export class AcpAdapter implements SessionAdapter {
             ...(status === 'failed' ? { error: true } : {})
           }
         })
-      // The goal as the conversation last said it, told once the load is over.
+      // The goal as the conversation last said it, told once the load is
+      // over. A goal that was met stays what the last goal came to when the
+      // agent, asked later, read none: the rule of the live stream (`toolEnd`).
       const goal = this.goals?.read(update)
-      if (goal !== undefined) state.goal = goal
+      if (goal !== undefined && !(goal === null && state.goal?.status === 'complete'))
+        state.goal = goal
       return
     }
     if (kind === 'available_commands_update') this.storeCommands(state, update)
