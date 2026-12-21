@@ -127,6 +127,7 @@ import {
   resolveAntigravityMode
 } from '../shared/antigravity-mode'
 import {
+  VIBE_GOAL_BUSY_NOTICE,
   VIBE_GOAL_PAUSED_NOTICE,
   VIBE_GOAL_STOPPED_NOTICE,
   VIBE_LADDER,
@@ -216,7 +217,8 @@ const vibeChatAdapter = new AcpAdapter({
   goals: {
     read: vibeGoal,
     pausedNotice: VIBE_GOAL_PAUSED_NOTICE,
-    stoppedNotice: VIBE_GOAL_STOPPED_NOTICE
+    stoppedNotice: VIBE_GOAL_STOPPED_NOTICE,
+    busyNotice: VIBE_GOAL_BUSY_NOTICE
   }
 })
 sessionManager.registerAdapter(vibeChatAdapter)

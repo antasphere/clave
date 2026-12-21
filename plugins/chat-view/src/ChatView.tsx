@@ -773,7 +773,7 @@ export function ChatView({
         dispatchSubagents(replace ? { sync: page.items } : { items: page.items })
         setBefore(page.before)
         setTruncated(incomplete)
-        for (const event of standingStatus(page.items)) dispatchStatus(event)
+        for (const event of standingStatus(page.items, replace)) dispatchStatus(event)
         setPast('read')
       },
       event: ({ event, at, current }) => {

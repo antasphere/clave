@@ -61,7 +61,10 @@ export interface TerminalStatus {
   /** The model's context window, once a turn's result has named it. */
   contextWindow: number | null
   /** The goal the agent works on by itself, as it last said it (PRDCT-6853);
-   *  null while the conversation has none. */
+   *  null while the conversation has none. Told live at each change, by the
+   *  host to a window that subscribes (`SessionManager.current`), and read
+   *  off the newest page of the past by a view opened later in a window that
+   *  was subscribed already, which the host tells nothing (`standingStatus`). */
   goal: SessionGoal | null
   agents: SubAgent[]
   /** Activity seen for a parent before the agent itself was known. */
@@ -78,15 +81,17 @@ export const emptyStatus: TerminalStatus = {
   activity: {}
 }
 
-/** What a page of the past says of the status that outlives its turns: the
- *  last word on how full the context is, and the last one on the goal. Each
- *  view hands them to `reduceStatus` when it draws a page. */
-export function standingStatus(items: readonly HistoryItem[]): SessionEvent[] {
+/** What a page of the past says of the status that outlives its turns: its
+ *  last word on how full the context is, and, from the newest page alone
+ *  (`newest`: the one that replaces what the view held), its last word on the
+ *  goal. An earlier page a reader scrolls back to holds an earlier goal, and
+ *  must never say it over the current one. */
+export function standingStatus(items: readonly HistoryItem[], newest: boolean): SessionEvent[] {
   const last = (type: SessionEvent['type']): SessionEvent[] => {
     const item = items.findLast((entry) => entry.event.type === type)
     return item ? [item.event] : []
   }
-  return [...last('context_usage'), ...last('goal')]
+  return [...last('context_usage'), ...(newest ? last('goal') : [])]
 }
 
 /** The goal's status as the chip says it. */

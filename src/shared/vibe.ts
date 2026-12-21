@@ -296,3 +296,9 @@ export const VIBE_GOAL_PAUSED_NOTICE =
  *  goal on Vibe's side, and its protocol binary says none of them. */
 export const VIBE_GOAL_STOPPED_NOTICE =
   'Vibe stopped working on the goal and did not say why (a budget reached, a usage limit, or turns without progress). Ask it for the status of the goal.'
+
+/** What the chat says under a message written while Vibe is at work on a
+ *  turn it started itself: Vibe ends that turn before it reads the message,
+ *  and nothing on the stream says where that turn stops. */
+export const VIBE_GOAL_BUSY_NOTICE =
+  'Vibe finishes the turn it is on before it reads this message. What it writes until then belongs to that turn, not to an answer.'

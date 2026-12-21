@@ -99,8 +99,12 @@
 // interrupt`) and leaves the goal paused; a prompt sent during such a turn
 // waits for its end, and the agent's turns start again after it while the
 // goal is active (`ask first`: the first such turn asks an approval for its
-// call). A goal the session already has, unfinished, is refused.
-// `goal status` reads it with `vibe.get_goal`. A session loaded back replays
+// call; `ask unseen`: for a call no frame showed). A prompt cancelled while
+// it waited behind such a turn answers `cancelled` and is never started. A
+// goal the session already has, unfinished, is refused.
+// `goal status` reads it with `vibe.get_goal` (none once it is complete);
+// `goal cleared` reads none, as after a clear in Vibe's own terminal. Every
+// answer's chunks carry its `messageId`. A session loaded back replays
 // the goal's calls and comes back with an active goal paused;
 // `ACP_STAND_IN_GOAL_RESUME=1` then carries on, by itself, the turn the close
 // cut short, as Vibe does.
@@ -611,10 +615,12 @@ function goalStatus(sessionId, status, reason, said = false) {
   return next
 }
 const ownUsage = (sessionId) => vibeUsage(sessionId, readMeta(sessionId).used ?? 0)
-const reasoning = (sessionId) =>
+const newAnswer = () => randomBytes(8).toString('hex')
+const reasoning = (sessionId, answer = newAnswer()) =>
   update(sessionId, {
     sessionUpdate: 'agent_thought_chunk',
-    content: { type: 'text', text: 'Thinking about the next step.' }
+    content: { type: 'text', text: 'Thinking about the next step.' },
+    messageId: `reasoning-${answer}-0`
   })
 /** The next turn the agent starts by itself, a gap after the one before,
  *  while the goal is active and no prompt runs. */
@@ -635,9 +641,19 @@ async function ownTurn(sessionId, n) {
   const turn = { cancelled: false }
   turn.over = new Promise((resolve) => (turn.end = resolve))
   ownTurns.set(sessionId, turn)
+  // Each model answer is a message of its own, named on its chunks.
+  let answer = newAnswer()
   const say = (text) => {
-    update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+    update(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text },
+      messageId: `assistant-${answer}`
+    })
     record(sessionId, { kind: 'agent', text })
+  }
+  const think = () => {
+    answer = newAnswer()
+    if (!objective.includes('no reasoning')) reasoning(sessionId, answer)
   }
   const finish = () => {
     ownUsage(sessionId)
@@ -645,12 +661,24 @@ async function ownTurn(sessionId, n) {
     ownTurns.delete(sessionId)
     turn.end()
   }
-  if (!objective.includes('no reasoning')) reasoning(sessionId)
+  think()
   ownUsage(sessionId)
   say(`Turn ${n}: `)
   if (n === 2) {
     const toolCallId = `effect-${randomBytes(8).toString('hex')}`
     const _meta = { tool_name: 'bash', effect_kind: 'shell' }
+    const ask = () =>
+      askClient('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId },
+        options: [
+          { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }
+        ]
+      })
+    // `ask unseen`: the approval comes for a call no frame showed, as Vibe
+    // asks for a sub-agent's call, which it never streams.
+    if (objective.includes('ask unseen')) await ask()
     update(sessionId, {
       sessionUpdate: 'tool_call',
       toolCallId,
@@ -662,15 +690,7 @@ async function ownTurn(sessionId, n) {
     })
     // `ask first`: the call waits on the person's approval, as a turn of a
     // goal does under a policy that asks.
-    if (objective.includes('ask first'))
-      await askClient('session/request_permission', {
-        sessionId,
-        toolCall: { toolCallId },
-        options: [
-          { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
-          { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }
-        ]
-      })
+    if (objective.includes('ask first')) await ask()
     await sleep(goalToolMs, turn)
     if (turn.cancelled) {
       // Vibe's own words for a call a stop cut short; the goal is paused.
@@ -694,7 +714,7 @@ async function ownTurn(sessionId, n) {
       rawOutput: { stdout: '', stderr: '', output: '', truncated: false },
       _meta
     })
-    if (!objective.includes('no reasoning')) reasoning(sessionId)
+    think()
     say('one step done, the goal stays active.')
     finish()
     if (!objective.includes('then stall')) startOwnTurnLater(sessionId, n + 1)
@@ -702,6 +722,7 @@ async function ownTurn(sessionId, n) {
   }
   say('the last step.')
   goalStatus(sessionId, 'complete', 'model', true)
+  think()
   say(' Goal complete.')
   finish()
 }
@@ -719,7 +740,15 @@ async function prompt(id, params) {
     Array.isArray(params.prompt) && params.prompt.some((b) => b && b.type === 'image')
   const turn = { cancelled: false }
   running.set(sessionId, turn)
-  if (ownTurns.has(sessionId)) await ownTurns.get(sessionId).over
+  if (ownTurns.has(sessionId)) {
+    await ownTurns.get(sessionId).over
+    // Cancelled while it waited: Vibe answers `cancelled` and never starts it.
+    if (turn.cancelled) {
+      running.delete(sessionId)
+      if (VIBE) vibeUsage(sessionId, readMeta(sessionId).used ?? 0)
+      return answer(id, { stopReason: 'cancelled' })
+    }
+  }
   record(sessionId, { kind: 'user', text, ...(hasPromptImages ? { hasImage: true } : {}) })
   const finish = (stopReason) => {
     running.delete(sessionId)
@@ -842,26 +871,36 @@ async function prompt(id, params) {
       created_at: now,
       updated_at: now
     }
-    if (!objective.includes('no reasoning')) reasoning(sessionId)
-    say('I will set the goal.')
-    record(sessionId, { kind: 'agent', text: agentText })
+    const answers = [newAnswer(), newAnswer()]
+    if (!objective.includes('no reasoning')) reasoning(sessionId, answers[0])
+    update(sessionId, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'I will set the goal.' },
+      messageId: `assistant-${answers[0]}`
+    })
+    record(sessionId, { kind: 'agent', text: 'I will set the goal.' })
     setGoal(sessionId, goal)
     goalCall(sessionId, 'vibe.create_goal', { objective }, goal)
     if (text.includes('held open')) {
       await sleep(20_000, turn)
       if (turn.cancelled) return finish('cancelled')
     }
-    if (!objective.includes('no reasoning')) reasoning(sessionId)
+    if (!objective.includes('no reasoning')) reasoning(sessionId, answers[1])
     update(sessionId, {
       sessionUpdate: 'agent_message_chunk',
-      content: { type: 'text', text: 'Turn 1: the first step.' }
+      content: { type: 'text', text: 'Turn 1: the first step.' },
+      messageId: `assistant-${answers[1]}`
     })
     record(sessionId, { kind: 'agent', text: 'Turn 1: the first step.' })
     if (objective.includes('in one turn')) goalStatus(sessionId, 'complete', 'model', true)
     return finish('end_turn')
   }
-  if (VIBE && text.includes('goal status')) {
-    goalCall(sessionId, 'vibe.get_goal', {}, goalOf(sessionId))
+  if (VIBE && (text.includes('goal status') || text.includes('goal cleared'))) {
+    // `goal cleared`: the person cleared it in Vibe's own terminal meanwhile.
+    if (text.includes('goal cleared')) setGoal(sessionId, null)
+    // A goal that was met is no longer the session's: Vibe reads none.
+    const current = goalOf(sessionId)
+    goalCall(sessionId, 'vibe.get_goal', {}, current?.status === 'complete' ? null : current)
     say(`The goal is ${goalOf(sessionId)?.status ?? 'not set'}.`)
     record(sessionId, { kind: 'agent', text: agentText })
     return finish('end_turn')
@@ -1305,16 +1344,23 @@ function load(id, params) {
         ]
       })
     } else if (turn.kind === 'goal') {
+      // As vibe-acp replays it: one `tool_call`, already completed.
+      const said = JSON.stringify({ goal: turn.goal, remaining_tokens: null, instructions: null })
       update(sessionId, {
         sessionUpdate: 'tool_call',
         toolCallId: turn.toolCallId,
         title: GOAL_TOOLS[turn.tool](turn.input),
         kind: 'other',
-        status: 'in_progress',
+        status: 'completed',
         rawInput: turn.input,
+        content: [{ type: 'content', content: { type: 'text', text: said } }],
+        rawOutput: {
+          type: 'success',
+          content: [{ type: 'text', text: said }],
+          structured_content: { goal: turn.goal, instructions: null, remaining_tokens: null }
+        },
         _meta: { tool_name: turn.tool, effect_kind: 'tool' }
       })
-      goalResult(sessionId, turn.toolCallId, turn.tool, turn.goal)
     } else if (turn.kind === 'script') {
       // Replayed as it was sent: the script after the call (PRDCT-4507).
       update(sessionId, {
@@ -1366,10 +1412,12 @@ function load(id, params) {
       goalStatus(sessionId, 'paused', 'suspended')
       if (process.env.ACP_STAND_IN_GOAL_RESUME === '1')
         setTimeout(() => {
-          reasoning(sessionId)
+          const resumed = newAnswer()
+          reasoning(sessionId, resumed)
           update(sessionId, {
             sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: 'Resuming after the restart.' }
+            content: { type: 'text', text: 'Resuming after the restart.' },
+            messageId: `assistant-${resumed}`
           })
           ownUsage(sessionId)
           ownUsage(sessionId)
