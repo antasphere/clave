@@ -468,10 +468,10 @@ describe('hover: the models, then who pays', () => {
   })
 
   it('lists the connections for a model, the suggested one badged, and launches on the one picked', async () => {
-    g.spent = new Set(['work:claude-opus-5-5'])
+    g.spent = new Set(['work:claude-opus-5-6'])
     const html = render()
-    const opus = html.slice(html.indexOf('data-harness-model="claude-opus-5-5"'))
-    const connections = opus.slice(0, opus.indexOf('data-harness-model="claude-fable-5-1[1m]"'))
+    const opus = html.slice(html.indexOf('data-harness-model="claude-opus-5-6"'))
+    const connections = opus.slice(0, opus.indexOf('data-harness-model="claude-opus-5-5"'))
     expect(connections).toMatch(/data-harness-connection="home" data-suggested="true"/)
     expect(connections).toContain('Suggested')
     expect(connections).toContain('Home headroom')
@@ -484,7 +484,7 @@ describe('hover: the models, then who pays', () => {
     expect(launched().setup).toEqual({
       kind: 'claude',
       dangerousMode: false,
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       claudeProfileId: 'home'
     })
   })

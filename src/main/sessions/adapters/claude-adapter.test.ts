@@ -749,6 +749,12 @@ it('lists the models by version, asking the CLI itself, starting a session that 
   // (PRDCT-4256, PRDCT-4257).
   await expect(listed).resolves.toEqual([
     {
+      id: 'claude-opus-5-6',
+      label: 'Opus 5.6',
+      hint: 'Earlier version',
+      resolved: 'claude-opus-5-6'
+    },
+    {
       id: 'claude-opus-5-5',
       label: 'Opus 5.5',
       hint: 'Default · Best for everyday, complex tasks',
@@ -767,7 +773,13 @@ it('lists the models by version, asking the CLI itself, starting a session that 
       hint: 'Earlier version',
       resolved: 'claude-fable-5'
     },
-    { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', resolved: 'claude-sonnet-5-5' },
+    { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', resolved: 'claude-sonnet-5-6' },
+    {
+      id: 'claude-sonnet-5-5',
+      label: 'Sonnet 5.5',
+      hint: 'Earlier version',
+      resolved: 'claude-sonnet-5-5'
+    },
     { id: 'claude-haiku-5-5', label: 'Haiku 5.5', resolved: 'claude-haiku-5-5' },
     {
       id: 'claude-haiku-4-5-20251001',
@@ -2237,15 +2249,20 @@ describe('the default resolved at ready (PRDCT-4256)', () => {
     const options = claudeModelOptions(real)
     expect(options.find((o) => o.id === 'default')).toBeUndefined()
     const { current, earlier } = foldModelOptions(options)
+    // This CLI predates Opus 5.6 and Sonnet 5.6: the table names them all the
+    // same, so they lead their families on every account, and the model the
+    // CLI's default still stands for (Opus 5.5) folds with its gloss kept.
     expect(current.map((o) => o.label)).toEqual([
-      'Opus 5.5',
+      'Opus 5.6',
       'Fable 5.2',
-      'Sonnet 5.5',
+      'Sonnet 5.6',
       'Haiku 5.5'
     ])
     expect(earlier.map((o) => o.label)).toEqual([
+      'Opus 5.5',
       'Fable 5.1',
       'Fable 5',
+      'Sonnet 5.5',
       'Haiku 4.5',
       'Sonnet 5',
       'Opus 5',
@@ -2255,12 +2272,25 @@ describe('the default resolved at ready (PRDCT-4256)', () => {
       'Sonnet 4.6'
     ])
     expect(current.map((o) => o.hint)).toEqual([
-      'Default · Best for everyday, complex tasks',
+      'For complex work and everyday tasks',
       'For your toughest challenges',
       'Most efficient for simpler tasks',
       'Fastest for quick answers'
     ])
-    for (const option of earlier) expect(option.hint).toBe('Earlier version')
+    for (const option of earlier)
+      expect(option.hint).toBe(
+        option.label === 'Opus 5.5'
+          ? 'Default · Best for everyday, complex tasks'
+          : 'Earlier version'
+      )
+    // A version the CLI does not list takes its family's levels.
+    expect(current.find((o) => o.label === 'Opus 5.6')?.efforts?.map((e) => e.id)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max'
+    ])
     // Haiku 4.5 is listed with no levels and takes none (the CLI applies no
     // effort to it): the effort chip must not offer its family's five (round 2).
     expect(earlier.find((o) => o.label === 'Haiku 4.5')).not.toHaveProperty('efforts')

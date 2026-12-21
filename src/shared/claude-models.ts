@@ -21,10 +21,14 @@ export interface ClaudeModel {
   window: number
 }
 export const CLAUDE_MODELS: readonly ClaudeModel[] = [
+  // Opus 5.6 and Sonnet 5.6 shipped on 2026-12-21 (the CLI lists them from
+  // 2.1.354); their windows are Anthropic's published figure, not yet measured.
+  { id: 'claude-opus-5-6', name: 'Opus 5.6', alias: 'opus', window: 1_000_000 },
   { id: 'claude-opus-5-5', name: 'Opus 5.5', alias: 'opus', window: 1_000_000 },
   { id: 'claude-fable-5-2[1m]', name: 'Fable 5.2', alias: 'fable', window: 1_000_000 },
   { id: 'claude-fable-5-1[1m]', name: 'Fable 5.1', alias: 'fable', window: 1_000_000 },
   { id: 'claude-fable-5[1m]', name: 'Fable 5', alias: 'fable', window: 1_000_000 },
+  { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', alias: 'sonnet', window: 1_000_000 },
   { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', alias: 'sonnet', window: 1_000_000 },
   // Measured off a turn's context_usage, 2026-11-17.
   { id: 'claude-haiku-5-5', name: 'Haiku 5.5', alias: 'haiku', window: 1_000_000 },
