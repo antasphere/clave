@@ -64,7 +64,7 @@ import { useSessionStore } from '../../../../src/renderer/src/store/session-stor
 import type { DigestLaunch } from '../../../../src/shared/exchange-digest'
 import { digestIdOf, usePageTitles, usePageTitleStore } from '../digest'
 import { EffortMenu } from '../EffortMenu'
-import { ContextMeter } from '../TerminalStatus'
+import { ContextMeter, GoalChip } from '../TerminalStatus'
 import { relaunchRequest, shownWork } from '../terminal-status'
 import { DropDrawing } from '../DropDrawing'
 import { PastFailed, PastTruncated } from '../EarlierLoading'
@@ -1443,6 +1443,7 @@ export function FolioView({
               used={status.contextUsed}
               window={status.contextWindow ?? claudeContextWindow(conversation.model)}
             />
+            <GoalChip variant="chat" goal={status.goal} />
           </span>
           <div className="chat-composer-controls">
             {conversation.permissionMode && (

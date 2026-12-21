@@ -91,10 +91,11 @@ import { useViewSessionStore } from '../../../src/renderer/src/views/session-sto
 import { acceptRung } from '../../../src/renderer/src/lib/account-policy'
 import { useLimitSentence } from './limit-words'
 import type { HistoryListEntry } from '../../../src/preload/index.d'
-import { ContextMeter } from './TerminalStatus'
+import { ContextMeter, GoalChip } from './TerminalStatus'
 import {
   emptyStatus,
   reduceStatus,
+  standingStatus,
   relaunchRequest,
   shownWork,
   type TerminalStatus
@@ -772,8 +773,7 @@ export function ChatView({
         dispatchSubagents(replace ? { sync: page.items } : { items: page.items })
         setBefore(page.before)
         setTruncated(incomplete)
-        const usage = page.items.findLast((item) => item.event.type === 'context_usage')
-        if (usage) dispatchStatus(usage.event)
+        for (const event of standingStatus(page.items, replace)) dispatchStatus(event)
         setPast('read')
       },
       event: ({ event, at, current }) => {
@@ -1597,6 +1597,7 @@ export function ChatView({
                 claudeContextWindow(conversation.model)
               }
             />
+            <GoalChip variant="chat" goal={status.goal} />
           </span>
           <div className="chat-composer-controls">
             {conversation.permissionMode && (

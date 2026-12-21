@@ -6956,6 +6956,53 @@ details[open] > .chat-approval-items {
   font-variant-numeric: tabular-nums;
 }
 
+/* The goal the agent works on by itself (PRDCT-6853): where it stands, then
+   the objective, cut to the room the row has. The status keeps its width; a
+   status that needs the person (paused, blocked, stopped) takes the warning
+   color, a goal worked on the primary text, a goal met the row's own. */
+.chat-goal,
+.term-goal {
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(var(--spacing) * 1.5);
+  min-width: 0;
+}
+.chat-goal-status {
+  flex-shrink: 0;
+}
+.chat-goal[data-status='active'] .chat-goal-status,
+.term-goal[data-status='active'] .chat-goal-status {
+  color: var(--text-primary);
+}
+.chat-goal:is(
+    [data-status='paused'],
+    [data-status='blocked'],
+    [data-status='limited'],
+    [data-status='stopped']
+  )
+  .chat-goal-status,
+.term-goal:is(
+    [data-status='paused'],
+    [data-status='blocked'],
+    [data-status='limited'],
+    [data-status='stopped']
+  )
+  .chat-goal-status {
+  color: var(--color-warning);
+}
+.chat-goal-objective {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  max-inline-size: calc(var(--spacing) * 64);
+  color: var(--text-tertiary);
+}
+/* The terminal view's status row drops an item rather than shrink it. */
+.term-goal .chat-goal-objective {
+  max-inline-size: calc(var(--spacing) * 48);
+}
+
 /* The footer's right end: the permission-mode chip, then the model's. */
 .chat-composer-controls {
   display: inline-flex;

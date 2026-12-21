@@ -10,6 +10,7 @@
  * where nothing was said does Vibe's own default apply.
  */
 import type { ModeLadder } from './mode-ladder'
+import type { CommandOption, SessionGoal } from './session-model'
 
 /** The policies, the strictest first: Vibe's own order (`vibe --help`). */
 export const VIBE_MODES = ['ask', 'accept-edits', 'smart-approve', 'auto-approve'] as const
@@ -222,3 +223,82 @@ export function vibeLaunchModels(
 export function vibeSessionDir(home: string, sessionId: string): string {
   return `${home.replace(/\/+$/, '')}/logs/session/unified/${sessionId}`
 }
+
+/** Vibe's goals as its protocol binary carries them (PRDCT-6853; measured on
+ *  vibe-acp 3.2.7, 21 December 2026). Its command list does not name `/goal`,
+ *  and no method reaches its `goal/set`: the text `/goal <objective>` reaches
+ *  the model as a plain message, and the model sets the goal with its own
+ *  tool. So the composer offers the command on Vibe's behalf, and the text it
+ *  inserts is sent as it is. */
+export const VIBE_OWN_COMMANDS: readonly CommandOption[] = [
+  {
+    name: 'goal',
+    description: 'Set a goal Vibe keeps working on, turn after turn, until it is met',
+    insert: '/goal '
+  }
+]
+
+/** The tools Vibe's model reads and changes the session's goal with, as a
+ *  call's `_meta.tool_name` names them. */
+const VIBE_GOAL_TOOLS: ReadonlySet<string> = new Set([
+  'vibe.create_goal',
+  'vibe.update_goal',
+  'vibe.get_goal'
+])
+const record = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+
+/** Vibe's word for where a goal stands, as Clave's. A budget and a plan's
+ *  allowance both read `limited`; a word this does not know reads `stopped`,
+ *  never `active`: a goal is shown as worked on only on Vibe's own word. */
+function vibeGoalStatus(said: unknown): SessionGoal['status'] {
+  switch (said) {
+    case 'active':
+    case 'paused':
+    case 'blocked':
+    case 'complete':
+      return said
+    case 'budget_limited':
+    case 'usage_limited':
+      return 'limited'
+    default:
+      return 'stopped'
+  }
+}
+
+/** The session's goal as a finished goal tool call says it, from the call's
+ *  `tool_call_update`: the goal, null when the tool says the session has
+ *  none, undefined when the update is not a goal tool's result (another
+ *  tool's, a call still running, one that failed). The result carries the
+ *  whole goal under `rawOutput.structured_content.goal`. */
+export function vibeGoal(update: unknown): SessionGoal | null | undefined {
+  const frame = record(update)
+  if (frame.status !== 'completed') return undefined
+  const tool = record(frame._meta).tool_name
+  if (typeof tool !== 'string' || !VIBE_GOAL_TOOLS.has(tool)) return undefined
+  const structured = record(record(frame.rawOutput).structured_content)
+  if (!('goal' in structured)) return undefined
+  if (structured.goal === null) return null
+  const goal = record(structured.goal)
+  if (typeof goal.objective !== 'string' || !goal.objective) return undefined
+  return { objective: goal.objective, status: vibeGoalStatus(goal.status) }
+}
+
+/** What the chat says when a stop paused the goal: Vibe resumes a goal on
+ *  the person's word alone, and its protocol binary carries none. */
+export const VIBE_GOAL_PAUSED_NOTICE =
+  "Vibe paused the goal when it was stopped. Only Vibe's own terminal or desktop app can resume it: a chat in Clave cannot, and Vibe refuses a new goal while this one is unfinished."
+
+/** What the chat says when Vibe went quiet on a goal it had not ended: a
+ *  budget, a plan's allowance or a run of turns without progress stops a
+ *  goal on Vibe's side, and its protocol binary says none of them. */
+export const VIBE_GOAL_STOPPED_NOTICE =
+  'Vibe stopped working on the goal and did not say why (a budget reached, a usage limit, or turns without progress). Ask it for the status of the goal.'
+
+/** What the chat says under a message written while Vibe is at work on a
+ *  turn it started itself: Vibe ends that turn before it reads the message,
+ *  and nothing on the stream says where that turn stops. */
+export const VIBE_GOAL_BUSY_NOTICE =
+  'Vibe finishes the turn it is on before it reads this message. What it writes until then belongs to that turn, not to an answer.'

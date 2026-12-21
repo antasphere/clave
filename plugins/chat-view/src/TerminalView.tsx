@@ -55,11 +55,12 @@ import { nextPermissionMode } from './permission-mode'
 import {
   emptyStatus,
   reduceStatus,
+  standingStatus,
   relaunchRequest,
   shownWork,
   type TerminalStatus
 } from './terminal-status'
-import { ContextMeter } from './TerminalStatus'
+import { ContextMeter, GoalChip } from './TerminalStatus'
 import { WorkCards } from './WorkCards'
 import { workStopFor } from './WorkMenu'
 import { AccountChip } from './AccountChip'
@@ -656,8 +657,7 @@ export function TerminalView({
         dispatchSubagents(replace ? { sync: page.items } : { items: page.items })
         setBefore(page.before)
         setTruncated(incomplete)
-        const usage = page.items.findLast((item) => item.event.type === 'context_usage')
-        if (usage) dispatchStatus(usage.event)
+        for (const event of standingStatus(page.items, replace)) dispatchStatus(event)
         setPast('read')
       },
       event: ({ event, at, current }) => {
@@ -1459,7 +1459,7 @@ export function TerminalView({
             items go in this order (useFitRow, the highest data-fit-drop
             first): the permission mode and the effort, rarely changed; then
             the folder (the pane header says it too) and the running count;
-            then the account; then the context. The model stays, and so do the
+            then the goal; then the account; then the context. The model stays, and so do the
             pin and attach buttons at the end. */}
         <div className="term-status" ref={statusRow}>
           <span className="term-cwd" title={session.cwd} data-fit-drop="5">
@@ -1521,6 +1521,11 @@ export function TerminalView({
           <span className="term-fit" data-fit-drop="3">
             <AccountChip sessionId={session.id} />
           </span>
+          {status.goal && (
+            <span className="term-fit" data-fit-drop="4">
+              <GoalChip goal={status.goal} />
+            </span>
+          )}
           <span className="term-status-end">
             <button
               type="button"

@@ -512,6 +512,18 @@ export const SessionEvent = Schema.Union(
         model: Schema.NullOr(Schema.String)
       })
     )
+  }),
+  /** The goal the session works on by itself, turn after turn (PRDCT-6853),
+   *  as the agent last said it, or null once it has none. Told whole at each
+   *  change. Mirrors `session-model.ts`. */
+  Schema.Struct({
+    type: Schema.Literal('goal'),
+    goal: Schema.NullOr(
+      Schema.Struct({
+        objective: Schema.String,
+        status: Schema.Literal('active', 'paused', 'blocked', 'complete', 'limited', 'stopped')
+      })
+    )
   })
 )
 export type SessionEvent = typeof SessionEvent.Type

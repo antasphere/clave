@@ -48,6 +48,10 @@ interface Entry {
    *  start, and showed neither until the next change. */
   effort: Extract<SessionEvent, { type: 'effort' }> | null
   mode: Extract<SessionEvent, { type: 'permission_mode' }> | null
+  /** The goal the session works on by itself, as the adapter last said it
+   *  (PRDCT-6853), held the way the mode is: a goal is said when it changes,
+   *  which a long run puts pages behind the one a late view reads. */
+  goal: Extract<SessionEvent, { type: 'goal' }> | null
   /** The messages the agent has not taken yet, as the adapter last listed
    *  them (PRDCT-4566), without what it handed back: held the way
    *  `background` is, so a view that opens while one waits shows it. */
@@ -179,6 +183,7 @@ export class SessionManager {
       meta: null,
       effort: null,
       mode: null,
+      goal: null,
       waiting: null,
       takes: null,
       calls: []
@@ -211,6 +216,7 @@ export class SessionManager {
           if (stream.kind === 'event' && stream.event.type === 'effort') entry.effort = stream.event
           if (stream.kind === 'event' && stream.event.type === 'permission_mode')
             entry.mode = stream.event
+          if (stream.kind === 'event' && stream.event.type === 'goal') entry.goal = stream.event
           if (stream.kind === 'event' && stream.event.type === 'waiting_messages') {
             entry.takes = stream.event.takes
             entry.waiting = stream.event.messages.length
@@ -555,6 +561,9 @@ export class SessionManager {
       ...(entry.effort ? [{ ...entry.effort }] : []),
       ...(entry.mode
         ? [{ ...entry.mode, modes: entry.mode.modes.map((option) => ({ ...option })) }]
+        : []),
+      ...(entry.goal
+        ? [{ ...entry.goal, goal: entry.goal.goal ? { ...entry.goal.goal } : null }]
         : []),
       {
         type: 'waiting_messages',
