@@ -16,6 +16,8 @@ Sessions are the core of Clave. Each session is an independent terminal running 
 
 Mistral Vibe has no default shortcut: start it from the launcher, or bind one in Settings → Keymaps. You can also create sessions from the **+** button in the sidebar.
 
+Mistral Vibe opens in a chat view or in its terminal, as your other agents do. A Vibe chat started with no approval level picked (Permissions left on Default in Settings → Harnesses, none chosen at launch) runs on the level Vibe's own settings give. A level you pick in the chat's permission mode menu is kept when the tab comes back after a restart.
+
 ## Session Status
 
 Each session shows a colored dot in the sidebar:

@@ -15,7 +15,7 @@ import {
 } from '../../../shared/session-model'
 import { isFileAttachment } from '../../../shared/attachments'
 import { splitModelLevel } from '../../../shared/antigravity'
-import { isAntigravityMode, stricterMode } from '../../../shared/antigravity-mode'
+import { holdsRung, isRung, strictestRung, type ModeLadder } from '../../../shared/mode-ladder'
 import { findExecutable, resolvePosixShellLaunch, shellSingleQuote } from '../../shell-launch'
 import type {
   SessionAdapter,
@@ -26,6 +26,7 @@ import type {
 } from '../adapter'
 import {
   AcpConnection,
+  AcpRpcError,
   JSON_RPC_METHOD_NOT_FOUND,
   object,
   type RpcId,
@@ -62,7 +63,7 @@ import type { LauncherFamily } from '../../../shared/agent-launch'
  * card, and a resumed session's `session/load` replay its history.
  */
 
-export interface AcpAgentSpec {
+interface AcpAgentBase {
   id: string
   provider: string
   label: string
@@ -72,11 +73,31 @@ export interface AcpAgentSpec {
   claveTools?: 'opencode' | 'acp-http'
   /** Static fallback for image support before or without `promptCapabilities.image`. */
   images?: boolean
-  /** The agent's `mode` option is its permission ladder and its
-   *  `thought_level` option the model's effort, as `agy acp`'s are: the chat
-   *  shows and switches both. Off for OpenCode, whose modes are its agents. */
-  sessionOptions?: boolean
+  /** What the answer that opened a session (`session/new`, `session/load`)
+   *  says under `_meta` that the person should read, in one sentence, or
+   *  null: an agent's own word (Vibe's, on a folder it does not trust). */
+  openNotice?: (meta: unknown) => string | null
+  /** What to do when the agent refuses a session for lack of a sign-in, said
+   *  in place of the agent's own sign-in method: Clave starts none over the
+   *  protocol. */
+  signInHint?: string
+  /** A session loaded back keeps the model and the level it ran on, and the
+   *  agent's own word on both is the one that holds (`vibe-acp`; its CLI says
+   *  the same of `--model` and `--thinking`: new sessions only). Neither is
+   *  set on a load: the launch's would undo a change made since in the
+   *  agent's own terminal, and a level last picked in another chat is not
+   *  this conversation's. Off, a load is set as a new session is (`agy acp`
+   *  opens every session, a loaded one included, on its defaults). */
+  keepsOnLoad?: boolean
 }
+/** The agent's `mode` option is its permission ladder and its `thought_level`
+ *  option the model's effort, as `agy acp`'s and `vibe-acp`'s are: the chat
+ *  shows and switches both. Off for OpenCode, whose modes are its agents. On,
+ *  the agent's own ladder comes with it, the strictest rung first
+ *  (`shared/mode-ladder.ts`): what says a session runs no looser than the
+ *  mode it was to run in. */
+export type AcpAgentSpec = AcpAgentBase &
+  ({ sessionOptions?: false; ladder?: undefined } | { sessionOptions: true; ladder: ModeLadder })
 export interface AcpLaunch {
   command: string[]
   env: NodeJS.ProcessEnv
@@ -132,6 +153,10 @@ interface ConfigChoice {
   value: string
   name: string
   description: string
+  /** The levels a model takes, where the agent says them of each model
+   *  (`_meta.thinking_levels`, vibe-acp 3.2.7): what lets the chat offer a
+   *  model's levels before the session is on it. */
+  levels?: string[]
 }
 interface ConfigOption {
   id: string
@@ -246,8 +271,9 @@ interface HandleState {
   /** The input each shown call was shown with (its JSON), PRDCT-4507: OpenCode
    *  2.3.0 opens a call with `rawInput: {}` and sends what it runs (its
    *  `execute` script) in a later `tool_call_update`, so the card is told
-   *  again when the input arrives or changes. */
-  toolInputs: Map<string, { name: string; json: string }>
+   *  again when the input arrives or changes. The call's kind is kept with
+   *  it: an approval request may name the call by its id alone. */
+  toolInputs: Map<string, { name: string; json: string; kind: string }>
   permissions: Map<string, PendingPermission>
   initialPrompt?: string
   /** The writing style still owed to the agent (PRDCT-5166): set when the
@@ -442,7 +468,19 @@ function parseConfigOptions(value: unknown): ConfigOption[] {
     if (!id) return []
     const choice = (entry: unknown): ConfigChoice => {
       const e = object(entry)
-      return { value: text(e.value), name: text(e.name), description: text(e.description) }
+      const levels = object(e._meta).thinking_levels
+      return {
+        value: text(e.value),
+        name: text(e.name),
+        description: text(e.description),
+        ...(Array.isArray(levels)
+          ? {
+              levels: levels.filter(
+                (level): level is string => !!level && typeof level === 'string'
+              )
+            }
+          : {})
+      }
     }
     // Options may be flat or grouped (`{ group, options: [...] }`).
     const choices = array(option.options).flatMap((entry) => {
@@ -473,10 +511,21 @@ function modelChoices(option: ConfigOption | undefined): ModelOption[] {
     const prefix = slash > 0 ? `${c.value.slice(0, slash)}/` : ''
     const name = prefix && c.name.startsWith(prefix) ? c.name.slice(prefix.length) : c.name
     return [
-      { id: c.value, label: name || c.value, ...(c.description ? { hint: c.description } : {}) }
+      {
+        id: c.value,
+        label: name || c.value,
+        ...(c.description ? { hint: c.description } : {}),
+        ...(c.levels?.length ? { efforts: c.levels.map(levelOf) } : {})
+      }
     ]
   })
 }
+/** A level an agent names by its word alone, as its own level option names
+ *  it (`vibe-acp` capitalizes the word). */
+const levelOf = (level: string): { id: string; label: string } => ({
+  id: level,
+  label: level.charAt(0).toUpperCase() + level.slice(1)
+})
 function parseAuthMethods(value: unknown): AuthMethod[] {
   return array(value).map((raw) => {
     const method = object(raw)
@@ -507,6 +556,30 @@ const errorMessage = (error: unknown): string =>
 export function modelMismatch(label: string, asked: string, current: string | undefined): string {
   return `${label} does not have the model ${asked}: this chat runs on ${current || `the model ${label} picks`}.`
 }
+
+/** The call an approval request is about, as its card reads it: what the
+ *  request says of it, else what the `tool_call` that showed it said. An
+ *  agent may name the call by its id alone (vibe-acp 3.2.7: the request's
+ *  `toolCall` holds `toolCallId` and nothing else), and the card would then
+ *  ask to approve nothing anyone can read. `shown` is that earlier call, as
+ *  the adapter kept it; a call shown with no input (`{}`) gives none. */
+export function permissionCall(
+  toolCall: Record<string, unknown>,
+  shown: { name: string; json: string; kind: string } | undefined
+): { title: string; kind: string; input?: unknown } {
+  const title = text(toolCall.title) || shown?.name || ''
+  const kind = text(toolCall.kind) || shown?.kind || ''
+  if (toolCall.rawInput !== undefined) return { title, kind, input: toolCall.rawInput }
+  if (!shown || shown.json === '{}') return { title, kind }
+  try {
+    return { title, kind, input: JSON.parse(shown.json) as unknown }
+  } catch {
+    return { title, kind }
+  }
+}
+
+/** The protocol's code for a request refused for lack of a sign-in. */
+const ACP_AUTH_REQUIRED = -32000
 
 /** The name of the retry notice: the latest stands for the ones before. */
 const RETRY_NOTICE = 'retry'
@@ -565,6 +638,65 @@ function spawnAgent(launch: AcpLaunch, cwd: string): ChildProcessWithoutNullStre
   })
 }
 
+/** A session opened to be asked, and never run. */
+export interface AcpThrowawaySession {
+  sessionId: string
+  /** The answer that opened it (`session/new`): its `configOptions`. */
+  opened: Record<string, unknown>
+  /** One more request on the same connection (an agent's own method). */
+  request(method: string, params: unknown): Promise<unknown>
+}
+
+/**
+ * What an agent says of a session with no conversation: a throwaway process
+ * does `initialize`, opens a session in `cwd` with none of Clave's tools,
+ * hands it to `read`, and is closed, whatever `read` did. No prompt is ever
+ * sent, so no turn is spent. For an agent that lists its models nowhere else
+ * (`vibe-acp`): the caller removes the session, by the agent's own method.
+ * Rejects as the agent refused (`AcpRpcError`: a sign-in it lacks is the
+ * protocol's -32000), or when the whole of it took longer than `timeoutMs`:
+ * the process is stopped either way.
+ */
+export async function withThrowawaySession<T>(
+  launch: AcpLaunch,
+  cwd: string,
+  read: (session: AcpThrowawaySession) => Promise<T>,
+  timeoutMs = 30_000
+): Promise<T> {
+  const child = spawnAgent(launch, cwd)
+  // A program that is not there is said by the child, not thrown by the spawn.
+  const missing = new Promise<never>((_, reject) => child.once('error', reject))
+  missing.catch(() => {})
+  const connection = new AcpConnection(child, {
+    notification: () => {},
+    request: (frame) => connection.reject(frame.id, JSON_RPC_METHOD_NOT_FOUND, 'Method not found'),
+    error: () => {},
+    exit: () => {}
+  })
+  const asked = (async (): Promise<T> => {
+    await connection.request('initialize', initializeParams)
+    const opened = object(await connection.request('session/new', { cwd, mcpServers: [] }))
+    const sessionId = text(opened.sessionId)
+    if (!sessionId) throw new Error('The agent returned no session id')
+    return read({
+      sessionId,
+      opened,
+      request: (method, params) => connection.request(method, params)
+    })
+  })()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The agent did not answer in time')), timeoutMs)
+  })
+  try {
+    return await Promise.race([asked, missing, late])
+  } finally {
+    clearTimeout(timer)
+    asked.catch(() => {})
+    await connection.close()
+  }
+}
+
 export class AcpAdapter implements SessionAdapter {
   readonly id: string
   readonly provider: string
@@ -576,6 +708,11 @@ export class AcpAdapter implements SessionAdapter {
 
   private readonly claveTools: 'opencode' | 'acp-http' | undefined
   private readonly sessionOptions: boolean
+  /** The agent's ladder, with `sessionOptions` and never without. */
+  private readonly ladder: ModeLadder | undefined
+  private readonly openNotice: ((meta: unknown) => string | null) | undefined
+  private readonly signInHint: string | undefined
+  private readonly keepsOnLoad: boolean
 
   constructor(spec: AcpAgentSpec) {
     this.id = spec.id
@@ -584,6 +721,10 @@ export class AcpAdapter implements SessionAdapter {
     this.images = spec.images === true
     this.claveTools = spec.claveTools
     this.sessionOptions = spec.sessionOptions === true
+    this.ladder = spec.sessionOptions === true ? spec.ladder : undefined
+    this.openNotice = spec.openNotice
+    this.signInHint = spec.signInHint
+    this.keepsOnLoad = spec.keepsOnLoad === true
   }
 
   /** Dynamic capabilities negotiated during `initialize` (falls back to static `images`). */
@@ -814,7 +955,9 @@ export class AcpAdapter implements SessionAdapter {
     const option = modelOption(state)
     const models = modelChoices(option)
     if (!this.sessionOptions) return models
-    // The agent says the levels of the model the session is on, and no other's.
+    // The level option says the levels of the model the session is on, in the
+    // agent's own names; any other model keeps the levels the agent said of
+    // it (`modelChoices`), and none where it said none (`agy acp`).
     const efforts = (levelOption(state)?.choices ?? []).map((choice) => ({
       id: choice.value,
       label: choice.name || choice.value
@@ -911,6 +1054,7 @@ export class AcpAdapter implements SessionAdapter {
       state.authMethods = parseAuthMethods(init.authMethods)
       const resume = state.options.resume
       let opened: Record<string, unknown> | undefined
+      let loaded = false
       if (resume && state.agentCapabilities.loadSession === true) {
         state.loading = true
         try {
@@ -926,6 +1070,7 @@ export class AcpAdapter implements SessionAdapter {
             )
           )
           state.sessionId = resume
+          loaded = true
         } catch (error) {
           if (state.ended || state.closing) return
           state.history = []
@@ -965,12 +1110,19 @@ export class AcpAdapter implements SessionAdapter {
           state.styleOwed = state.launch.styleText
       }
       this.emitMeta(state)
+      // The agent's own word on the session it opened (a folder Vibe does not
+      // trust): said once, at the start, before anything is sent.
+      const opening = this.openNotice?.(opened._meta)
+      if (opening) this.notice(state, opening)
       // The model asked for against the one the session opened on. OpenCode
       // opens on a model of its own, silently, when its configuration names
       // one it does not have (2.3.0): said once, and kept in the past, since
       // a pane drawn after the handshake (a tab opened in the background, the
       // separate server's queue let go first) reads only that.
-      const asked = state.options.model
+      // A session loaded back that keeps its own (`keepsOnLoad`) is asked for
+      // no model and no level: what it says it runs on is what the chat shows.
+      const kept = loaded && this.keepsOnLoad
+      const asked = kept ? undefined : state.options.model
       const option = modelOption(state)
       const variant =
         this.sessionOptions && asked && option && !option.values.includes(asked)
@@ -982,7 +1134,7 @@ export class AcpAdapter implements SessionAdapter {
         else this.notice(state, modelMismatch(this.label, wanted, option?.currentValue))
       }
       // After the model, whose change puts the level back on that model's own.
-      if (this.sessionOptions) await this.setStartEffort(state, variant?.level)
+      if (this.sessionOptions && !kept) await this.setStartEffort(state, variant?.level)
       await this.setStartMode(state)
       if (this.sessionOptions && !(await this.heldTheMode(state))) return
       if (this.sessionOptions && !state.ended && !state.closing) {
@@ -1001,9 +1153,21 @@ export class AcpAdapter implements SessionAdapter {
    *  the session ends with code 1. */
   private refuse(state: HandleState, error: unknown): void {
     const auth = state.authMethods.find((method) => method.description)
+    // The way to sign in. An agent whose sign-in Clave does not start says
+    // its own hint (`signInHint`), and only of a refusal for lack of a
+    // sign-in (the protocol's -32000), whether or not the agent lists a
+    // method: a configuration error is not answered with "sign in", and a
+    // provider with no sign-in method of its own still is. Any other agent
+    // says its own method beside whatever it refused with, as before.
+    const way =
+      this.signInHint !== undefined
+        ? error instanceof AcpRpcError && error.code === ACP_AUTH_REQUIRED
+          ? this.signInHint
+          : ''
+        : (auth?.description ?? '')
     this.notice(
       state,
-      `${this.label} could not start a session: ${errorMessage(error)}${auth ? `. ${auth.description}` : ''}`
+      `${this.label} could not start a session: ${errorMessage(error).replace(/\.+$/, '')}${way ? `. ${way}` : ''}`
     )
     state.exitCode = 1
     if (state.connection && !state.connection.closed) void state.connection.close()
@@ -1021,9 +1185,11 @@ export class AcpAdapter implements SessionAdapter {
     const option = modeOption(state)
     if (option?.currentValue === wanted) return
     if (!option?.values.includes(wanted)) {
-      // An agy with no ladder at all runs in Ask: nothing to say of a mode
-      // that is Ask or looser (a stricter one ends the chat, `heldTheMode`).
-      const unsaid = this.sessionOptions && !option && mode !== 'plan'
+      // An agent that offers no ladder at all runs on its own (agy in Ask):
+      // nothing to say of a mode that asks no more than that (one that asks
+      // more ends the chat, `heldTheMode`).
+      const unsaid =
+        !!this.ladder && !option && !!mode && holdsRung(this.ladder, this.ladder.unsaid, mode)
       if (mode && !unsaid)
         this.notice(state, `${this.label} has no mode ${mode}; the session starts in its own`)
       return
@@ -1095,8 +1261,10 @@ export class AcpAdapter implements SessionAdapter {
     } finally {
       state.picking = undefined
     }
-    const current = modeOption(state)?.currentValue || 'default'
-    if (isAntigravityMode(mode) && stricterMode(current, mode) !== current) state.failedSwitches++
+    const ladder = this.ladder
+    const current = modeOption(state)?.currentValue || ladder?.unsaid
+    if (ladder && isRung(ladder, mode) && !(current && holdsRung(ladder, current, mode)))
+      state.failedSwitches++
     this.sayOptions(state, true)
   }
 
@@ -1157,7 +1325,10 @@ export class AcpAdapter implements SessionAdapter {
         state.step = undefined
       } else {
         const held = state.chosen ?? state.base
-        state.step = held && now !== held && stricterMode(now, held) === now ? now : undefined
+        state.step =
+          this.ladder && held && now !== held && strictestRung(this.ladder, now, held) === now
+            ? now
+            : undefined
       }
     }
     this.sayOptions(state)
@@ -1168,9 +1339,10 @@ export class AcpAdapter implements SessionAdapter {
    *  turn run in Ask. */
   private async heldTheMode(state: HandleState): Promise<boolean> {
     const wanted = state.options.mode ?? state.options.defaultMode
-    if (!isAntigravityMode(wanted) || state.ended || state.closing) return true
-    const current = modeOption(state)?.currentValue || 'default'
-    if (stricterMode(current, wanted) === current) return true
+    const ladder = this.ladder
+    if (!ladder || !isRung(ladder, wanted) || state.ended || state.closing) return true
+    const current = modeOption(state)?.currentValue || ladder.unsaid
+    if (holdsRung(ladder, current, wanted)) return true
     this.notice(
       state,
       `${this.label} could not start in ${wanted}, so nothing was sent: the chat will not run in a mode that asks less`
@@ -1491,18 +1663,17 @@ export class AcpAdapter implements SessionAdapter {
     const id = JSON.stringify(frame.id)
     state.permissions.set(id, { kind: 'permission', rpcId: frame.id, options })
     this.closeText(state)
-    const title = text(toolCall.title)
-    const kind = text(toolCall.kind)
+    const asked = permissionCall(toolCall, state.toolInputs.get(text(toolCall.toolCallId)))
     this.emit(state, {
       type: 'permission_request',
       id,
-      description: title || kind || 'Permission requested',
+      description: asked.title || asked.kind || 'Permission requested',
       options: options.map((option) => ({
         id: option.optionId,
         label: option.name || option.optionId
       })),
-      ...(kind ? { toolName: kind } : {}),
-      ...(toolCall.rawInput !== undefined ? { input: toolCall.rawInput } : {})
+      ...(asked.kind ? { toolName: asked.kind } : {}),
+      ...(asked.input !== undefined ? { input: asked.input } : {})
     })
     this.emit(state, { type: 'state_change', state: 'blocked' })
   }
@@ -1563,7 +1734,10 @@ export class AcpAdapter implements SessionAdapter {
     if (!state.loading && state.sessionId && text(p.sessionId) !== state.sessionId) return
     const update = object(p.update)
     const kind = text(update.sessionUpdate)
-    if (state.loading) {
+    // How full the context is belongs to the session, not to its past: an
+    // agent says it while a load replays (`vibe-acp`), and it is said to the
+    // chat then as at any other time, never folded into the conversation.
+    if (state.loading && kind !== 'usage_update') {
       this.replay(state, kind, update)
       return
     }
@@ -1656,7 +1830,7 @@ export class AcpAdapter implements SessionAdapter {
   private emitToolCall(state: HandleState, id: string, update: Record<string, unknown>): void {
     const input = update.rawInput ?? {}
     const name = text(update.title) || text(update.kind) || 'tool'
-    state.toolInputs.set(id, { name, json: JSON.stringify(input) })
+    state.toolInputs.set(id, { name, json: JSON.stringify(input), kind: text(update.kind) })
     this.emit(state, { type: 'tool_call', id, name, input })
   }
 
@@ -1670,7 +1844,7 @@ export class AcpAdapter implements SessionAdapter {
     const shown = state.toolInputs.get(id)
     if (shown?.json === json) return
     const name = text(update.title) || shown?.name || text(update.kind) || 'tool'
-    state.toolInputs.set(id, { name, json })
+    state.toolInputs.set(id, { name, json, kind: text(update.kind) || shown?.kind || '' })
     this.emit(state, { type: 'tool_call', id, name, input })
   }
 

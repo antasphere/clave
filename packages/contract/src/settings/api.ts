@@ -22,6 +22,7 @@ import {
   ReadCodexUsage,
   ReadCodexUsageSnapshot,
   ReadPiUsage,
+  ReadVibeUsage,
   RemoveClaudeAccount,
   RemoveCodexAccount,
   RenameClaudeAccount,
@@ -224,6 +225,7 @@ export const settingsGroup = ApiGroup.make('settings')
     )
   )
   .add(HttpCqrs.queryEndpoint('readAntigravityUsage', '/usage/antigravity', ReadAntigravityUsage))
+  .add(HttpCqrs.queryEndpoint('readVibeUsage', '/usage/vibe', ReadVibeUsage))
   .add(HttpCqrs.queryEndpoint('readPiUsage', '/usage/pi', ReadPiUsage))
   // Launch profiles
   .add(HttpCqrs.queryEndpoint('listLaunchProfiles', '/launch-profiles', ListLaunchProfiles))

@@ -19,6 +19,8 @@ import {
   codexUsageStore,
   useAntigravityUsageStore,
   refreshAntigravityUsageAfterTurn,
+  useVibeUsageStore,
+  refreshVibeUsageAfterTurn,
   accountUsageFieldsOf,
   claudeUsageForModel,
   headroomWindow,
@@ -170,7 +172,7 @@ function UsageLine({
   account
 }: {
   window: UsageWindow
-  provider: 'claude' | 'codex' | 'antigravity'
+  provider: 'claude' | 'codex' | 'antigravity' | 'vibe'
   /** The Claude account's label, shown only once there is more than one. */
   account: string | null
 }): React.ReactElement {
@@ -249,7 +251,9 @@ function UsageLine({
           ? 'Codex'
           : provider === 'antigravity'
             ? 'Antigravity'
-            : (account ?? 'Claude')}
+            : provider === 'vibe'
+              ? 'Vibe'
+              : (account ?? 'Claude')}
         {out ? '' : ` · ${capName(w)}`}
       </span>
     </button>
@@ -265,7 +269,7 @@ function UsageLine({
  */
 /** PRDCT-4551: a Pi or OpenCode tab's turn ended (its state left `working`):
  *  the usage of its machine is read again, so every place shows the turn. A
- *  turn of this Mac's Antigravity reads its limits again the same way. */
+ *  turn of this Mac's Antigravity or Vibe reads its limits again the same way. */
 function useRefreshUsageOnTurnEnd(): void {
   useEffect(() => {
     const working = new Set<string>()
@@ -273,10 +277,12 @@ function useRefreshUsageOnTurnEnd(): void {
       if (state.sessions === prev.sessions) return
       for (const session of state.sessions) {
         const antigravity = session.antigravityMode && !isRemoteKey(session.id)
-        if (!session.piMode && !session.opencodeMode && !antigravity) continue
+        const vibe = session.vibeMode && !isRemoteKey(session.id)
+        if (!session.piMode && !session.opencodeMode && !antigravity && !vibe) continue
         if (session.agentState === 'working') working.add(session.id)
         else if (working.delete(session.id)) {
           if (antigravity) refreshAntigravityUsageAfterTurn()
+          else if (vibe) refreshVibeUsageAfterTurn()
           else void refreshHarnessUsage(ownerOf(session.id))
         }
       }
@@ -389,9 +395,11 @@ export const SidebarFooter = memo(function SidebarFooter(): React.ReactElement {
         ? (sessionLabel ?? 'Removed account')
         : null
   const antigravityQuota = useAntigravityUsageStore()
+  const vibeQuota = useVibeUsageStore()
   const accountQuota =
     provider === 'codex' ? codexUsageStore(accountId)() : claudeUsageStore(accountId)()
-  const quota = provider === 'antigravity' ? antigravityQuota : accountQuota
+  const quota =
+    provider === 'antigravity' ? antigravityQuota : provider === 'vibe' ? vibeQuota : accountQuota
   // A tab on a server: its OWN account on that server and that account's
   // read there (PRDCT-4328), the server's settings the chip and the row
   // already keep current. Never this Mac's account of the same id.
@@ -423,7 +431,12 @@ export const SidebarFooter = memo(function SidebarFooter(): React.ReactElement {
   }, [harnessTabId, tabMachine])
   useRefreshUsageOnTurnEnd()
   const loadUsage =
-    provider === 'claude' || provider === 'codex' || provider === 'antigravity' ? quota.load : null
+    provider === 'claude' ||
+    provider === 'codex' ||
+    provider === 'antigravity' ||
+    provider === 'vibe'
+      ? quota.load
+      : null
   const trackerEnabled = useWorkTrackerStore((s) => s.enabled)
   const trackerMinutes = useWorkTrackerStore((s) => s.todayTotalMinutes)
   const feedbackCollapsed = useFeedbackStore((s) => s.collapsed)
@@ -448,7 +461,12 @@ export const SidebarFooter = memo(function SidebarFooter(): React.ReactElement {
   // remaining headroom, else the hours worked, else nothing — and if that
   // leaves only the feedback icon, the row still carries it.
   const quotaProvider =
-    provider === 'claude' || provider === 'codex' || provider === 'antigravity' ? provider : null
+    provider === 'claude' ||
+    provider === 'codex' ||
+    provider === 'antigravity' ||
+    provider === 'vibe'
+      ? provider
+      : null
   // The cap governing the focused tab: the account's read seen for the tab's
   // model (its family cap and the shared caps; a Codex account has one cap
   // set), the tightest of those, a tie going to the all-models cap.
@@ -464,6 +482,11 @@ export const SidebarFooter = memo(function SidebarFooter(): React.ReactElement {
                 focusedSession?.model
               )
               return { ...splitWindows(own), windows: own }
+            }
+            // Vibe meters one allowance, whatever the model: every window.
+            if (quotaProvider === 'vibe') {
+              const all = quota.data?.windows ?? []
+              return { ...splitWindows(all), windows: all }
             }
             const read = {
               status: quota.status,

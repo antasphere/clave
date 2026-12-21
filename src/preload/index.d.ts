@@ -1801,6 +1801,7 @@ export interface ElectronAPI extends FleetDesktopAPI {
     options?: { force?: boolean }
   ) => Promise<UsageLimits | UsageError>
   getAntigravityUsageLimits: (options?: { force?: boolean }) => Promise<UsageLimits | UsageError>
+  getVibeUsageLimits: (options?: { force?: boolean }) => Promise<UsageLimits | UsageError>
   getCodexUsageSnapshot: () => Promise<Record<string, UsageLimits | UsageError>>
   onCodexAccountUsage: (
     callback: (update: { accountId: string; result: UsageLimits | UsageError }) => void

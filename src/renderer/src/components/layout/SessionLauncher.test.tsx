@@ -56,7 +56,10 @@ const g = vi.hoisted(() => ({
   active: 'ws',
   activeServer: null as string | null,
   /** The kind the agent button replays. */
-  setupKind: 'claude' as string
+  setupKind: 'claude' as string,
+  /** The menu's open handlers, as the menu primitive is handed them, the
+   *  latest render's last. */
+  openMenu: [] as ((open: boolean) => void)[]
 }))
 
 vi.mock('@clave/ui/components', () => {
@@ -88,8 +91,18 @@ vi.mock('@clave/ui/components', () => {
       </div>
     )
   }
+  const Menu = ({
+    children,
+    onOpenChange
+  }: {
+    children?: ReactNode
+    onOpenChange?: (open: boolean) => void
+  }): ReactNode => {
+    if (onOpenChange) g.openMenu.push(onOpenChange)
+    return <div>{children}</div>
+  }
   return {
-    DropdownMenu: Box,
+    DropdownMenu: Menu,
     DropdownMenuTrigger: Box,
     DropdownMenuContent: Box,
     DropdownMenuItem: Item,
@@ -239,7 +252,10 @@ vi.mock('../../lib/launch-source', () => {
   return { localLaunchSource: () => source, serverLaunchSource: serverSource }
 })
 
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { FakeNode, withFakeDom } from '../../lib/fake-dom'
 import { SessionLauncher } from './SessionLauncher'
 
 const render = (): string => {
@@ -276,6 +292,7 @@ beforeEach(() => {
   g.active = 'ws'
   g.activeServer = null
   g.setupKind = 'claude'
+  g.openMenu = []
   vi.stubGlobal('window', {})
 })
 
@@ -621,11 +638,110 @@ describe('Advanced: the saved launch profiles', () => {
     expect(launched().setup).toMatchObject({ kind: 'claude', launchProfileId: 'work' })
     expect(g.pinned).toEqual([['ws', 'claude', 'work']])
   })
+  it('beside a saved Vibe profile, lists it and never the Vibe chats: the mode opens those', () => {
+    g.customProfiles = [
+      { id: 'own', name: 'Own Vibe', family: 'vibe' },
+      { id: 'chat:vibe:own', name: 'Own Vibe (chat)', family: 'vibe' },
+      { id: 'vibe-chat', name: 'Mistral Vibe (chat)', family: 'vibe' }
+    ]
+    const html = render()
+    expect(html).toContain('data-harness-advanced="vibe"')
+    expect(html).toContain('data-launch-profile-entry="own"')
+    expect(html).not.toContain('data-launch-profile-entry="chat:vibe:own"')
+    expect(html).not.toContain('data-launch-profile-entry="vibe-chat"')
+  })
 })
 
 describe('the agent button says what a click does', () => {
   it('reads harness · model · connection', () => {
     const html = render()
     expect(html).toContain('New session — Claude Code · Opus 5.5 · Work')
+  })
+})
+
+describe("Mistral Vibe's models, read from Vibe at every opening of the menu", () => {
+  type Models = { id: string; label: string }[]
+  /** The launcher mounted, the menu opened once with `read` answering the
+   *  model lists; what the Vibe row offers after the answer landed. */
+  const opened = async (
+    read: (adapterId: string) => Promise<Models> | undefined
+  ): Promise<{ asked: string[]; offered: { id: string; label: string }[] }> => {
+    const asked: string[] = []
+    let offeredAfter: { id: string; label: string }[] = []
+    await withFakeDom(async (document) => {
+      // The menu is measured when it opens: the fake DOM has no layout.
+      Object.assign(FakeNode.prototype, { getBoundingClientRect: () => ({ left: 0 }) })
+      Object.assign(globalThis, {
+        electronAPI: {
+          adaptersModels: (adapterId: string) => {
+            asked.push(adapterId)
+            return read(adapterId)
+          }
+        }
+      })
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container as unknown as HTMLElement)
+      const offered = (): { id: string; label: string }[] => {
+        const row = container.all().find((n) => n.attributes['data-harness-row'] === 'vibe')!
+        return row
+          .parentNode!.all()
+          .filter((n) => 'data-harness-model' in n.attributes)
+          .map((n) => ({ id: n.attributes['data-harness-model']!, label: n.textContent }))
+      }
+      try {
+        await act(async () => root.render(<SessionLauncher onRemoteLaunch={() => {}} />))
+        await act(async () => g.openMenu.at(-1)!(true))
+        offeredAfter = offered()
+        await act(async () => root.unmount())
+      } finally {
+        delete (globalThis as Record<string, unknown>).electronAPI
+        delete (FakeNode.prototype as unknown as Record<string, unknown>).getBoundingClientRect
+      }
+    })
+    return { asked, offered: offeredAfter }
+  }
+  const none = (): Promise<Models> => Promise.resolve([])
+
+  it('says loading until the list is read', () => {
+    const html = render()
+    const vibe = html.slice(html.indexOf('data-harness-row="vibe"'))
+    expect(vibe.slice(0, vibe.indexOf('data-harness-skip-permissions'))).toContain(
+      'data-harness-model="loading"'
+    )
+  })
+
+  it("asks main for the list of Vibe's chat adapter, beside Antigravity's", async () => {
+    const { asked } = await opened(none)
+    expect(asked).toContain('vibe-chat')
+    expect(asked).toContain('antigravity-chat')
+  })
+
+  it('offers Default and then each model Vibe lists, by its alias', async () => {
+    const { offered } = await opened((adapterId) =>
+      adapterId === 'vibe-chat'
+        ? Promise.resolve([
+            { id: 'devstral-2', label: 'Devstral 2' },
+            { id: 'mistral-medium-3', label: 'Mistral Medium 3' }
+          ])
+        : none()
+    )
+    expect(offered).toEqual([
+      { id: 'default', label: 'Default' },
+      { id: 'devstral-2', label: 'Devstral 2' },
+      { id: 'mistral-medium-3', label: 'Mistral Medium 3' }
+    ])
+  })
+
+  it('offers Default alone when the list could not be read', async () => {
+    const { offered } = await opened((adapterId) =>
+      adapterId === 'vibe-chat' ? Promise.reject(new Error('Sign in')) : none()
+    )
+    expect(offered).toEqual([{ id: 'default', label: 'Default' }])
+  })
+
+  it('offers Default alone when Vibe lists no model', async () => {
+    const { offered } = await opened(none)
+    expect(offered).toEqual([{ id: 'default', label: 'Default' }])
   })
 })

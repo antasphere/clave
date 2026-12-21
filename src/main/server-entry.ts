@@ -507,6 +507,7 @@ async function main(): Promise<void> {
     preferences: (key) => preferencesManager.get(key as keyof Preferences),
     codexModels: (cwd) => providerModels('codex-chat', cwd),
     antigravityModels: (cwd) => providerModels('antigravity-chat', cwd),
+    vibeModels: (cwd) => providerModels('vibe-chat', cwd),
     homeDir: os.homedir(),
     defaultProfile: (family) => launchProfileManager.resolve(family),
     catalog: (providerIds) => modelsCatalog.view({ providerIds }),

@@ -102,18 +102,21 @@ export const CHAT_PROFILE_IDS: Partial<Record<OpenSessionMode, string>> = {
   // Lane D (PRDCT-4427): OpenCode's chat, over the Agent Client Protocol.
   opencode: 'opencode-chat',
   // Lane D (PRDCT-4427): Pi's chat, over Pi's own rpc mode.
-  pi: 'pi-chat'
+  pi: 'pi-chat',
+  // Mistral Vibe's chat, over the Agent Client Protocol (`vibe-acp`).
+  vibe: 'vibe-chat'
 }
 
 /** The families with a chat view, the ones `CHAT_PROFILE_IDS` names: Claude,
- *  Codex, Antigravity, OpenCode and Pi (lane D, PRDCT-4427). */
-type ChatFamily = 'claude' | 'codex' | 'antigravity' | 'opencode' | 'pi'
+ *  Codex, Antigravity, OpenCode, Pi (lane D, PRDCT-4427) and Mistral Vibe. */
+type ChatFamily = 'claude' | 'codex' | 'antigravity' | 'opencode' | 'pi' | 'vibe'
 const chatFamilyOf = (family: LauncherFamily): ChatFamily | undefined =>
   family === 'claude' ||
   family === 'codex' ||
   family === 'antigravity' ||
   family === 'opencode' ||
-  family === 'pi'
+  family === 'pi' ||
+  family === 'vibe'
     ? family
     : undefined
 

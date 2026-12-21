@@ -493,6 +493,67 @@ describe('the session records', () => {
     expect(fs.existsSync(recordFile('66666666-6666-4666-8666-666666666666'))).toBe(false)
   })
 
+  it('keep the modes Vibe spells with a dash, and still refuse what is no mode', () => {
+    const id = '77777777-7777-4777-8777-777777777777'
+    backend.writeEventSessionRecord({
+      id,
+      adapterId: 'vibe-chat',
+      transport: 'events',
+      cwd,
+      folderName: 'x',
+      claudeMode: false,
+      antigravityMode: false,
+      codexMode: false,
+      piMode: false,
+      vibeMode: true,
+      claudeAgentsMode: false,
+      dangerousMode: false
+    })
+    backend.setSessionRuntime(id, { permissionMode: 'smart-approve' })
+    expect(readRecord(id)).toMatchObject({ permissionMode: 'smart-approve' })
+    backend.setSessionRuntime(id, { permissionMode: 'auto-approve' })
+    expect(readRecord(id)).toMatchObject({ permissionMode: 'auto-approve' })
+    backend.setSessionRuntime(id, { permissionMode: 'ask;rm' })
+    expect(readRecord(id)).toMatchObject({ permissionMode: 'auto-approve' })
+    backend.setSessionRuntime(id, { permissionMode: 'a'.repeat(40) })
+    expect(readRecord(id)).toMatchObject({ permissionMode: 'auto-approve' })
+    backend.setSessionRuntime(id, { permissionMode: 'ask' })
+    expect(readRecord(id)).toMatchObject({ permissionMode: 'ask' })
+  })
+
+  it('keep the session a Vibe chat opened, once, and never an id with a shell character', () => {
+    const id = '88888888-8888-4888-8888-888888888888'
+    const session = '0b7a3c1e-4d2f-4a8b-9c6d-1e2f3a4b5c6d'
+    backend.writeEventSessionRecord({
+      id,
+      adapterId: 'vibe-chat',
+      transport: 'events',
+      cwd,
+      folderName: 'x',
+      claudeMode: false,
+      antigravityMode: false,
+      codexMode: false,
+      piMode: false,
+      vibeMode: true,
+      claudeAgentsMode: false,
+      dangerousMode: false
+    })
+    backend.setSessionVibeSessionId(id, session)
+    expect(readRecord(id)).toMatchObject({ vibeSessionId: session, adapterId: 'vibe-chat' })
+    // Unchanged: no write. The file is laid out by hand here, a rewrite
+    // would lay it out compact again.
+    const laidOut = JSON.stringify(readRecord(id), null, 2)
+    fs.writeFileSync(recordFile(id), laidOut)
+    backend.setSessionVibeSessionId(id, session)
+    expect(fs.readFileSync(recordFile(id), 'utf-8')).toBe(laidOut)
+    // An id a terminal's `vibe --resume` could not take as one word.
+    backend.setSessionVibeSessionId(id, 'a;b')
+    expect(readRecord(id).vibeSessionId).toBe(session)
+    // A session with no record: nothing written, nothing thrown.
+    backend.setSessionVibeSessionId('99999999-9999-4999-8999-999999999999', session)
+    expect(fs.existsSync(recordFile('99999999-9999-4999-8999-999999999999'))).toBe(false)
+  })
+
   // Lane D (PRDCT-4427, verifier round 1 Major 1 and mutation 19).
   it("keep the OpenCode session an OpenCode terminal resumed, for the terminal's next Resume", () => {
     const resumed = backend.spawn(cwd, {

@@ -127,6 +127,8 @@ export interface SettingsSourceService {
     readonly codexSnapshot: () => Awaitable<UsageSnapshot>
     /** The Antigravity CLI's own sign-in: one account, no snapshot. */
     readonly readAntigravity: (force: boolean) => Awaitable<UsageRead>
+    /** The Vibe CLI's own sign-in: one account, no snapshot. */
+    readonly readVibe: (force: boolean) => Awaitable<UsageRead>
     readonly readPi: (range: PiUsageRange) => Awaitable<PiUsageTotals>
   }
   readonly launchProfiles: {
@@ -337,6 +339,7 @@ function noneSource(): SettingsSourceService {
       readCodex: refuse('usage'),
       codexSnapshot: refuse('usage'),
       readAntigravity: refuse('usage'),
+      readVibe: refuse('usage'),
       readPi: refuse('usage')
     },
     launchProfiles: {

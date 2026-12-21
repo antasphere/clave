@@ -93,6 +93,29 @@ export function runtimeChoices(record: RuntimeRecord): RuntimeChoices {
   return out
 }
 
+/** A mode a record keeps, as a provider spells it: one word (Claude's,
+ *  Codex's, Antigravity's), or a rung two words name (Antigravity's
+ *  `accept-edits`, Vibe's `smart-approve` and `auto-approve`). Anything else
+ *  never reaches the record a Resume reads. */
+export const isRecordedMode = (value: string): boolean =>
+  /^(?:[a-zA-Z]{1,32}|accept-edits|smart-approve|auto-approve)$/.test(value)
+
+/**
+ * What a chat's record keeps of the mode its provider just said: the mode
+ * itself for a provider whose word is the whole story (Claude, Codex), and
+ * for a chat with a ladder of its own over the protocol (`ladder`:
+ * Antigravity, Vibe) the mode that was PICKED, or null when none was, which
+ * takes back a step of the agent's own it has left. Undefined: nothing to
+ * write.
+ */
+export function recordedChatMode(
+  said: string | null | undefined,
+  ladder?: { picked: string | undefined }
+): string | null | undefined {
+  if (ladder) return ladder.picked || null
+  return said || undefined
+}
+
 /** The launch fields a History row remembers (PRDCT-4236): the ledger's fold
  *  reads them and a closed row leaves them out. */
 export const LAUNCH_KEYS = [

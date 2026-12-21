@@ -343,6 +343,10 @@ describe('the send button while the agent works (PRDCT-4566)', () => {
     expect(['codex', 'opencode', 'pi'].map(sendsWhileWorking)).toEqual([true, true, true])
     expect(['claude', 'echo'].map(sendsWhileWorking)).toEqual([false, false])
   })
+  it('sends the draft in a Vibe chat, as in an Antigravity one: the same protocol adapter', () => {
+    expect(sendsWhileWorking('vibe')).toBe(true)
+    expect(sendsWhileWorking('antigravity')).toBe(true)
+  })
 })
 
 // Verifier 3, finding 3, as ruled: a message from another tab never goes into

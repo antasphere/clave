@@ -699,6 +699,17 @@ describe('the settings source over the real managers', () => {
     expect(getLimits).toHaveBeenLastCalledWith('abc', { force: true })
   })
 
+  it('reads Vibe’s plan from its manager, and refuses it where the host hands none', async () => {
+    const without = settingsSourceFromManagers(managers)
+    expect(() => without.usage.readVibe(false)).toThrow('This server reads no Vibe usage.')
+    const vibeUsage = { getLimits: vi.fn(async () => READ) }
+    const source = settingsSourceFromManagers({ ...managers, vibeUsage })
+    expect(await source.usage.readVibe(true)).toEqual(READ)
+    expect(vibeUsage.getLimits).toHaveBeenLastCalledWith(undefined, { force: true })
+    await source.usage.readVibe(false)
+    expect(vibeUsage.getLimits).toHaveBeenLastCalledWith(undefined, { force: false })
+  })
+
   it('emits every usage read, the poller’s included, as an event', async () => {
     const source = settingsSourceFromManagers(managers)
     const events: SettingsEvent[] = []

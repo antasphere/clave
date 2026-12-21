@@ -76,6 +76,18 @@ const CHAT_PROFILES: EventsLaunchProfile[] = [
     adapterId: 'pi-chat',
     viewId: 'clave.chat-view/chat',
     builtIn: true
+  },
+  // Mistral Vibe in the chat view, through `vibe-acp`, the protocol binary
+  // beside the `vibe` this names (`vibeAcpProgram`).
+  {
+    id: 'vibe-chat',
+    name: 'Mistral Vibe (chat)',
+    family: 'vibe',
+    command: ['vibe'],
+    additionalArgs: [],
+    adapterId: 'vibe-chat',
+    viewId: 'clave.chat-view/chat',
+    builtIn: true
   }
 ]
 /**

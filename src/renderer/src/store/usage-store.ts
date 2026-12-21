@@ -37,13 +37,14 @@ export type { CapWords } from '../../../shared/cap-status'
 /** The parts of a readout, over the renderer's own windows. */
 export type CapStatus = SharedCapStatus<UsageWindow>
 
-export type UsageProvider = 'claude' | 'codex' | 'pi' | 'opencode' | 'antigravity'
+export type UsageProvider = 'claude' | 'codex' | 'pi' | 'opencode' | 'antigravity' | 'vibe'
 export const USAGE_PROVIDER_LABELS = {
   claude: 'Claude Code',
   codex: 'Codex',
   pi: 'Pi',
   opencode: 'OpenCode',
-  antigravity: 'Antigravity'
+  antigravity: 'Antigravity',
+  vibe: 'Vibe'
 }
 
 /** Local account data cannot describe a remote terminal's account. With no
@@ -65,9 +66,8 @@ export function usageProviderForSession(
 ): UsageProvider | null {
   if (!session) return null
   if (session.sessionType !== 'local') return null
-  // Mistral Vibe has no usage read: a Vibe tab has no quota to show, and is
-  // never counted as Claude's.
-  if (session.vibeMode) return null
+  // A Vibe tab shows Vibe's plan, and is never counted as Claude's.
+  if (session.vibeMode) return 'vibe'
   if (session.piMode) return 'pi'
   if (session.opencodeMode) return 'opencode'
   if (session.codexMode) return 'codex'
@@ -139,6 +139,25 @@ export function refreshAntigravityUsageAfterTurn(now = Date.now()): void {
   // A failed read counts: signed out, every turn would start two more processes.
   const readAt = data?.fetchedAt ?? fetchedAt
   if (readAt !== null && readAt !== undefined && now - readAt < 60_000) return
+  void load({ force: true })
+}
+
+/** Vibe is one account too, the CLI's own sign-in, read when a window looks. */
+export const useVibeUsageStore = createUsageResource(({ force }) =>
+  limits(window.electronAPI.getVibeUsageLimits({ force }))
+)
+
+/** Five minutes between Vibe's reads after a turn: a read is a Python process
+ *  start and a session opened and deleted (four to six seconds), and what it
+ *  reads is a month's allowance, which one turn barely moves. */
+const VIBE_TURN_READ_MS = 5 * 60_000
+
+/** A turn just ended: read again, at most once every five minutes. */
+export function refreshVibeUsageAfterTurn(now = Date.now()): void {
+  const { data, fetchedAt, load } = useVibeUsageStore.getState()
+  // A failed read counts: signed out, every turn would start another process.
+  const readAt = data?.fetchedAt ?? fetchedAt
+  if (readAt !== null && readAt !== undefined && now - readAt < VIBE_TURN_READ_MS) return
   void load({ force: true })
 }
 
@@ -317,10 +336,12 @@ export const claudeUsageForModel = usageForModel
 export async function refreshAllUsage(
   claudeAccountIds: string[],
   codexAccountIds: string[],
-  antigravity = false
+  antigravity = false,
+  vibe = false
 ): Promise<void> {
   await Promise.all([
     ...(antigravity ? [useAntigravityUsageStore.getState().load({ force: true })] : []),
+    ...(vibe ? [useVibeUsageStore.getState().load({ force: true })] : []),
     ...claudeAccountIds.map((id) => claudeUsageStore(id).getState().load({ force: true })),
     ...codexAccountIds.map((id) => codexUsageStore(id).getState().load({ force: true })),
     refreshHarnessUsage()
@@ -349,7 +370,8 @@ if (typeof window !== 'undefined') {
     for (const store of [
       ...claudeStores.values(),
       ...codexStores.values(),
-      useAntigravityUsageStore
+      useAntigravityUsageStore,
+      useVibeUsageStore
     ]) {
       if (store.getState().status !== 'idle') void store.getState().load()
     }

@@ -5,6 +5,7 @@ import {
   firstTurn,
   isTransportSwitch,
   launchProfileFor,
+  NO_CONVERSATION_TO_CARRY,
   PROVIDER_LABELS,
   planRoad,
   providerOf,
@@ -761,16 +762,240 @@ describe('a move keeps the writing style of the tab (PRDCT-5166)', () => {
 })
 
 describe('the provider switch knows Mistral Vibe', () => {
-  it('names it, and a Vibe terminal has no chat of its own to switch to yet', () => {
+  const SESSION = '0b7a3c1e-4d2f-4a8b-9c6d-1e2f3a4b5c6d'
+  it('names it, its chat profile and its chat adapter', () => {
     expect(PROVIDER_LABELS.vibe).toBe('Mistral Vibe')
+    expect(launchProfileFor('vibe-chat')).toBe('vibe-chat')
+    expect(providerOf('vibe-chat')).toBe('vibe')
+  })
+  it('a move between a Vibe chat and its terminal is a transport switch, never onto another chat', () => {
+    expect(isTransportSwitch('pty', 'vibe-chat', 'vibe')).toBe(true)
+    expect(isTransportSwitch('vibe-chat', 'pty', 'vibe')).toBe(true)
+    expect(isTransportSwitch('pty', 'antigravity-chat', 'vibe')).toBe(false)
     expect(isTransportSwitch('pty', 'claude-chat', 'vibe')).toBe(false)
+  })
+
+  const claudeChat: PtySpawnOptions = {
+    claudeMode: true,
+    codexMode: false,
+    launchProfileId: 'claude-chat',
+    permissionMode: 'plan',
+    claudeProfileId: 'work',
+    claudeProfileLabel: 'Work',
+    configDir: '/cfg/work',
+    codexAccountId: 'c1',
+    codexAccountLabel: 'Codex 1',
+    claudeSessionId: 'claude-conv',
+    adoptSessionId: 'tab-1'
+  }
+  it('a move onto vibe-chat sets the Vibe family alone and drops the Claude and Codex accounts', () => {
+    const options = providerSwitchOptions(claudeChat, {
+      adapterId: 'vibe-chat',
+      firstMessage: 'handoff'
+    })
+    expect(options).toMatchObject({
+      vibeMode: true,
+      claudeMode: false,
+      codexMode: false,
+      piMode: false,
+      opencodeMode: false,
+      antigravityMode: false,
+      claudeAgentsMode: false,
+      launchProfileId: 'vibe-chat',
+      initialPrompt: 'handoff',
+      adoptSessionId: 'tab-1'
+    })
+    for (const key of [
+      'claudeProfileId',
+      'claudeProfileLabel',
+      'configDir',
+      'codexAccountId',
+      'codexAccountLabel',
+      'claudeSessionId'
+    ] as const)
+      expect(options[key], key).toBeUndefined()
+    expect(familyOfOptions(options)).toBe('vibe')
+  })
+  it('a Vibe tab coming back to its own chat keeps its mode; a tab from another family brings none', () => {
+    // A Claude `plan` is none of Vibe's policies.
+    expect(
+      providerSwitchOptions(claudeChat, { adapterId: 'vibe-chat', firstMessage: 'x' })
+        .permissionMode
+    ).toBeUndefined()
+    const onVibe = {
+      claudeMode: false,
+      vibeMode: true,
+      launchProfileId: 'vibe-chat',
+      permissionMode: 'ask'
+    } as unknown as PtySpawnOptions
+    expect(
+      providerSwitchOptions(onVibe, { adapterId: 'vibe-chat', resume: SESSION }).permissionMode
+    ).toBe('ask')
+  })
+  it('the Antigravity rule beside it is unchanged: a Vibe tab moved onto its chat drops its mode', () => {
+    const onVibe = {
+      claudeMode: false,
+      vibeMode: true,
+      permissionMode: 'ask'
+    } as unknown as PtySpawnOptions
+    const moved = providerSwitchOptions(onVibe, {
+      adapterId: 'antigravity-chat',
+      firstMessage: 'x'
+    })
+    expect(moved).toMatchObject({ antigravityMode: true, vibeMode: false })
+    expect(moved.permissionMode).toBeUndefined()
+    const onAntigravity = {
+      claudeMode: false,
+      antigravityMode: true,
+      permissionMode: 'plan'
+    } as PtySpawnOptions
+    expect(
+      providerSwitchOptions(onAntigravity, { adapterId: 'antigravity-chat', resume: 'a1' })
+        .permissionMode
+    ).toBe('plan')
+  })
+
+  it('takes a Vibe session into the chat only when there is one', () => {
+    expect(transportTarget({ adapterId: 'vibe-chat' }, SESSION, 'vibe', () => false)).toEqual({
+      adapterId: 'vibe-chat',
+      resume: SESSION
+    })
     expect(() =>
-      switchTransport(
-        { claudeMode: false, vibeMode: true },
-        { adapterId: 'claude-chat' },
-        { profileExists: () => false }
+      transportTarget({ adapterId: 'vibe-chat' }, undefined, 'vibe', () => false)
+    ).toThrow(NO_CONVERSATION_TO_CARRY)
+  })
+  it('resumes a Vibe session in the terminal once Vibe wrote it, else starts the terminal under its id', () => {
+    expect(transportTarget({ adapterId: 'pty' }, SESSION, 'vibe', () => true)).toEqual({
+      adapterId: 'pty',
+      resume: SESSION
+    })
+    // Never a fresh terminal with no id: the chat's session would be lost.
+    expect(transportTarget({ adapterId: 'pty' }, SESSION, 'vibe', () => false)).toEqual({
+      adapterId: 'pty',
+      sessionId: SESSION
+    })
+  })
+
+  const vibeChat = {
+    claudeMode: false,
+    vibeMode: true,
+    launchProfileId: 'vibe-chat',
+    permissionMode: 'accept-edits',
+    dangerousMode: true,
+    viewId: 'clave.chat-view/chat',
+    adoptSessionId: 'tab-1',
+    resumeSessionId: SESSION
+  } as unknown as PtySpawnOptions
+  it('to the terminal: started under the id when Vibe never wrote the session, resumed when it did', () => {
+    const under = transportSwitchOptions(vibeChat, { adapterId: 'pty', sessionId: SESSION })
+    expect(under.vibeSessionId).toBe(SESSION)
+    expect(under.resumeSessionId).toBeUndefined()
+    expect(under.claudeSessionId).toBeUndefined()
+    expect(under.piSessionId).toBeUndefined()
+    const resumed = transportSwitchOptions(vibeChat, {
+      adapterId: 'pty',
+      resume: SESSION,
+      sessionId: SESSION
+    })
+    expect(resumed.resumeSessionId).toBe(SESSION)
+    expect(resumed.vibeSessionId).toBeUndefined()
+  })
+  it("to the terminal: the chat's policy goes as Vibe's own, the view left behind, the dangerous flag untouched", () => {
+    for (const mode of ['ask', 'accept-edits', 'smart-approve', 'auto-approve']) {
+      const options = transportSwitchOptions(
+        { ...vibeChat, permissionMode: mode } as unknown as PtySpawnOptions,
+        { adapterId: 'pty', resume: SESSION }
       )
-    ).toThrow('A transport switch needs a harness with a chat adapter.')
+      expect(options.permissionMode, mode).toBe(mode)
+    }
+    const claudeWord = transportSwitchOptions(
+      { ...vibeChat, permissionMode: 'default' },
+      { adapterId: 'pty', resume: SESSION }
+    )
+    expect(claudeWord.permissionMode).toBeUndefined()
+    expect(claudeWord.viewId).toBeUndefined()
+    expect(claudeWord.dangerousMode).toBe(true)
+    expect(claudeWord.vibeMode).toBe(true)
+  })
+  it('to the terminal: the saved profile of a chat:vibe chat while it exists, else left to the caller', () => {
+    const saved = { ...vibeChat, launchProfileId: 'chat:vibe:work' }
+    expect(
+      transportSwitchOptions(
+        saved,
+        { adapterId: 'pty', resume: SESSION },
+        {
+          profileExists: () => true
+        }
+      ).launchProfileId
+    ).toBe('work')
+    expect(
+      transportSwitchOptions(
+        saved,
+        { adapterId: 'pty', resume: SESSION },
+        {
+          profileExists: () => false
+        }
+      ).launchProfileId
+    ).toBeUndefined()
+    expect(
+      transportSwitchOptions(vibeChat, { adapterId: 'pty', resume: SESSION }).launchProfileId
+    ).toBeUndefined()
+  })
+
+  const vibeTerminal = {
+    claudeMode: false,
+    vibeMode: true,
+    launchProfileId: 'work',
+    permissionMode: 'ask',
+    effort: 'high',
+    vibeSessionId: SESSION,
+    claudeSessionId: 'stray',
+    piSessionId: 'stray',
+    adoptSessionId: 'tab-2'
+  } as unknown as PtySpawnOptions
+  it("to the chat: the saved profile's chat form while it exists, else the built-in chat", () => {
+    expect(
+      transportSwitchOptions(
+        vibeTerminal,
+        { adapterId: 'vibe-chat', resume: SESSION },
+        {
+          profileExists: () => true
+        }
+      ).launchProfileId
+    ).toBe('chat:vibe:work')
+    expect(
+      transportSwitchOptions(
+        vibeTerminal,
+        { adapterId: 'vibe-chat', resume: SESSION },
+        {
+          profileExists: () => false
+        }
+      ).launchProfileId
+    ).toBe('vibe-chat')
+    expect(
+      transportSwitchOptions(
+        { ...vibeTerminal, launchProfileId: 'builtin-vibe' },
+        { adapterId: 'vibe-chat', resume: SESSION }
+      ).launchProfileId
+    ).toBe('vibe-chat')
+  })
+  it("to the chat: the terminal's mode goes with it, its session loaded, no id to start under, no level", () => {
+    const options = transportSwitchOptions(vibeTerminal, {
+      adapterId: 'vibe-chat',
+      resume: SESSION,
+      viewId: 'clave.chat-view/chat'
+    })
+    expect(options).toMatchObject({
+      vibeMode: true,
+      permissionMode: 'ask',
+      resumeSessionId: SESSION,
+      viewId: 'clave.chat-view/chat',
+      adoptSessionId: 'tab-2'
+    })
+    expect(options.vibeSessionId).toBeUndefined()
+    expect(options.claudeSessionId).toBeUndefined()
+    expect(options.piSessionId).toBeUndefined()
+    expect(options.effort).toBeUndefined()
   })
 
   it('a move to another chat leaves the Vibe flag behind', () => {

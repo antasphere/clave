@@ -268,15 +268,27 @@ describe('resolveLaunch', () => {
     })
   })
 
-  it('resolves a Vibe run as a terminal on its own flag, the skip flag its auto-approve', () => {
+  it('resolves a Vibe run in its chat, and as a terminal on its own flag, the skip flag its auto-approve', () => {
+    // Vibe has a chat view (`vibe-acp`): a routine naming no form runs in it.
+    const chat = resolveLaunch(routine({ agent: 'vibe', dangerousMode: true }), facts())
+    expect(chat.ok && chat).toMatchObject({
+      form: 'chat',
+      spawn: {
+        vibeMode: true,
+        claudeMode: false,
+        dangerousMode: true,
+        launchProfileId: 'vibe-chat'
+      }
+    })
     const vibe = resolveLaunch(
-      routine({ agent: 'vibe', dangerousMode: true, model: 'devstral-2' }),
+      routine({ agent: 'vibe', form: 'terminal', dangerousMode: true, model: 'devstral-2' }),
       facts()
     )
     expect(vibe.ok && vibe).toMatchObject({
       form: 'terminal',
       spawn: { vibeMode: true, claudeMode: false, dangerousMode: true, model: 'devstral-2' }
     })
+    expect(vibe.ok && vibe.spawn.launchProfileId).not.toBe('vibe-chat')
     // Its options stay Claude's and Codex's: a mode or an effort is refused.
     const moded = resolveLaunch(routine({ agent: 'vibe', permissionMode: 'plan' }), facts())
     expect(moded.ok ? '' : moded.reason).toBe('permissionMode is for claude; vibe takes none')

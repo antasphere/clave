@@ -186,6 +186,31 @@ it('offers the efforts of the model the session is on, marking the reported one'
   expect(effortChoice(null, 'low', withEfforts)).toBeNull()
 })
 
+// PRDCT-6766: a Vibe chat's list carries each model's own levels (the agent's
+// `_meta.thinking_levels`, kept by the protocol adapter), so the chip follows a
+// model change with the list it already has.
+it("offers the levels of the model the session is on, and the other model's once it moves", () => {
+  const level = (id: string): { id: string; label: string } => ({
+    id,
+    label: id.charAt(0).toUpperCase() + id.slice(1)
+  })
+  const vibe: ModelOption[] = [
+    { id: 'devstral-2', label: 'Devstral 2', efforts: ['medium', 'low', 'high'].map(level) },
+    { id: 'mistral-medium-3', label: 'Mistral Medium 3', efforts: ['low', 'high'].map(level) }
+  ]
+  expect(effortChoice('devstral-2', 'medium', vibe)).toEqual({
+    efforts: [level('medium'), level('low'), level('high')],
+    current: level('medium')
+  })
+  // The same list, the session now on the other model: its levels, and a
+  // level it does not list is not marked.
+  expect(effortChoice('mistral-medium-3', 'medium', vibe)).toEqual({
+    efforts: [level('low'), level('high')],
+    current: undefined
+  })
+  expect(effortChoice('mistral-medium-3', 'high', vibe)?.current).toEqual(level('high'))
+})
+
 // Lane D (PRDCT-4427): an OpenCode or a Pi chat's chip names its agent, never
 // its provider id in lowercase.
 it("reads OpenCode's and Pi's chips by their agent's name", () => {

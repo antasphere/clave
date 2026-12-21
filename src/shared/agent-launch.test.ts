@@ -1064,6 +1064,14 @@ describe('Mistral Vibe argv (`vibe` 3.2.7)', () => {
     ).toEqual(['vibe', '--resume', ID])
   })
 
+  it('a level that is not an effort word is not passed', () => {
+    for (const effort of ['--yolo', 'High', 'high; rm', '']) {
+      expect(
+        buildAgentArgv({ kind: 'vibe', profile: vibe, sessionId: ID, model: 'devstral-2', effort })
+      ).toEqual(['vibe', '--session-id', ID, '--model', 'devstral-2'])
+    }
+  })
+
   it('dangerous runs on auto-approve', () => {
     expect(
       buildAgentArgv({ kind: 'vibe', profile: vibe, sessionId: ID, dangerousMode: true })

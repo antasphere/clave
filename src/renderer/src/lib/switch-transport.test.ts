@@ -129,6 +129,40 @@ describe('the tiles of « View as » (lane D, PRDCT-4427)', () => {
       familyOfTab(session({ transport: 'pty', adapterId: 'pty', provider: 'vibe' }), vibe)
     ).toBe('vibe')
   })
+  it('reads a Vibe chat as a Vibe tab off its adapter', () => {
+    expect(familyOfTab(session({ adapterId: 'vibe-chat', provider: 'vibe' }), undefined)).toBe(
+      'vibe'
+    )
+  })
+  it('a Vibe terminal: the chat views as moves onto vibe-chat, then itself', () => {
+    const tiles = transportTiles(
+      session({ transport: 'pty', adapterId: 'pty', provider: 'vibe' }),
+      { claudeMode: false, codexMode: false, vibeMode: true },
+      [],
+      chatViews
+    )
+    expect(tiles.map((tile) => [tile.title, tile.adapterId])).toEqual([
+      ['Chat', 'vibe-chat'],
+      ['Enclave', 'vibe-chat'],
+      ['Folio', 'vibe-chat'],
+      ['Terminal', 'pty']
+    ])
+  })
+  it('a Vibe chat: its views, then the terminal', () => {
+    const tiles = transportTiles(
+      session({ adapterId: 'vibe-chat', provider: 'vibe' }),
+      undefined,
+      chatViews,
+      chatViews
+    )
+    expect(tiles.map((tile) => [tile.kind, tile.title])).toEqual([
+      ['view', 'Chat'],
+      ['view', 'Enclave'],
+      ['view', 'Folio'],
+      ['transport', 'Terminal']
+    ])
+    expect(tiles.at(-1)).toMatchObject({ id: TERMINAL_TILE, adapterId: 'pty' })
+  })
   it('reads the family from the session when the store has no record', () => {
     expect(familyOfTab(session({ transport: 'pty', provider: 'codex' }), undefined)).toBe('codex')
     expect(familyOfTab(session({ transport: 'pty', provider: 'terminal' }), undefined)).toBeNull()
@@ -151,6 +185,7 @@ describe('what the restart is asked (lane D, PRDCT-4427)', () => {
     expect(transportSwitchOverrides(terminal)).toEqual({ adapterId: 'pty' })
     expect(transportSwitchPatch(chat, 'claude')).toEqual({ launchProfileId: 'claude-chat' })
     expect(transportSwitchPatch(chat, 'codex')).toEqual({ launchProfileId: 'codex-chat' })
+    expect(transportSwitchPatch(chat, 'vibe')).toEqual({ launchProfileId: 'vibe-chat' })
     // Nothing patched: the answer's resolved profile stands.
     expect(transportSwitchPatch(terminal, 'claude')).toEqual({})
     expect(transportSwitchPatch(terminal, 'claude')).not.toHaveProperty('launchProfileId')

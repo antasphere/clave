@@ -153,6 +153,8 @@ export interface SettingsManagers {
   codexUsage: AccountUsageManager
   /** The Antigravity CLI's own sign-in (`../antigravity-cli.ts`); absent, refused. */
   antigravityUsage?: Pick<AccountUsageManager, 'getLimits'>
+  /** The Vibe CLI's own sign-in (`../vibe-facts.ts`); absent, refused. */
+  vibeUsage?: Pick<AccountUsageManager, 'getLimits'>
   piUsage: PiUsageManager
   launchProfiles: LaunchProfileManager
   preferences: PreferencesManager
@@ -483,6 +485,10 @@ export function settingsSourceFromManagers(m: SettingsManagers): SettingsSourceS
         m.antigravityUsage
           ? m.antigravityUsage.getLimits(undefined, { force })
           : refuse('usage', 'This server reads no Antigravity usage.'),
+      readVibe: (force) =>
+        m.vibeUsage
+          ? m.vibeUsage.getLimits(undefined, { force })
+          : refuse('usage', 'This server reads no Vibe usage.'),
       readPi: (range) => m.piUsage.get(range)
     },
     launchProfiles: {

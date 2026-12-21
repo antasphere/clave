@@ -45,6 +45,7 @@ import {
   ReadCodexUsage,
   ReadCodexUsageSnapshot,
   ReadPiUsage,
+  ReadVibeUsage,
   RemoveClaudeAccount,
   RemoveCodexAccount,
   RemoveElevenLabsKey,
@@ -202,6 +203,7 @@ export const settingsHandlers = [
   QueryHandler.make(ReadAntigravityUsage, (p) =>
     ask((s) => s.usage.readAntigravity(p.force === true))
   ),
+  QueryHandler.make(ReadVibeUsage, (p) => ask((s) => s.usage.readVibe(p.force === true))),
   QueryHandler.make(ReadPiUsage, (p) => ask((s) => s.usage.readPi(p.range))),
   // Launch profiles
   QueryHandler.make(ListLaunchProfiles, () => ask((s) => s.launchProfiles.list())),

@@ -70,22 +70,25 @@ function DefaultModelRow({ harness }: { harness: Harness }): React.JSX.Element |
     isAccountPoolId(pool) && connectionsForModel(pool, undefined).some((c) => c.usable)
   const codex = useCodexModels(harness.id === 'codex' && connected)
   const antigravity = useCliModels('antigravity-chat', harness.id === 'antigravity')
+  const vibe = useCliModels('vibe-chat', harness.id === 'vibe')
   if (!harness.takesModel) return null
   const write = (model: string | null): void =>
     void setHarness(harness.id, { preferredModel: model })
   const label = 'Default model'
   const description = `What a click on ${harness.name} in the launcher runs; hovering the row offers the others.`
 
-  // Antigravity's sign-in lives in its CLI, which lists what that sign-in serves.
-  if (harness.id === 'antigravity') {
-    if (antigravity.failed)
+  // Antigravity's and Vibe's sign-in lives in their CLI, which lists what that
+  // sign-in serves.
+  const cli = harness.id === 'antigravity' ? antigravity : harness.id === 'vibe' ? vibe : null
+  if (cli) {
+    if (cli.failed)
       return (
         <SettingsRow
           label={label}
-          description="Antigravity could not list its models from here; the launcher offers its default."
+          description={`${harness.agentName} could not list its models from here; the launcher offers its default.`}
         />
       )
-    if (!antigravity.models)
+    if (!cli.models)
       return (
         <SettingsRow label={label} description={description}>
           <span className="settings-row-value" data-harness-models-loading>
@@ -93,7 +96,7 @@ function DefaultModelRow({ harness }: { harness: Harness }): React.JSX.Element |
           </span>
         </SettingsRow>
       )
-    const offered: SelectOption<string>[] = antigravity.models.map((model) => ({
+    const offered: SelectOption<string>[] = cli.models.map((model) => ({
       value: model.id,
       label: model.label,
       hint: model.id
@@ -111,7 +114,7 @@ function DefaultModelRow({ harness }: { harness: Harness }): React.JSX.Element |
           ]}
           onChange={(next) => write(next === DEFAULT ? null : next)}
           ariaLabel={`Default model for ${harness.name}`}
-          testId="harness-model-antigravity"
+          testId={`harness-model-${harness.id}`}
         />
       </SettingsRow>
     )

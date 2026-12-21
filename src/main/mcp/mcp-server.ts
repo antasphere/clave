@@ -92,11 +92,11 @@ import { rememberedSpawnModel } from '../sessions/spawn-model'
 import * as os from 'os'
 import { agentUpdateManager } from '../agent-updates'
 import { providerModels } from '../provider-models'
+import { macLaunchModels } from './mac-launch-models'
 import { modelsCatalog } from '../models-catalog'
 import { piOwnDefault, providerConnectionsForListing } from '../provider-injection-spawn'
 import { providerConnectionsManager } from '../provider-connections'
 import { servedAccountOf } from './provider-launch-listing'
-import { CLAUDE_MODELS } from '../../shared/claude-models'
 import { HARNESSES, type HarnessId } from '../../shared/harness'
 import { accountPoolsOf, poolsOf, type LaunchModel } from '../../shared/launch-options'
 import {
@@ -113,8 +113,6 @@ import {
   type InputSetArgs,
   type RequestInputArgs
 } from './request-input'
-import { antigravityLaunchModels } from '../../shared/antigravity'
-import { ANTIGRAVITY_LISTING_BUDGET_MS, withinBudget } from '../../shared/within-budget'
 import {
   ATTACH_SESSION_ARGS,
   ATTACH_SESSION_DESCRIPTION,
@@ -501,34 +499,10 @@ function launchProfileRowsOf(family: LauncherFamily): LaunchProfile[] {
   ].filter((profile) => profile.family === family)
 }
 
-/** The models the launcher offers on a harness's row (`SessionLauncher.tsx`'s
- *  `modelsFor`), read on this Mac: Claude's from the table, Codex's from its
- *  adapter (unavailable when the list fails or is empty). Pi's and OpenCode's
- *  are the served road's own (`provider-launch-listing.ts`, over the shell's
- *  `catalog` and stored connections); any other harness, none. */
-async function macModels(harness: HarnessId): Promise<readonly LaunchModel[] | 'unavailable'> {
-  if (harness === 'claude')
-    return CLAUDE_MODELS.map((model) => ({
-      id: model.id,
-      label: model.name,
-      family: model.alias.charAt(0).toUpperCase() + model.alias.slice(1)
-    }))
-  if (harness === 'codex') {
-    const models = await providerModels('codex-chat', os.homedir()).catch(() => [])
-    return models.length > 0
-      ? models.map((model) => ({ id: model.id, label: model.label, family: model.label }))
-      : 'unavailable'
-  }
-  if (harness === 'antigravity') {
-    const models = await withinBudget(
-      providerModels('antigravity-chat', os.homedir()),
-      ANTIGRAVITY_LISTING_BUDGET_MS,
-      []
-    )
-    return models.length > 0 ? antigravityLaunchModels(models) : 'unavailable'
-  }
-  return []
-}
+/** A harness's models for the listing (`mac-launch-models.ts`), each list
+ *  read with no session open, from this Mac's home. */
+const macModels = (harness: HarnessId): Promise<readonly LaunchModel[] | 'unavailable'> =>
+  macLaunchModels(harness, (adapterId) => providerModels(adapterId, os.homedir()))
 
 /** The harness table's names, for the tools' descriptions (PRDCT-4485):
  *  every one, and the ones that have a chat view, take a model, start

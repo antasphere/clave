@@ -193,6 +193,7 @@ vi.mock('./launch-profile-manager', () => ({
 
 import { ptyManager } from './pty-manager'
 import { transportSwitchOptions } from './sessions/provider-switch'
+import { ANTIGRAVITY_LADDER } from '../shared/antigravity-mode'
 
 /** The adapters the facade registered at import, before any test clears the mocks. */
 const registeredAtImport = mocks.manager.registerAdapter.mock.calls.map((call) => call[0])
@@ -260,8 +261,14 @@ describe('the Antigravity chat adapter is registered', () => {
       provider: 'antigravity',
       label: 'Antigravity',
       claveTools: 'acp-http',
-      sessionOptions: true
+      sessionOptions: true,
+      ladder: ANTIGRAVITY_LADDER
     })
+    // Its own ladder, the very one: never Vibe's, never a copy that drifts.
+    const spec = mocks.acpSpecs.find(
+      (entry) => (entry as { id?: string }).id === 'antigravity-chat'
+    ) as { ladder?: unknown }
+    expect(spec.ladder).toBe(ANTIGRAVITY_LADDER)
     expect(registeredAtImport).toContain(mocks.antigravity)
   })
 })

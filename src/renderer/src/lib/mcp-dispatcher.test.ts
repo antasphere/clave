@@ -2127,6 +2127,108 @@ describe('clave_launch_options on the window road (PRDCT-4485)', () => {
   })
 })
 
+// PRDCT-6766: Vibe's models on the window road, beside Antigravity's, both asked
+// before Codex's answer is awaited and handed to the input as the window read them.
+describe("clave_launch_options on the window road lists Vibe's models", () => {
+  const input: LaunchOptionsInput = {
+    machine: { id: 'local', name: 'This Mac' },
+    harnesses: HARNESSES,
+    presence: () => undefined,
+    profiles: () => [],
+    defaultProfileId: () => undefined,
+    openProfileId: () => undefined,
+    models: () => 'unavailable',
+    harnessSettings: {},
+    interactionMode: 'chat',
+    connections: () => [],
+    selectedConnectionId: () => undefined,
+    preferRecommended: false,
+    launchModel: () => undefined,
+    writingStyles: null,
+    now: 1
+  }
+  const vibeList = [
+    { id: 'devstral-2', label: 'Devstral 2' },
+    { id: 'mistral-medium-3', label: 'Mistral Medium 3' }
+  ]
+  /** The model lists the window's `adaptersModels` answers, by adapter. */
+  let lists: Record<string, () => Promise<unknown>>
+  let adaptersModels: ReturnType<typeof vi.fn>
+  beforeEach(() => {
+    launchInput.local.mockReset().mockReturnValue(input)
+    launchInput.server.mockReset()
+    lists = {}
+    adaptersModels = vi.fn((adapterId: string) => (lists[adapterId] ?? (async () => []))())
+    globals.window.electronAPI.adaptersModels = adaptersModels
+    globals.window.electronAPI.launchRememberedModel = vi.fn(async () => undefined)
+  })
+  afterEach(() => {
+    delete globals.window.electronAPI.adaptersModels
+  })
+  /** One `clave_launch_options` call on this Mac; its answer. */
+  const ask = (): { answer: Promise<{ ok: boolean }>; unsubscribe: () => void } => {
+    let receive: (msg: { requestId: string; command: string; payload: unknown }) => void = () => {}
+    const answer = new Promise<{ ok: boolean }>((resolve) => {
+      globals.window.electronAPI.onMcpCommand = (handler: typeof receive) => {
+        receive = handler
+        return () => {}
+      }
+      globals.window.electronAPI.mcpRespond = resolve
+    })
+    const unsubscribe = initMcpDispatcher()
+    receive({ requestId: 'options', command: 'launchOptions', payload: { server: undefined } })
+    return { answer, unsubscribe }
+  }
+  const asked = (): string[] => adaptersModels.mock.calls.map((call) => call[0] as string)
+
+  it("hands the input Vibe's list as the window's read answered it, asked in the same folder", async () => {
+    lists['vibe-chat'] = async () => vibeList
+    const { answer, unsubscribe } = ask()
+    try {
+      expect(await answer).toMatchObject({ ok: true })
+      expect(launchInput.local).toHaveBeenCalledWith(
+        expect.objectContaining({ vibeModels: vibeList, antigravityModels: 'unavailable' })
+      )
+      const folder = (id: string): unknown =>
+        adaptersModels.mock.calls.find((c) => c[0] === id)?.[1]
+      expect(folder('vibe-chat')).toBe(folder('codex-chat'))
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it("hands the input an unavailable Vibe list when Vibe's read fails", async () => {
+    lists['vibe-chat'] = async () => {
+      throw new Error('Sign in to Mistral to continue.')
+    }
+    const { answer, unsubscribe } = ask()
+    try {
+      expect(await answer).toMatchObject({ ok: true })
+      expect(launchInput.local).toHaveBeenCalledWith(
+        expect.objectContaining({ vibeModels: 'unavailable' })
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it("asks Vibe's and Antigravity's lists while Codex's is still being read", async () => {
+    // Codex's read never settles within this test.
+    lists['codex-chat'] = () => new Promise(() => {})
+    const { unsubscribe } = ask()
+    try {
+      await vi.waitFor(() => expect(asked()).toContain('codex-chat'))
+      await vi.waitFor(() => {
+        expect(asked()).toContain('vibe-chat')
+        expect(asked()).toContain('antigravity-chat')
+      })
+      expect(launchInput.local).not.toHaveBeenCalled()
+    } finally {
+      unsubscribe()
+    }
+  })
+})
+
 // PRDCT-5166: the window's listing carries the machine's writing styles, read
 // from the machine that keeps them: this Mac's settings, or the server's.
 describe('clave_launch_options on the window road lists the writing styles', () => {
