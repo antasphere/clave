@@ -63,7 +63,8 @@ function freshen(frame: Frame, heard: readonly Frame[]): Frame {
     event.type !== 'waiting_messages' &&
     event.type !== 'session_meta' &&
     event.type !== 'effort' &&
-    event.type !== 'permission_mode'
+    event.type !== 'permission_mode' &&
+    event.type !== 'goal'
   )
     return frame
   const newer = heard.findLast((later) => later.event.type === event.type)?.event

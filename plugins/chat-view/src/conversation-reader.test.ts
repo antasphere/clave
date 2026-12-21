@@ -1648,6 +1648,34 @@ describe('a view opened late learns the effort, the mode and the model (#423, PR
     expect(h.state().permissionMode).toEqual({ mode: 'plan', modes })
   })
 
+  it('takes the goal from the subscribe when the page holds none (PRDCT-6853)', async () => {
+    const snapshot = deferred<TimelinePage | null>()
+    const h = setup(vi.fn(() => snapshot.promise))
+    h.reader.start()
+    const goal: SessionEvent = { type: 'goal', goal: { objective: 'Ship it', status: 'active' } }
+    h.reader.stream({ kind: 'event', event: goal })
+    snapshot.resolve(at([item(400, said)], 400))
+    await settle()
+    const told = h.event.mock.calls.map(([frame]) => frame.event).filter((e) => e.type === 'goal')
+    expect(told).toEqual([goal])
+  })
+
+  it('keeps the newer goal the snapshot holds over the subscribe’s', async () => {
+    const snapshot = deferred<TimelinePage | null>()
+    const h = setup(vi.fn(() => snapshot.promise))
+    h.reader.start()
+    const active: SessionEvent = { type: 'goal', goal: { objective: 'Ship it', status: 'active' } }
+    const paused: SessionEvent = { type: 'goal', goal: { objective: 'Ship it', status: 'paused' } }
+    // The subscribe's word, then a change heard after it, which the snapshot holds.
+    h.reader.stream({ kind: 'event', event: active })
+    h.reader.stream({ kind: 'event', event: paused, position: position(2) })
+    snapshot.resolve(at([item(1, said), item(2, paused)], 2))
+    await settle()
+    const told = h.event.mock.calls.map(([frame]) => frame.event).filter((e) => e.type === 'goal')
+    expect(told.at(-1)).toEqual(paused)
+    expect(told).not.toContainEqual(active)
+  })
+
   it('keeps the newer word the snapshot holds over the subscribe’s, for each of the three', async () => {
     const snapshot = deferred<TimelinePage | null>()
     const h = setup(vi.fn(() => snapshot.promise))

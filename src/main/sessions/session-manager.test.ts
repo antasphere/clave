@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HistoryItem, Session, SessionStream } from '../../shared/session-model'
+import type { HistoryItem, Session, SessionEvent, SessionStream } from '../../shared/session-model'
 import type { SessionAdapter, SessionAdapterEvents } from './adapter'
 import { EchoAdapter } from './adapters/echo-adapter'
 import { SessionManager } from './session-manager'
@@ -463,6 +463,31 @@ describe('SessionManager', () => {
     // A model that takes no effort says none, and none is told.
     adapter.inject('a', { kind: 'event', event: { type: 'effort', effort: null } })
     expect(said('effort')).toEqual({ type: 'effort', effort: null })
+  })
+
+  it('tells a subscriber the goal the session works on, as the adapter last said it (PRDCT-6853)', async () => {
+    // A goal is said when it changes: on a long run that is pages behind
+    // the one a view opened late reads, which showed no goal, or an old one.
+    const { manager, adapter } = fixture()
+    await manager.create(session('a'))
+    const said = (): unknown => manager.current('a').find((event) => event.type === 'goal')
+    expect(said()).toBeUndefined()
+    const goal = (status: 'active' | 'paused'): SessionEvent => ({
+      type: 'goal',
+      goal: { objective: 'Every test passes', status }
+    })
+    adapter.inject('a', { kind: 'event', event: goal('active') })
+    adapter.inject('a', {
+      kind: 'event',
+      event: { type: 'assistant_text', delta: 'x', final: true }
+    })
+    adapter.inject('a', { kind: 'event', event: goal('paused') })
+    expect(said()).toEqual(goal('paused'))
+    // A copy: what a subscriber is told is never the manager's own object.
+    expect(said()).not.toBe(said())
+    // The agent says the session has none: that is told too, not kept quiet.
+    adapter.inject('a', { kind: 'event', event: { type: 'goal', goal: null } })
+    expect(said()).toEqual({ type: 'goal', goal: null })
   })
 
   it('tells the calls with the host’s clock, which a view reads their times against (PRDCT-5397)', async () => {

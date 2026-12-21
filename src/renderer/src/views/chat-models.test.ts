@@ -135,7 +135,7 @@ it('decides the newest of a family over the list as given, not over the table (r
 })
 
 it('reads any Claude id as its name, a new one from its own shape', () => {
-  expect(claudeModelName('opus')).toBe('Opus 5.5')
+  expect(claudeModelName('opus')).toBe('Opus 5.6')
   expect(claudeModelName('claude-sonnet-5-5')).toBe('Sonnet 5.5')
   expect(claudeModelName('claude-opus-6-20270101')).toBe('Opus 6')
   expect(claudeModelName('gpt-5.5')).toBe('gpt-5.5')

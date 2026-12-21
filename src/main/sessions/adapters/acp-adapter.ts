@@ -9,6 +9,7 @@ import {
   type HistoryItem,
   type ModelOption,
   type SessionEvent,
+  type SessionGoal,
   type SessionInput,
   type UserMessage,
   type WaitingMessage
@@ -89,7 +90,58 @@ interface AcpAgentBase {
    *  this conversation's. Off, a load is set as a new session is (`agy acp`
    *  opens every session, a loaded one included, on its defaults). */
   keepsOnLoad?: boolean
+  /** Commands the agent takes as a plain message and does not name in its
+   *  own list (Vibe's `/goal`, PRDCT-6853): offered beside the list. */
+  ownCommands?: readonly CommandOption[]
+  /** The agent keeps working on a goal by itself (PRDCT-6853): see `AcpGoals`. */
+  goals?: AcpGoals
 }
+/** An agent that works on a goal turn after turn without being prompted
+ *  (`vibe-acp` 3.2.7, PRDCT-6853). Once a prompt's turn has ended with the
+ *  goal unmet, the agent starts the next turns itself: their text and tool
+ *  calls are ordinary `session/update` frames with no `session/prompt` in
+ *  flight, and nothing on the stream marks where such a turn starts or ends.
+ *  So the adapter reads the turn off the frames: the first one opens it, the
+ *  tab works for as long as the goal is active, and the turn is over once the
+ *  agent has gone quiet with no call open. */
+export interface AcpGoals {
+  /** The session's goal as a tool call's update says it: the goal, null when
+   *  the agent says it has none, undefined when the update says nothing of it. */
+  read: (update: unknown) => SessionGoal | null | undefined
+  /** What the chat is told when a stop paused the goal. */
+  pausedNotice: string
+  /** What it is told when the agent went quiet on a goal it had not ended. */
+  stoppedNotice: string
+  /** How long the agent stays quiet, no call open, before a turn it started
+   *  is over. Longer than the gap between two of a goal's turns never needs
+   *  to be: an active goal keeps the tab working across them. */
+  quietMs?: number
+  /** The same while the goal is active: only a stop on the agent's side that
+   *  it does not say (a budget, a limit, no progress) ends in such a silence. */
+  goalQuietMs?: number
+  /** What it is told under a message written while the agent is at work on
+   *  a turn it started itself: the agent ends that turn before it reads it. */
+  busyNotice: string
+  /** How long after a stop the agent's last frames are waited for. */
+  settleMs?: number
+  /** How long a stop that nothing answered waits for the agent's next turn,
+   *  to stop that one: a stop between two turns stops nothing at the agent
+   *  (vibe-acp 3.2.7), and the gaps measured ran to 5.4 s. */
+  stopWaitMs?: number
+}
+const OWN_TURN_QUIET_MS = 3_000
+const OWN_TURN_GOAL_QUIET_MS = 60_000
+const OWN_TURN_SETTLE_MS = 750
+const OWN_TURN_STOP_WAIT_MS = 8_000
+/** A stop is sent again to an agent still at work this long after the last one. */
+const OWN_TURN_RESTOP_MS = 300
+/** The frames a turn is made of: the agent's text, its reasoning, its calls. */
+const TURN_FRAMES: ReadonlySet<string> = new Set([
+  'agent_message_chunk',
+  'agent_thought_chunk',
+  'tool_call',
+  'tool_call_update'
+])
 /** The agent's `mode` option is its permission ladder and its `thought_level`
  *  option the model's effort, as `agy acp`'s and `vibe-acp`'s are: the chat
  *  shows and switches both. Off for OpenCode, whose modes are its agents. On,
@@ -275,6 +327,35 @@ interface HandleState {
    *  it: an approval request may name the call by its id alone. */
   toolInputs: Map<string, { name: string; json: string; kind: string }>
   permissions: Map<string, PendingPermission>
+  /** The session's goal as last said to the chat (PRDCT-6853): undefined
+   *  until the agent has said one. */
+  goal?: SessionGoal | null
+  /** The goal's status is Clave's own reading of a stop or of a silence, not
+   *  the agent's word: work the agent then starts by itself says it is active. */
+  goalRead: boolean
+  /** A turn the agent started by itself is running, as far as its frames
+   *  say (`AcpGoals`). Never true while a prompt of ours is in flight. */
+  ownTurn: boolean
+  /** The person stopped that turn: it ends as interrupted once the agent's
+   *  last frames are in. */
+  ownStopped: boolean
+  /** The agent sent something since that stop: a turn was running, and the
+   *  stop reached it. Nothing at all, and no turn was running to stop. */
+  stopSeen: boolean
+  /** When the stop was last sent, and until when one that nothing answered
+   *  waits for the agent's next turn. */
+  lastCancelAt: number
+  stopBy: number
+  /** The person's stop still stands: a turn the agent starts by itself after
+   *  it is stopped as it starts. Until the person writes again. */
+  stopStands: boolean
+  /** The message the open text belongs to, where the agent names it. */
+  textMessage?: string
+  /** When the agent last sent a frame of the session. */
+  lastFrameAt: number
+  ownTimer?: ReturnType<typeof setTimeout>
+  /** The calls shown and not finished: a turn waits on them, however quiet. */
+  openCalls: Set<string>
   initialPrompt?: string
   /** The writing style still owed to the agent (PRDCT-5166): set when the
    *  handshake opened a new conversation (`session/new`), taken by the first
@@ -713,6 +794,8 @@ export class AcpAdapter implements SessionAdapter {
   private readonly openNotice: ((meta: unknown) => string | null) | undefined
   private readonly signInHint: string | undefined
   private readonly keepsOnLoad: boolean
+  private readonly ownCommands: readonly CommandOption[]
+  private readonly goals: AcpGoals | undefined
 
   constructor(spec: AcpAgentSpec) {
     this.id = spec.id
@@ -725,6 +808,8 @@ export class AcpAdapter implements SessionAdapter {
     this.openNotice = spec.openNotice
     this.signInHint = spec.signInHint
     this.keepsOnLoad = spec.keepsOnLoad === true
+    this.ownCommands = spec.ownCommands ?? []
+    this.goals = spec.goals
   }
 
   /** Dynamic capabilities negotiated during `initialize` (falls back to static `images`). */
@@ -793,6 +878,15 @@ export class AcpAdapter implements SessionAdapter {
       toolCalls: new Set(),
       toolInputs: new Map(),
       permissions: new Map(),
+      goalRead: false,
+      ownTurn: false,
+      ownStopped: false,
+      stopSeen: false,
+      lastCancelAt: 0,
+      stopBy: 0,
+      stopStands: false,
+      lastFrameAt: 0,
+      openCalls: new Set(),
       ended: false,
       closing: false
     }
@@ -878,11 +972,20 @@ export class AcpAdapter implements SessionAdapter {
         // the turns before it are over: written while one runs, it waits
         // outside the conversation and enters it as its own turn starts, so
         // each answer is drawn under the message it answers (PRDCT-4566).
+        // The person writes again: a stop of theirs no longer stands.
+        state.stopStands = false
         if (state.prompts > 0) {
           state.waiting.push(message)
           this.emitWaiting(state)
         } else {
           this.emit(state, message.event)
+          // Written while the agent is at work on a turn it started itself
+          // (PRDCT-6853): the agent ends that turn before it reads the
+          // message, and nothing on the stream says where one stops and the
+          // answer starts. So the message is drawn now, and the chat says
+          // that what comes next is not its answer yet.
+          if (this.goals && state.ownTurn && !state.ownStopped && this.atWork(state))
+            this.quietNotice(state, this.goals.busyNotice)
           this.emit(state, { type: 'state_change', state: 'working' })
         }
         state.prompts++
@@ -943,8 +1046,14 @@ export class AcpAdapter implements SessionAdapter {
     return this.require(handle).history
   }
 
+  /** The agent's own list, and before it the commands it takes without
+   *  naming them (`ownCommands`), unless its list has come to name one. */
   async commands(handle: SessionHandle): Promise<CommandOption[]> {
-    return this.require(handle).commands
+    const listed = this.require(handle).commands
+    const own = this.ownCommands.filter(
+      (command) => !listed.some((other) => other.name === command.name)
+    )
+    return [...own, ...listed]
   }
 
   /** The models the agent's model option offers: under a stored connection,
@@ -970,8 +1079,14 @@ export class AcpAdapter implements SessionAdapter {
   async kill(handle: SessionHandle): Promise<void> {
     const state = this.handles.get(handle.id)
     if (!state) return
-    if (state.turnRunning && state.sessionId && state.connection && !state.connection.closed)
+    if (
+      (state.turnRunning || state.ownTurn) &&
+      state.sessionId &&
+      state.connection &&
+      !state.connection.closed
+    )
       state.connection.notify('session/cancel', { sessionId: state.sessionId })
+    this.dropOwnTurn(state)
     state.closing = true
     if (state.connection) await state.connection.close()
     this.handles.delete(handle.id)
@@ -1110,6 +1225,15 @@ export class AcpAdapter implements SessionAdapter {
           state.styleOwed = state.launch.styleText
       }
       this.emitMeta(state)
+      // The goal the replay read (PRDCT-6853). A session closed with its goal
+      // active comes back with it paused (vibe-acp 3.2.7 suspends it: it
+      // carries on the turn the close cut short, by itself, and starts no
+      // other). That is the agent's own rule, not a reading: the turn it
+      // carries on leaves the goal paused.
+      if (loaded && state.goal) {
+        if (state.goal.status === 'active') state.goal = { ...state.goal, status: 'paused' }
+        this.emit(state, { type: 'goal', goal: state.goal })
+      } else if (!loaded) state.goal = undefined
       // The agent's own word on the session it opened (a folder Vibe does not
       // trust): said once, at the start, before anything is sent.
       const opening = this.openNotice?.(opened._meta)
@@ -1441,6 +1565,11 @@ export class AcpAdapter implements SessionAdapter {
       this.endTurn(state, false)
       return
     }
+    // A turn the agent had started by itself gives way: it takes this prompt
+    // once that turn has ended, and answers it when its own is over. A stop
+    // of that turn the agent had answered paused the goal.
+    if (state.ownStopped && state.stopSeen) this.goalStopped(state)
+    this.dropOwnTurn(state)
     state.turnRunning = true
     let stopReason = ''
     // The style goes with the conversation's first prompt, once, in the text
@@ -1468,7 +1597,163 @@ export class AcpAdapter implements SessionAdapter {
       state.turnRunning = false
     }
     if (state.ended || state.closing) return
-    this.endTurn(state, stopReason === 'cancelled')
+    const cancelled = stopReason === 'cancelled'
+    if (cancelled) this.goalStopped(state)
+    // The turn ended with the goal unmet, and nothing else waits: the agent
+    // starts the next one by itself, so the tab keeps working (PRDCT-6853).
+    else if (
+      this.goals &&
+      stopReason === 'end_turn' &&
+      state.goal?.status === 'active' &&
+      state.prompts <= 1
+    ) {
+      this.settleTurn(state)
+      state.ownTurn = true
+      state.lastFrameAt = Date.now()
+      this.armOwnTimer(state)
+      return
+    }
+    this.endTurn(state, cancelled)
+  }
+
+  /** A frame arrived: the agent is at work. With no prompt of ours behind
+   *  it, a frame of a turn opens a turn the agent started by itself
+   *  (`AcpGoals`); a `usage_update` is said at any time and opens none. */
+  private ownActivity(state: HandleState, kind: string): void {
+    if (!this.goals || state.loading || state.ended || state.closing) return
+    const now = Date.now()
+    state.lastFrameAt = now
+    if (state.prompts > 0) return
+    const ofTurn = TURN_FRAMES.has(kind)
+    if (!state.ownTurn) {
+      if (!ofTurn) return
+      state.ownTurn = true
+      this.emit(state, { type: 'state_change', state: 'working' })
+      // The person's stop still stands: it fell between two turns, where the
+      // agent has nothing to stop, so the turn is stopped as it starts.
+      if (state.stopStands) {
+        this.cancel(state)
+        // Its own first frame says the turn runs: the stop reached it.
+        state.stopSeen = true
+        this.armOwnTimer(state)
+        return
+      }
+    }
+    if (state.ownStopped) {
+      // The agent answered the stop, or is still at work after it: the stop
+      // is sent again to an agent that goes on.
+      state.stopSeen = true
+      if (ofTurn && now - state.lastCancelAt >= OWN_TURN_RESTOP_MS) this.sendCancel(state)
+      this.armOwnTimer(state)
+      return
+    }
+    // Work on a goal Clave had read as stopped after a silence: it is active.
+    if (state.goalRead && state.goal?.status === 'stopped' && ofTurn)
+      this.sayGoal(state, { ...state.goal, status: 'active' })
+    this.armOwnTimer(state)
+  }
+
+  /** The agent showed work a moment ago, or a call of its turn is open. Text
+   *  left open says nothing: a turn's last answer stays open until the next
+   *  turn's first frame, through the whole quiet between the two. */
+  private atWork(state: HandleState): boolean {
+    return state.openCalls.size > 0 || Date.now() - state.lastFrameAt < 1_000
+  }
+
+  private sendCancel(state: HandleState): void {
+    if (!state.connection || !state.sessionId || state.connection.closed) return
+    state.lastCancelAt = Date.now()
+    state.connection.notify('session/cancel', { sessionId: state.sessionId })
+  }
+
+  /** How long the agent may stay quiet before its own turn is over. */
+  private ownLimit(state: HandleState): number {
+    if (state.ownStopped) {
+      const settle = this.goals?.settleMs ?? OWN_TURN_SETTLE_MS
+      // A stop nothing answered waits for the next turn, to stop that one.
+      return state.stopSeen ? settle : Math.max(settle, state.stopBy - state.lastFrameAt)
+    }
+    if (state.goal?.status === 'active') return this.goals?.goalQuietMs ?? OWN_TURN_GOAL_QUIET_MS
+    return this.goals?.quietMs ?? OWN_TURN_QUIET_MS
+  }
+
+  private armOwnTimer(state: HandleState): void {
+    if (state.ownTimer) clearTimeout(state.ownTimer)
+    const wait = Math.max(0, state.lastFrameAt + this.ownLimit(state) - Date.now())
+    state.ownTimer = setTimeout(() => this.ownQuiet(state), wait)
+    state.ownTimer.unref?.()
+  }
+
+  /** The agent has been quiet: its own turn is over, unless it waits on a
+   *  call or on the person, or a later frame moved the limit. */
+  private ownQuiet(state: HandleState): void {
+    state.ownTimer = undefined
+    if (!state.ownTurn || state.ended || state.closing) return
+    if (!state.ownStopped && (state.openCalls.size > 0 || state.permissions.size > 0)) {
+      state.lastFrameAt = Date.now()
+      this.armOwnTimer(state)
+      return
+    }
+    if (Date.now() - state.lastFrameAt < this.ownLimit(state)) {
+      this.armOwnTimer(state)
+      return
+    }
+    const stopped = state.ownStopped
+    const answered = state.stopSeen
+    this.dropOwnTurn(state)
+    if (stopped) {
+      // Whatever the agent starts by itself from here is stopped as it starts.
+      state.stopStands = true
+      if (answered) this.goalStopped(state)
+      // Nothing answered, and no turn came to stop: the agent is not at
+      // work on the goal, and did not say where it stands.
+      else if (state.goal?.status === 'active')
+        this.sayGoal(state, { ...state.goal, status: 'stopped' }, true)
+    } else if (this.goals && state.goal?.status === 'active') {
+      // Quiet on a goal it never ended: the agent stopped on its own side.
+      this.sayGoal(state, { ...state.goal, status: 'stopped' }, true)
+      this.quietNotice(state, this.goals.stoppedNotice)
+    }
+    this.endTurn(state, stopped)
+  }
+
+  /** The agent's own turn is no longer tracked: over, or a prompt's now. */
+  private dropOwnTurn(state: HandleState): void {
+    if (state.ownTimer) clearTimeout(state.ownTimer)
+    state.ownTimer = undefined
+    state.ownTurn = false
+    state.ownStopped = false
+    state.stopSeen = false
+  }
+
+  /** A stop reached a turn while the goal was active: the agent pauses the
+   *  goal and resumes it on the person's word alone, which the protocol does
+   *  not carry (vibe-acp 3.2.7). Said once, with the goal shown paused. */
+  private goalStopped(state: HandleState): void {
+    const goal = state.goal
+    // Active on the agent's word, or read as stopped by Clave after a stop
+    // that nothing had answered yet.
+    if (!this.goals || !goal) return
+    if (goal.status !== 'active' && !(goal.status === 'stopped' && state.goalRead)) return
+    this.sayGoal(state, { ...goal, status: 'paused' }, true)
+    this.quietNotice(state, this.goals.pausedNotice)
+  }
+
+  /** The session's goal, told to the chat when it changed. `read`: the
+   *  status is Clave's reading, not the agent's word. */
+  private sayGoal(state: HandleState, goal: SessionGoal | null, read = false): void {
+    state.goalRead = read
+    const before = state.goal
+    if (goal === null ? before === null || before === undefined : sameGoal(before, goal)) return
+    state.goal = goal
+    this.emit(state, { type: 'goal', goal })
+  }
+
+  /** A call shown and not finished is one the turn waits on. */
+  private trackCall(state: HandleState, id: string, status: string): void {
+    if (!id) return
+    if (status === 'completed' || status === 'failed') state.openCalls.delete(id)
+    else state.openCalls.add(id)
   }
 
   /** The person takes back a message that still waits (PRDCT-4566): it
@@ -1515,16 +1800,29 @@ export class AcpAdapter implements SessionAdapter {
    *  card the agent left unanswered withdrawn, `turn_interrupted` for a
    *  cancelled turn, then `done`. */
   private endTurn(state: HandleState, cancelled: boolean): void {
-    this.closeText(state)
-    for (const id of state.permissions.keys())
-      this.emit(state, { type: 'permission_withdrawn', id })
-    state.permissions.clear()
+    this.settleTurn(state)
+    state.openCalls.clear()
     if (cancelled) this.emit(state, { type: 'turn_interrupted' })
     this.emit(state, { type: 'state_change', state: 'done' })
   }
 
+  /** What no turn leaves behind it: text still open, a card nobody answered. */
+  private settleTurn(state: HandleState): void {
+    this.closeText(state)
+    for (const id of state.permissions.keys())
+      this.emit(state, { type: 'permission_withdrawn', id })
+    state.permissions.clear()
+  }
+
   private cancel(state: HandleState): void {
-    if (!state.turnRunning || !state.connection || !state.sessionId || state.connection.closed)
+    // A turn the agent started by itself is stopped as a prompt's is: the
+    // agent takes `session/cancel` with no prompt in flight (PRDCT-6853).
+    if (
+      (!state.turnRunning && !state.ownTurn) ||
+      !state.connection ||
+      !state.sessionId ||
+      state.connection.closed
+    )
       return
     // The protocol asks the client to settle its open permission and
     // elicitation requests as cancelled once it cancels the turn.
@@ -1535,7 +1833,19 @@ export class AcpAdapter implements SessionAdapter {
       this.emit(state, { type: 'permission_withdrawn', id })
     }
     state.permissions.clear()
-    state.connection.notify('session/cancel', { sessionId: state.sessionId })
+    this.sendCancel(state)
+    // The agent's last frames (the call it was running, failed) are waited
+    // for, then its own turn ends as interrupted. A stop that fell between
+    // two turns gets no frame: the next turn is waited for, and stopped.
+    if (state.ownTurn && !state.turnRunning) {
+      if (!state.ownStopped) {
+        state.ownStopped = true
+        state.stopSeen = false
+        state.stopBy = Date.now() + (this.goals?.stopWaitMs ?? OWN_TURN_STOP_WAIT_MS)
+      }
+      state.lastFrameAt = Date.now()
+      this.armOwnTimer(state)
+    }
   }
 
   private answerPermission(
@@ -1605,7 +1915,7 @@ export class AcpAdapter implements SessionAdapter {
       } else {
         return
       }
-      if (!state.permissions.size && state.turnRunning)
+      if (!state.permissions.size && (state.turnRunning || state.ownTurn))
         this.emit(state, { type: 'state_change', state: 'working' })
       return
     }
@@ -1623,7 +1933,7 @@ export class AcpAdapter implements SessionAdapter {
     if (!optionId) return
     state.permissions.delete(id)
     state.connection.respond(pending.rpcId, { outcome: { outcome: 'selected', optionId } })
-    if (!state.permissions.size && state.turnRunning)
+    if (!state.permissions.size && (state.turnRunning || state.ownTurn))
       this.emit(state, { type: 'state_change', state: 'working' })
   }
 
@@ -1741,17 +2051,33 @@ export class AcpAdapter implements SessionAdapter {
       this.replay(state, kind, update)
       return
     }
+    if (TURN_FRAMES.has(kind) || kind === 'usage_update') this.ownActivity(state, kind)
     switch (kind) {
       case 'agent_message_chunk': {
         const delta = blockToMarkdown(update.content)
         if (!delta) return
+        // Each answer is a message of its own where the agent names them
+        // (vibe-acp's `messageId`): text of another message closes the one
+        // open, which is what separates two turns the agent started itself.
+        const message = text(update.messageId)
+        if (this.goals && message && state.textOpen && state.textMessage !== message)
+          this.closeText(state)
+        if (message) state.textMessage = message
         state.textOpen = true
         this.emit(state, { type: 'assistant_text', delta, final: false })
         return
       }
+      case 'agent_thought_chunk':
+        // A model reasons before it answers: text still open is the answer
+        // before, whole. What separates the turns an agent starts by itself,
+        // which nothing else on the stream does (PRDCT-6853). The reasoning
+        // itself is not shown, a Claude's or a Codex's no more.
+        if (this.goals) this.closeText(state)
+        return
       case 'tool_call': {
         const id = text(update.toolCallId)
         if (!id) return
+        if (this.goals) this.trackCall(state, id, text(update.status))
         if (!state.toolCalls.has(id)) {
           state.toolCalls.add(id)
           this.closeText(state)
@@ -1762,6 +2088,7 @@ export class AcpAdapter implements SessionAdapter {
       }
       case 'tool_call_update': {
         const id = text(update.toolCallId)
+        if (this.goals && state.openCalls.has(id)) this.trackCall(state, id, text(update.status))
         // What the call runs, arrived after the call was shown (OpenCode
         // 2.3.0's `execute` script comes with its `in_progress` update).
         if (id && state.toolCalls.has(id)) this.toolInputArrived(state, id, update)
@@ -1808,10 +2135,8 @@ export class AcpAdapter implements SessionAdapter {
         return
       }
       default:
-        // user_message_chunk (we emitted the message ourselves),
-        // agent_thought_chunk (the chat view shows no model's reasoning, a
-        // Claude's or a Codex's included: there is no thinking event to
-        // carry it), plan, modes and anything newer: nothing to show.
+        // user_message_chunk (we emitted the message ourselves), plan, modes
+        // and anything newer: nothing to show.
         return
     }
   }
@@ -1862,6 +2187,11 @@ export class AcpAdapter implements SessionAdapter {
       output: toolOutput(update.content, update.rawOutput),
       ...(status === 'failed' ? { error: true } : {})
     })
+    const goal = this.goals?.read(update)
+    // A goal that was met is no longer the session's for the agent (it reads
+    // none once complete): the chat keeps what the last goal came to.
+    if (goal === null && state.goal?.status === 'complete') return
+    if (goal !== undefined) this.sayGoal(state, goal)
   }
 
   /** One replayed update into the history, shaped as `toHistoryItems` shapes
@@ -1931,6 +2261,12 @@ export class AcpAdapter implements SessionAdapter {
             ...(status === 'failed' ? { error: true } : {})
           }
         })
+      // The goal as the conversation last said it, told once the load is
+      // over. A goal that was met stays what the last goal came to when the
+      // agent, asked later, read none: the rule of the live stream (`toolEnd`).
+      const goal = this.goals?.read(update)
+      if (goal !== undefined && !(goal === null && state.goal?.status === 'complete'))
+        state.goal = goal
       return
     }
     if (kind === 'available_commands_update') this.storeCommands(state, update)
@@ -2038,11 +2374,16 @@ export class AcpAdapter implements SessionAdapter {
       // request fails after this, and the handshake finds the session ended.
       this.notice(state, startRefusal(this.label, code, stderrTail, state.launch.env))
       state.exitCode = code || 1
-    } else if (state.turnRunning && !state.closing)
+    } else if ((state.turnRunning || state.ownTurn) && !state.closing)
       this.notice(state, `${this.label} stopped during the turn (exit code ${code})`)
+    // Nothing works on the goal of a process that is gone: the agent holds
+    // it paused for the conversation's next start (PRDCT-6853).
+    if (this.goals && state.goal?.status === 'active' && !state.closing)
+      this.sayGoal(state, { ...state.goal, status: 'paused' }, true)
     // Nothing that waited is lost with the process: it goes back to the
     // composer, unsent (PRDCT-4566).
     this.handBack(state, 'ended')
+    this.dropOwnTurn(state)
     state.ended = true
     state.turnRunning = false
     state.permissions.clear()
@@ -2064,6 +2405,9 @@ export class AcpAdapter implements SessionAdapter {
     return state
   }
 }
+
+const sameGoal = (a: SessionGoal | null | undefined, b: SessionGoal): boolean =>
+  !!a && a.objective === b.objective && a.status === b.status
 
 const initializeParams = {
   protocolVersion: 1,

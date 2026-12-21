@@ -205,6 +205,8 @@ const events: unknown[] = [
   },
   { type: 'permission_explained', id: 'p', level: 'outside', failed: 'timeout' },
   { type: 'context_usage', used: 10, window: 200, parent: 'p' },
+  { type: 'goal', goal: { objective: 'Every test passes', status: 'active' } },
+  { type: 'goal', goal: null },
   { type: 'subagent_model', parent: 'p', model: 'sonnet' },
   { type: 'permission_mode', mode: 'default', modes: [{ id: 'default', label: 'Default' }] },
   {
@@ -264,6 +266,21 @@ describe('the ported session model agrees with the zod one', () => {
     )
     expect(ZodSessionEvent.parse(told)).toEqual(told)
     expect(decode(SessionEvent, told)).toEqual(Either.right(told))
+  })
+  // PRDCT-6853: the goal a session works on by itself, whole in both copies,
+  // and a status neither knows refused by both.
+  it('both keep a goal, and refuse a status they do not know', () => {
+    for (const status of ['active', 'paused', 'blocked', 'complete', 'limited', 'stopped']) {
+      const told = { type: 'goal', goal: { objective: 'Every test passes', status } }
+      expect(ZodSessionEvent.parse(told)).toEqual(told)
+      expect(decode(SessionEvent, told)).toEqual(Either.right(told))
+    }
+    const none = { type: 'goal', goal: null }
+    expect(ZodSessionEvent.parse(none)).toEqual(none)
+    expect(decode(SessionEvent, none)).toEqual(Either.right(none))
+    const unknown = { type: 'goal', goal: { objective: 'x', status: 'budget_limited' } }
+    expect(ZodSessionEvent.safeParse(unknown).success).toBe(false)
+    expect(Either.isRight(decode(SessionEvent, unknown))).toBe(false)
   })
   it('both keep when a turn last ended', () => {
     const ended = { ...session, turnEndedAt: 1_764_400_000_000 }
@@ -328,7 +345,8 @@ describe('the ported session model agrees with the zod one', () => {
       'background_tasks',
       'provider_event',
       'waiting_messages',
-      'open_calls'
+      'open_calls',
+      'goal'
     ]
     const literals = (union: { members: readonly unknown[] }): string[] =>
       union.members.map(

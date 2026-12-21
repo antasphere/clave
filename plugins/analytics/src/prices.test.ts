@@ -77,7 +77,7 @@ describe('loadPrices', () => {
     expect(Object.keys(table.models)).toEqual(['claude-mystery-1'])
 
     writeFileSync(override, '{ not json')
-    expect(loadPrices(shipped, override).date).toBe('2026-11-03')
+    expect(loadPrices(shipped, override).date).toBe('2026-12-21')
     expect(loadPrices(shipped, join(dir, 'absent.json')).models['claude-fable-5-1']?.input).toBe(10)
   })
 })

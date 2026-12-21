@@ -213,7 +213,7 @@ describe('runAccountPolicy', () => {
     expect(lastProposal()).toEqual({
       reason: 'reported',
       rungs: [
-        { kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' },
+        { kind: 'model', model: 'claude-opus-5-6', label: 'Opus 5.6' },
         { kind: 'account', accountId: 'play', label: 'Play' }
       ]
     })
@@ -247,7 +247,7 @@ describe('runAccountPolicy', () => {
     expect(lastProposal()).toEqual({
       reason: 'reported',
       rungs: [
-        { kind: 'model', model: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+        { kind: 'model', model: 'claude-sonnet-5-6', label: 'Sonnet 5.6' },
         { kind: 'account', accountId: 'play', label: 'Play' }
       ]
     })
@@ -260,7 +260,7 @@ describe('runAccountPolicy', () => {
     expect(lastProposal()).toEqual({
       reason: 'limit',
       rungs: [
-        { kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' },
+        { kind: 'model', model: 'claude-opus-5-6', label: 'Opus 5.6' },
         { kind: 'account', accountId: 'play', label: 'Play' }
       ]
     })
@@ -274,7 +274,7 @@ describe('runAccountPolicy', () => {
     runAccountPolicy()
     await flush()
     expect(fake.writes).toEqual([
-      [idOf(), { type: 'set_model', model: 'claude-opus-5-5', remember: false }]
+      [idOf(), { type: 'set_model', model: 'claude-opus-5-6', remember: false }]
     ])
     // The report stays open until the model change lands (integration round 1, F4).
     expect(fake.sessions[0].limitReported).toEqual({ scope: 'shared' })
@@ -287,7 +287,7 @@ describe('runAccountPolicy', () => {
     expect(fake.writes).toHaveLength(1)
     expect(lastProposal()).toBeNull()
     // The provider confirmed: the store shows Opus, the report closes, nothing proposed.
-    fake.sessions[0].model = 'claude-opus-5-5'
+    fake.sessions[0].model = 'claude-opus-5-6'
     fake.exhausted = false
     runAccountPolicy()
     expect(fake.writes).toHaveLength(1)
@@ -312,7 +312,7 @@ describe('runAccountPolicy', () => {
     expect(lastProposal()).toEqual({
       reason: 'reported',
       rungs: [
-        { kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' },
+        { kind: 'model', model: 'claude-opus-5-6', label: 'Opus 5.6' },
         { kind: 'account', accountId: 'play', label: 'Play' }
       ]
     })
@@ -367,7 +367,7 @@ describe('a tab of a workspace naming a Claude account, at its limit', () => {
     await flush()
     expect(fake.switched).toEqual([])
     expect(fake.writes).toEqual([
-      [idOf(), { type: 'set_model', model: 'claude-opus-5-5', remember: false }]
+      [idOf(), { type: 'set_model', model: 'claude-opus-5-6', remember: false }]
     ])
   })
   it('propose mode offers no account rung, the model rung still', () => {
@@ -376,7 +376,7 @@ describe('a tab of a workspace naming a Claude account, at its limit', () => {
     runAccountPolicy()
     expect(lastProposal()).toEqual({
       reason: 'reported',
-      rungs: [{ kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' }]
+      rungs: [{ kind: 'model', model: 'claude-opus-5-6', label: 'Opus 5.6' }]
     })
     // A terminal tab, which takes no model rung, is offered nothing at all.
     fake.proposals = []
@@ -413,7 +413,7 @@ describe('the report closes with the model change, stays open on a refusal (inte
     runAccountPolicy()
     expect(lastProposal()).toMatchObject({ reason: 'reported' })
     // The person picked Opus from the chip: the store learns the model from the push.
-    fake.sessions[0].model = 'claude-opus-5-5'
+    fake.sessions[0].model = 'claude-opus-5-6'
     fake.mode = 'automatic'
     runAccountPolicy()
     expect(lastReport()).toEqual([idOf(), null])
@@ -435,7 +435,7 @@ describe('the report closes with the model change, stays open on a refusal (inte
     expect(lastProposal()).toBeNull()
     // The write resolved; the report is still open on the tab.
     expect(fake.sessions[0].limitReported).toEqual({ scope: { family: 'Fable' } })
-    fake.sessions[0].model = 'claude-opus-5-5'
+    fake.sessions[0].model = 'claude-opus-5-6'
     runAccountPolicy()
     expect(lastReport()).toEqual([idOf(), null])
     expect(fake.switched).toEqual([])
@@ -475,7 +475,7 @@ describe('the report closes with the model change, stays open on a refusal (inte
       fake.sessions = [chat()]
       arrive({ scope: { family: 'Fable' } })
       runAccountPolicy()
-      await acceptRung(idOf(), { kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' })
+      await acceptRung(idOf(), { kind: 'model', model: 'claude-opus-5-6', label: 'Opus 5.6' })
       expect(fake.writes).toHaveLength(1)
       expect(lastProposal()).toBeNull()
       fake.exhausted = true
@@ -672,15 +672,15 @@ describe('acceptRung', () => {
       chat({
         accountProposal: {
           reason: 'reported',
-          rungs: [{ kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' }]
+          rungs: [{ kind: 'model', model: 'claude-opus-5-6', label: 'Opus 5.6' }]
         }
       })
     ]
     startAccountPolicy()
     fake.limitListener!({ id: idOf(), report: { scope: { family: 'Fable' } } })
-    await acceptRung(idOf(), { kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' })
+    await acceptRung(idOf(), { kind: 'model', model: 'claude-opus-5-6', label: 'Opus 5.6' })
     expect(fake.writes).toEqual([
-      [idOf(), { type: 'set_model', model: 'claude-opus-5-5', remember: false }]
+      [idOf(), { type: 'set_model', model: 'claude-opus-5-6', remember: false }]
     ])
     expect(lastProposal()).toBeNull()
     expect(fake.sessions[0].limitReported).toEqual({ scope: { family: 'Fable' } })
@@ -689,7 +689,7 @@ describe('acceptRung', () => {
     runAccountPolicy()
     expect(lastProposal()).toBeNull()
     // The provider confirmed: the report closes.
-    fake.sessions[0].model = 'claude-opus-5-5'
+    fake.sessions[0].model = 'claude-opus-5-6'
     runAccountPolicy()
     expect(lastReport()).toEqual([idOf(), null])
   })
@@ -711,7 +711,7 @@ describe('acceptRung', () => {
 
   it('does nothing on a tab with no proposal', async () => {
     fake.sessions = [chat()]
-    await acceptRung(idOf(), { kind: 'model', model: 'claude-opus-5-5', label: 'Opus 5.5' })
+    await acceptRung(idOf(), { kind: 'model', model: 'claude-opus-5-6', label: 'Opus 5.6' })
     expect(fake.writes).toEqual([])
   })
 })

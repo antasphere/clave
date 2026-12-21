@@ -344,7 +344,7 @@ it('asks the conversation to relaunch the agent it made, on the alias picked', (
   ]).agents
   const text = relaunchRequest(agent, 'sonnet')
   expect(text).toContain('“Map the views” (Explore)')
-  expect(text).toContain('Sonnet 5.5')
+  expect(text).toContain('Sonnet 5.6')
   expect(text).toContain('model "sonnet"')
 })
 
