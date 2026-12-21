@@ -1,4 +1,9 @@
-import type { BackgroundTask, SessionEvent } from '../../../src/shared/session-model'
+import type {
+  BackgroundTask,
+  HistoryItem,
+  SessionEvent,
+  SessionGoal
+} from '../../../src/shared/session-model'
 import { describeToolHead } from './tools'
 import { claudeModelName } from '../../../src/shared/claude-models'
 import { commandTitle } from '../../../src/shared/command-title'
@@ -55,6 +60,9 @@ export interface TerminalStatus {
   contextUsed: number | null
   /** The model's context window, once a turn's result has named it. */
   contextWindow: number | null
+  /** The goal the agent works on by itself, as it last said it (PRDCT-6853);
+   *  null while the conversation has none. */
+  goal: SessionGoal | null
   agents: SubAgent[]
   /** Activity seen for a parent before the agent itself was known. */
   activity: Record<
@@ -65,8 +73,30 @@ export interface TerminalStatus {
 export const emptyStatus: TerminalStatus = {
   contextUsed: null,
   contextWindow: null,
+  goal: null,
   agents: [],
   activity: {}
+}
+
+/** What a page of the past says of the status that outlives its turns: the
+ *  last word on how full the context is, and the last one on the goal. Each
+ *  view hands them to `reduceStatus` when it draws a page. */
+export function standingStatus(items: readonly HistoryItem[]): SessionEvent[] {
+  const last = (type: SessionEvent['type']): SessionEvent[] => {
+    const item = items.findLast((entry) => entry.event.type === type)
+    return item ? [item.event] : []
+  }
+  return [...last('context_usage'), ...last('goal')]
+}
+
+/** The goal's status as the chip says it. */
+export const GOAL_STATUS_LABEL: Readonly<Record<SessionGoal['status'], string>> = {
+  active: 'Goal active',
+  paused: 'Goal paused',
+  blocked: 'Goal blocked',
+  complete: 'Goal complete',
+  limited: 'Goal stopped by a limit',
+  stopped: 'Goal stopped'
 }
 
 const AGENT_TOOLS = new Set(['agent', 'task'])
@@ -317,6 +347,8 @@ export function reduceStatus(
         contextUsed: event.used,
         contextWindow: event.window ?? status.contextWindow
       }
+    case 'goal':
+      return { ...status, goal: event.goal }
     case 'subagent_model':
       return noteActivity(status, event.parent, { model: event.model })
     case 'state_change':

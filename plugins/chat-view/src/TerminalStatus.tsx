@@ -1,4 +1,29 @@
-import { compactTokens } from './terminal-status'
+import type { SessionGoal } from '../../../src/shared/session-model'
+import { GOAL_STATUS_LABEL, compactTokens } from './terminal-status'
+
+/** The goal the agent works on by itself (PRDCT-6853): where it stands, then
+ *  the objective, cut to the room there is and whole in the title. Nothing
+ *  while the conversation has no goal. */
+export function GoalChip({
+  goal,
+  variant = 'term'
+}: {
+  goal: SessionGoal | null
+  variant?: 'term' | 'chat'
+}): React.JSX.Element | null {
+  if (!goal) return null
+  const status = GOAL_STATUS_LABEL[goal.status]
+  return (
+    <span
+      className={variant === 'chat' ? 'chat-goal' : 'term-goal'}
+      data-status={goal.status}
+      title={`${status}: ${goal.objective}`}
+    >
+      <span className="chat-goal-status">{status}</span>
+      <span className="chat-goal-objective">{goal.objective}</span>
+    </span>
+  )
+}
 
 /** How full the context is: a bar and "(used/window)". Before a turn has named
  *  the window the bar stays empty and only the count shows. The chat variant

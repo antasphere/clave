@@ -228,6 +228,24 @@ export const ModelOptionSchema = z.object({
   defaultEffort: z.string().optional()
 })
 export type ModelOption = z.infer<typeof ModelOptionSchema>
+/** Where a session's goal stands. `active`: the agent works on it, one turn
+ *  after another. `paused`: stopped by the person, or by the agent on the
+ *  person's word. `blocked`: the agent could not go further. `complete`: met.
+ *  `limited`: a budget or a plan's allowance stopped it. `stopped`: the agent
+ *  no longer works on it and did not say why. */
+export const SESSION_GOAL_STATUSES = [
+  'active',
+  'paused',
+  'blocked',
+  'complete',
+  'limited',
+  'stopped'
+] as const
+export const SessionGoalSchema = z.object({
+  objective: z.string(),
+  status: z.enum(SESSION_GOAL_STATUSES)
+})
+export type SessionGoal = z.infer<typeof SessionGoalSchema>
 /** One command the composer can offer under "/": the provider says what it is
  *  called, what it does, and the exact text that invokes it (Claude's "/name",
  *  Codex's "$name" skill mention). */
@@ -475,7 +493,14 @@ export const SessionEventSchema = z.discriminatedUnion('type', [
         model: z.string().nullable()
       })
     )
-  })
+  }),
+  /* The goal the session works on by itself, turn after turn, until it is
+     met (PRDCT-6853; Mistral Vibe's `/goal`), as the agent last said it, or
+     null once it has none: what lets a view name the objective and say
+     whether the agent still works on it. Told whole at each change, so the
+     last one of a conversation is its goal. Mirrors
+     `packages/contract/src/sessions.ts`. */
+  z.object({ type: z.literal('goal'), goal: SessionGoalSchema.nullable() })
 ])
 export type SessionEvent = z.infer<typeof SessionEventSchema>
 /** One event of a conversation's past, with the moment the transcript says it

@@ -127,11 +127,15 @@ import {
   resolveAntigravityMode
 } from '../shared/antigravity-mode'
 import {
+  VIBE_GOAL_PAUSED_NOTICE,
+  VIBE_GOAL_STOPPED_NOTICE,
   VIBE_LADDER,
+  VIBE_OWN_COMMANDS,
   VIBE_SIGN_IN_HINT,
   vibeAcpProgram,
   vibeChatMode,
   vibeChatPick,
+  vibeGoal,
   vibeTrustNotice,
   type VibeMode
 } from '../shared/vibe'
@@ -205,7 +209,15 @@ const vibeChatAdapter = new AcpAdapter({
   openNotice: vibeTrustNotice,
   signInHint: VIBE_SIGN_IN_HINT,
   // A session loaded back runs on the model and the level it kept.
-  keepsOnLoad: true
+  keepsOnLoad: true,
+  // Its goals (PRDCT-6853): the command its list does not name, the goal
+  // read off its own tools, and the turns it then starts by itself.
+  ownCommands: VIBE_OWN_COMMANDS,
+  goals: {
+    read: vibeGoal,
+    pausedNotice: VIBE_GOAL_PAUSED_NOTICE,
+    stoppedNotice: VIBE_GOAL_STOPPED_NOTICE
+  }
 })
 sessionManager.registerAdapter(vibeChatAdapter)
 /** The chats whose record keeps the mode that was picked, never the one a

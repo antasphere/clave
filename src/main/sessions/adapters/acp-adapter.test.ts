@@ -16,7 +16,15 @@ import {
 } from './acp-adapter'
 import { AcpRpcError } from './acp-client'
 import { ANTIGRAVITY_LADDER } from '../../../shared/antigravity-mode'
-import { VIBE_LADDER, VIBE_SIGN_IN_HINT, vibeTrustNotice } from '../../../shared/vibe'
+import {
+  VIBE_GOAL_PAUSED_NOTICE,
+  VIBE_GOAL_STOPPED_NOTICE,
+  VIBE_LADDER,
+  VIBE_OWN_COMMANDS,
+  VIBE_SIGN_IN_HINT,
+  vibeGoal,
+  vibeTrustNotice
+} from '../../../shared/vibe'
 import type { SessionAdapter, SessionHandle } from '../adapter'
 import { SessionManager } from '../session-manager'
 import type { SessionEvent } from '../../../shared/session-model'
@@ -2773,6 +2781,353 @@ describe("Mistral Vibe's chat over vibe-acp (PRDCT-6765)", () => {
       await first.adapter.kill(first.handle)
       const again = await vibe({ resume: id }, { state })
       expect(usage(again.events)).toEqual([{ type: 'context_usage', used: 1200, window: 400000 }])
+    })
+  })
+
+  describe('a goal Vibe works on by itself (PRDCT-6853)', () => {
+    // As `pty-manager.ts` registers it, the waits shortened to the stand-in's
+    // pace: its turns start 150 ms apart and its shell call runs 100 ms.
+    const goals: AcpAgentSpec = {
+      ...agent,
+      ownCommands: VIBE_OWN_COMMANDS,
+      goals: {
+        read: vibeGoal,
+        pausedNotice: VIBE_GOAL_PAUSED_NOTICE,
+        stoppedNotice: VIBE_GOAL_STOPPED_NOTICE,
+        quietMs: 250,
+        goalQuietMs: 900,
+        settleMs: 100
+      }
+    }
+    const goalChat = (
+      env: Record<string, string> = {},
+      options: AcpSpawnOptions = {},
+      state?: string
+    ): Promise<Session> => vibe(options, { agent: goals, env, ...(state ? { state } : {}) })
+    const goalsSaid = (events: SessionEvent[]): (string | null)[] =>
+      events.flatMap((e) => (e.type === 'goal' ? [e.goal?.status ?? null] : []))
+    const quiet = (events: SessionEvent[]): string[] =>
+      events.flatMap((e) => (e.type === 'error' && e.quiet ? [e.message] : []))
+    const calls = (events: SessionEvent[]): string[] =>
+      events.flatMap((e) => (e.type === 'tool_call' ? [e.name] : []))
+    const at = (events: SessionEvent[], match: (e: SessionEvent) => boolean): number =>
+      events.findIndex(match)
+    const textAt = (events: SessionEvent[], delta: string): number =>
+      at(events, (e) => e.type === 'assistant_text' && e.delta === delta)
+    const cancels = (state: string): number =>
+      frames(state).filter((f) => f.method === 'session/cancel').length
+    const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+    const lastState = (events: SessionEvent[]): string | undefined => states(events).at(-1)
+
+    it('offers /goal, which Vibe takes without listing it, before the commands it lists', async () => {
+      const s = await goalChat()
+      // Offered from the start, before Vibe has said its own list.
+      expect((await s.adapter.commands(s.handle))[0]).toEqual({
+        name: 'goal',
+        description: 'Set a goal Vibe keeps working on, turn after turn, until it is met',
+        insert: '/goal '
+      })
+      await expect
+        .poll(async () => (await s.adapter.commands(s.handle)).map((c) => c.name), {
+          timeout: 2000
+        })
+        .toEqual(['goal', 'init', 'compact'])
+      // An agent without the field offers its own list and nothing else.
+      const plain = await vibe()
+      expect((await plain.adapter.commands(plain.handle)).some((c) => c.name === 'goal')).toBe(
+        false
+      )
+    })
+
+    it('offers it once when Vibe comes to list it itself', async () => {
+      const s = await goalChat()
+      const state = (
+        s.adapter as unknown as { handles: Map<string, { commands: unknown[] }> }
+      ).handles.get(s.handle.id)!
+      state.commands = [{ name: 'goal', description: "Vibe's own", insert: '/goal ' }]
+      expect(await s.adapter.commands(s.handle)).toEqual([
+        { name: 'goal', description: "Vibe's own", insert: '/goal ' }
+      ])
+    })
+
+    it('sends /goal as the plain text Vibe takes it as', async () => {
+      const s = await goalChat()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it in one turn' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      const prompt = frames(s.state).find((f) => f.method === 'session/prompt')
+      expect(prompt?.params?.prompt).toEqual([{ type: 'text', text: '/goal ship it in one turn' }])
+    })
+
+    it('a goal met inside the prompt turn: said active then complete, the tab done once', async () => {
+      const s = await goalChat()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it in one turn' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(s.events.filter((e) => e.type === 'goal')).toEqual([
+        { type: 'goal', goal: { objective: 'ship it in one turn', status: 'active' } },
+        { type: 'goal', goal: { objective: 'ship it in one turn', status: 'complete' } }
+      ])
+      await wait(400)
+      expect(states(s.events)).toEqual(['working', 'done'])
+      expect(quiet(s.events)).toEqual([])
+    })
+
+    it('stays working through the turns Vibe starts by itself, and is done once the goal is complete', async () => {
+      const s = await goalChat()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect.poll(() => done(s.events), { timeout: 6000 }).toBe(true)
+      // One prompt, answered at the end of the first turn: the two that
+      // followed were Vibe's own.
+      expect(frames(s.state).filter((f) => f.method === 'session/prompt')).toHaveLength(1)
+      expect(calls(s.events)).toEqual([
+        'Setting goal: ship it',
+        'bash: sleep 6',
+        'Completing the goal'
+      ])
+      expect(goalsSaid(s.events)).toEqual(['active', 'complete'])
+      // Working from the message to the end of the last turn, never done between.
+      expect(states(s.events)).toEqual(['working', 'done'])
+      expect(at(s.events, (e) => e.type === 'state_change' && e.state === 'done')).toBeGreaterThan(
+        textAt(s.events, ' Goal complete.')
+      )
+      expect(s.events.some((e) => e.type === 'turn_interrupted')).toBe(false)
+      expect(quiet(s.events)).toEqual([])
+      await wait(500)
+      expect(states(s.events)).toEqual(['working', 'done'])
+    })
+
+    it("closes the text of one turn before the next one, at the prompt end and at Vibe's reasoning", async () => {
+      const s = await goalChat()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect.poll(() => done(s.events), { timeout: 6000 }).toBe(true)
+      const closedBetween = (before: string, after: string): boolean =>
+        s.events
+          .slice(textAt(s.events, before), textAt(s.events, after))
+          .some((e) => e.type === 'assistant_text' && e.final)
+      expect(textAt(s.events, 'Turn 2: ')).toBeGreaterThan(-1)
+      expect(closedBetween('Turn 1: the first step.', 'Turn 2: ')).toBe(true)
+      expect(closedBetween('one step done, the goal stays active.', 'Turn 3: ')).toBe(true)
+    })
+
+    it('follows a goal whose model sends no reasoning', async () => {
+      const s = await goalChat()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it, no reasoning' })
+      await expect.poll(() => done(s.events), { timeout: 6000 }).toBe(true)
+      expect(goalsSaid(s.events)).toEqual(['active', 'complete'])
+      expect(states(s.events)).toEqual(['working', 'done'])
+    })
+
+    it('a call that runs longer than every wait keeps the tab working', async () => {
+      const s = await goalChat({ ACP_STAND_IN_GOAL_TOOL_MS: '1600' })
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => calls(s.events).includes('bash: sleep 6'), { timeout: 4000 })
+        .toBe(true)
+      await wait(1300)
+      expect(states(s.events)).toEqual(['working'])
+      expect(goalsSaid(s.events)).toEqual(['active'])
+      await expect.poll(() => done(s.events), { timeout: 6000 }).toBe(true)
+      expect(goalsSaid(s.events)).toEqual(['active', 'complete'])
+      expect(quiet(s.events)).toEqual([])
+    })
+
+    it('Stop reaches a turn Vibe started: the cancel is sent, the goal reads paused, the turn interrupted', async () => {
+      const s = await goalChat({ ACP_STAND_IN_GOAL_TOOL_MS: '3000' })
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => calls(s.events).includes('bash: sleep 6'), { timeout: 4000 })
+        .toBe(true)
+      // The prompt was answered long before: no turn of ours is in flight.
+      expect(cancels(s.state)).toBe(0)
+      s.adapter.write(s.handle, { type: 'interrupt' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(cancels(s.state)).toBe(1)
+      expect(goalsSaid(s.events)).toEqual(['active', 'paused'])
+      expect(quiet(s.events)).toEqual([VIBE_GOAL_PAUSED_NOTICE])
+      expect(s.events.filter((e) => e.type === 'turn_interrupted')).toHaveLength(1)
+      // The call the stop cut short ended as failed, before the tab said done.
+      const failed = at(s.events, (e) => e.type === 'tool_result' && e.error === true)
+      expect(failed).toBeGreaterThan(-1)
+      expect(failed).toBeLessThan(
+        at(s.events, (e) => e.type === 'state_change' && e.state === 'done')
+      )
+      expect(states(s.events)).toEqual(['working', 'done'])
+      // Paused: Vibe starts nothing more.
+      await wait(600)
+      expect(states(s.events)).toEqual(['working', 'done'])
+      expect(textAt(s.events, 'Turn 3: ')).toBe(-1)
+    })
+
+    it('Stop during the prompt turn that set the goal pauses it too', async () => {
+      const s = await goalChat()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it, held open' })
+      await expect.poll(() => goalsSaid(s.events), { timeout: 4000 }).toEqual(['active'])
+      s.adapter.write(s.handle, { type: 'interrupt' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(goalsSaid(s.events)).toEqual(['active', 'paused'])
+      expect(quiet(s.events)).toEqual([VIBE_GOAL_PAUSED_NOTICE])
+      expect(s.events.filter((e) => e.type === 'turn_interrupted')).toHaveLength(1)
+      await wait(500)
+      expect(states(s.events)).toEqual(['working', 'done'])
+    })
+
+    it('a stop in the gap between two turns stops nothing at Vibe: the turn it then starts reads as work on an active goal', async () => {
+      const s = await goalChat({ ACP_STAND_IN_GOAL_GAP_MS: '700' })
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      // The prompt's turn is over once its text is closed; Vibe's next is 700 ms away.
+      await expect
+        .poll(() => s.events.some((e) => e.type === 'assistant_text' && e.final), { timeout: 4000 })
+        .toBe(true)
+      expect(states(s.events)).toEqual(['working'])
+      s.adapter.write(s.handle, { type: 'interrupt' })
+      await expect.poll(() => done(s.events), { timeout: 2000 }).toBe(true)
+      expect(goalsSaid(s.events)).toEqual(['active', 'paused'])
+      await expect.poll(() => goalsSaid(s.events).at(-1), { timeout: 6000 }).toBe('complete')
+      await expect.poll(() => lastState(s.events), { timeout: 4000 }).toBe('done')
+      expect(goalsSaid(s.events)).toEqual(['active', 'paused', 'active', 'complete'])
+      expect(states(s.events)).toEqual(['working', 'done', 'working', 'done'])
+    })
+
+    it('Vibe going quiet on a goal it never ended: the goal reads stopped, with why, and the tab is done', async () => {
+      const s = await goalChat()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it, then stall' })
+      await expect
+        .poll(() => textAt(s.events, 'one step done, the goal stays active.'), { timeout: 4000 })
+        .toBeGreaterThan(-1)
+      // Quiet, and the goal active: not over before the long wait has passed.
+      await wait(450)
+      expect(states(s.events)).toEqual(['working'])
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      expect(goalsSaid(s.events)).toEqual(['active', 'stopped'])
+      expect(quiet(s.events)).toEqual([VIBE_GOAL_STOPPED_NOTICE])
+      expect(s.events.some((e) => e.type === 'turn_interrupted')).toBe(false)
+      expect(cancels(s.state)).toBe(0)
+    })
+
+    it('a turn that waits on an approval is not over, however long, and works again once answered', async () => {
+      const s = await goalChat()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it, ask first' })
+      await expect
+        .poll(() => s.events.some((e) => e.type === 'permission_request'), { timeout: 4000 })
+        .toBe(true)
+      expect(lastState(s.events)).toBe('blocked')
+      await wait(1300)
+      expect(lastState(s.events)).toBe('blocked')
+      expect(goalsSaid(s.events)).toEqual(['active'])
+      const card = s.events.find((e) => e.type === 'permission_request') as { id: string }
+      s.adapter.write(s.handle, {
+        type: 'permission_response',
+        id: card.id,
+        optionId: 'allow_once'
+      })
+      await expect.poll(() => lastState(s.events), { timeout: 2000 }).toBe('working')
+      await expect.poll(() => done(s.events), { timeout: 6000 }).toBe(true)
+      expect(goalsSaid(s.events)).toEqual(['active', 'complete'])
+      expect(states(s.events)).toEqual(['working', 'blocked', 'working', 'done'])
+    })
+
+    it("a message written while Vibe works on the goal is drawn at once, sent at once, and answered after Vibe's turn", async () => {
+      const s = await goalChat({ ACP_STAND_IN_GOAL_TOOL_MS: '500' })
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => calls(s.events).includes('bash: sleep 6'), { timeout: 4000 })
+        .toBe(true)
+      s.adapter.write(s.handle, { type: 'user_message', text: 'hello there' })
+      const drawn = at(s.events, (e) => e.type === 'user_message' && e.text === 'hello there')
+      expect(drawn).toBeGreaterThan(-1)
+      expect(s.events.some((e) => e.type === 'waiting_messages')).toBe(false)
+      await expect
+        .poll(() => frames(s.state).filter((f) => f.method === 'session/prompt').length, {
+          timeout: 2000
+        })
+        .toBe(2)
+      await expect.poll(() => goalsSaid(s.events).at(-1), { timeout: 8000 }).toBe('complete')
+      await expect.poll(() => lastState(s.events), { timeout: 4000 }).toBe('done')
+      // Vibe finished its own turn, then answered, then went on with the goal.
+      const answered = textAt(s.events, 'You said: ')
+      expect(answered).toBeGreaterThan(textAt(s.events, 'one step done, the goal stays active.'))
+      expect(textAt(s.events, ' Goal complete.')).toBeGreaterThan(answered)
+      // Never done before the goal was: the answer's end left the tab working.
+      expect(states(s.events).filter((state) => state === 'done')).toHaveLength(1)
+      expect(cancels(s.state)).toBe(0)
+    })
+
+    it('a second goal Vibe refuses changes nothing of the one shown', async () => {
+      const s = await goalChat({ ACP_STAND_IN_GOAL_TOOL_MS: '3000' })
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => calls(s.events).includes('bash: sleep 6'), { timeout: 4000 })
+        .toBe(true)
+      s.adapter.write(s.handle, { type: 'interrupt' })
+      await expect.poll(() => done(s.events), { timeout: 4000 }).toBe(true)
+      await turn(s, '/goal another one')
+      expect(s.events.filter((e) => e.type === 'goal').at(-1)).toEqual({
+        type: 'goal',
+        goal: { objective: 'ship it', status: 'paused' }
+      })
+      // And what Vibe itself says of it, read with its tool, agrees.
+      await turn(s, 'goal status')
+      expect(goalsSaid(s.events)).toEqual(['active', 'paused'])
+    })
+
+    it('a conversation loaded back says the goal it ended on', async () => {
+      const state = tmp()
+      const first = await goalChat({}, {}, state)
+      first.adapter.write(first.handle, { type: 'user_message', text: '/goal ship it in one turn' })
+      await expect.poll(() => done(first.events), { timeout: 4000 }).toBe(true)
+      const id = conversationOf(first)
+      await first.adapter.kill(first.handle)
+      const again = await goalChat({}, { resume: id }, state)
+      expect(again.events.filter((e) => e.type === 'goal')).toEqual([
+        { type: 'goal', goal: { objective: 'ship it in one turn', status: 'complete' } }
+      ])
+      await wait(400)
+      expect(states(again.events)).toEqual([])
+    })
+
+    it('a conversation closed with its goal active comes back with it paused, and the turn Vibe carries on leaves it so', async () => {
+      const state = tmp()
+      const first = await goalChat({ ACP_STAND_IN_GOAL_TOOL_MS: '3000' }, {}, state)
+      first.adapter.write(first.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => calls(first.events).includes('bash: sleep 6'), { timeout: 4000 })
+        .toBe(true)
+      const id = conversationOf(first)
+      // The process gone with no word to it (a crash, a quit): a tab that is
+      // closed stops the turn first, which pauses the goal as any stop does.
+      process.kill(first.pid, 'SIGKILL')
+      await expect.poll(() => first.exits.length, { timeout: 4000 }).toBe(1)
+      const again = await goalChat({ ACP_STAND_IN_GOAL_RESUME: '1' }, { resume: id }, state)
+      expect(again.events.filter((e) => e.type === 'goal')).toEqual([
+        { type: 'goal', goal: { objective: 'ship it', status: 'paused' } }
+      ])
+      // The turn the close cut short, carried on by Vibe itself.
+      await expect.poll(() => states(again.events), { timeout: 3000 }).toEqual(['working', 'done'])
+      expect(said(again.events, 'Resuming after the restart.')).toBe(true)
+      expect(goalsSaid(again.events)).toEqual(['paused'])
+      expect(quiet(again.events)).toEqual([])
+    })
+
+    it("closing the tab stops the turn Vibe had started, as it stops a prompt's", async () => {
+      const s = await goalChat({ ACP_STAND_IN_GOAL_TOOL_MS: '3000' })
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => calls(s.events).includes('bash: sleep 6'), { timeout: 4000 })
+        .toBe(true)
+      await s.adapter.kill(s.handle)
+      expect(cancels(s.state)).toBe(1)
+    })
+
+    it("an agent that names no goals keeps every frame outside a prompt out of the tab's state", async () => {
+      // The same run on the adapter as it was: the tab done at the prompt's
+      // end, and nothing after it. What the goal handling must not change
+      // for an agent that has none (OpenCode, Antigravity).
+      const s = await vibe()
+      s.adapter.write(s.handle, { type: 'user_message', text: '/goal ship it' })
+      await expect
+        .poll(() => textAt(s.events, ' Goal complete.'), { timeout: 6000 })
+        .toBeGreaterThan(-1)
+      expect(states(s.events)).toEqual(['working', 'done'])
+      expect(s.events.some((e) => e.type === 'goal')).toBe(false)
     })
   })
 })

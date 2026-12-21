@@ -11,6 +11,8 @@ import {
   vibeAcpProgram,
   vibeChatMode,
   vibeChatPick,
+  vibeGoal,
+  VIBE_OWN_COMMANDS,
   vibeLaunchModels,
   vibeSessionDir,
   vibeTrustNotice
@@ -356,5 +358,100 @@ describe('the rows a Vibe launch offers', () => {
 
   it('offers the default alone when Vibe lists no model', () => {
     expect(vibeLaunchModels([])).toEqual([{ id: null, label: 'Default', family: 'Default' }])
+  })
+})
+
+describe("Vibe's goal, as a goal tool's result says it (PRDCT-6853)", () => {
+  // The frames as vibe-acp 3.2.7 sent them on 21 December 2026, the paths cut.
+  const goal = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    goal_id: 'goal-1455876bbd23875d',
+    revision: 1,
+    objective_revision: 1,
+    objective: 'The four files exist',
+    status: 'active',
+    status_reason: null,
+    token_budget: null,
+    tokens_used: 0,
+    time_used_seconds: 0,
+    created_at: 1797849423043,
+    updated_at: 1797849423043,
+    ...over
+  })
+  const result = (tool: string, said: unknown, over: Record<string, unknown> = {}): unknown => ({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'effect-fc14ee4f-44e8-50b9-83ae-5e1f6123ddc5',
+    kind: 'other',
+    status: 'completed',
+    rawOutput: {
+      type: 'success',
+      content: [{ type: 'text', text: JSON.stringify({ goal: said }) }],
+      structured_content: { goal: said, instructions: null, remaining_tokens: null }
+    },
+    _meta: { tool_name: tool, effect_kind: 'tool' },
+    ...over
+  })
+
+  it('reads the goal each of the three tools answers with', () => {
+    for (const tool of ['vibe.create_goal', 'vibe.update_goal', 'vibe.get_goal'])
+      expect(vibeGoal(result(tool, goal()))).toEqual({
+        objective: 'The four files exist',
+        status: 'active'
+      })
+  })
+
+  it('reads every status Vibe has: its own four, a budget and an allowance as limited', () => {
+    const read = (status: string): string | undefined =>
+      vibeGoal(result('vibe.get_goal', goal({ status })))?.status
+    expect(['active', 'paused', 'blocked', 'complete'].map(read)).toEqual([
+      'active',
+      'paused',
+      'blocked',
+      'complete'
+    ])
+    expect(read('budget_limited')).toBe('limited')
+    expect(read('usage_limited')).toBe('limited')
+  })
+
+  it('never reads a word it does not know as active', () => {
+    expect(vibeGoal(result('vibe.get_goal', goal({ status: 'archived' })))?.status).toBe('stopped')
+    expect(vibeGoal(result('vibe.get_goal', goal({ status: undefined })))?.status).toBe('stopped')
+  })
+
+  it('reads null when the tool says the session has no goal', () => {
+    expect(vibeGoal(result('vibe.get_goal', null))).toBeNull()
+  })
+
+  it('reads nothing off a call that is not a finished goal call', () => {
+    // Another tool, whatever its result looks like.
+    expect(vibeGoal(result('write_file', goal()))).toBeUndefined()
+    expect(vibeGoal(result('mcp.vibe.create_goal', goal()))).toBeUndefined()
+    // The call still running, and the call Vibe refused.
+    expect(vibeGoal(result('vibe.create_goal', goal(), { status: 'in_progress' }))).toBeUndefined()
+    expect(
+      vibeGoal(
+        result('vibe.create_goal', goal(), {
+          status: 'failed',
+          rawOutput: 'An unfinished goal already exists.'
+        })
+      )
+    ).toBeUndefined()
+    // A result with no goal in it, or a goal with no objective.
+    expect(
+      vibeGoal(result('vibe.get_goal', goal(), { rawOutput: { type: 'success' } }))
+    ).toBeUndefined()
+    expect(vibeGoal(result('vibe.get_goal', goal({ objective: '' })))).toBeUndefined()
+    expect(vibeGoal(result('vibe.get_goal', 'active'))).toBeUndefined()
+    for (const nothing of [undefined, null, 'text', 7, []])
+      expect(vibeGoal(nothing)).toBeUndefined()
+  })
+
+  it('offers /goal, inserted as the text Vibe takes', () => {
+    expect(VIBE_OWN_COMMANDS).toEqual([
+      {
+        name: 'goal',
+        description: 'Set a goal Vibe keeps working on, turn after turn, until it is met',
+        insert: '/goal '
+      }
+    ])
   })
 })
